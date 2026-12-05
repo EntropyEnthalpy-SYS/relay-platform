@@ -371,15 +371,16 @@ Shadowsocks：TCP 重放盐缓存按（方式、密钥）在进程内共享。�
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/subscriptions` | 可见订阅列表；不返回令牌或哈希 |
-| POST | `/subscriptions` | `{name,format,template,expires_in_days,user_id?,allow_sources?}` → `{subscription,token}`；令牌只返回一次 |
+| POST | `/subscriptions` | `{name,format,template,expires_in_days,user_id?,allow_sources?,note?}` → `{subscription,token,url,shadowrocket_url,qr_svg}`；令牌只返回一次；`url` 使用订阅域名或请求地址，`shadowrocket_url` 为 `sub://<Base64>#<名称>`，`qr_svg` 是它的二维码；无法确定地址时只有前两项 |
 | GET | `/subscriptions/{id}` | 订阅元数据 |
-| PUT | `/subscriptions/{id}` | `{name,format,template?,allow_sources?,expires_in_days?}`；修改设置，令牌不变 |
+| PUT | `/subscriptions/{id}` | `{name,format,template?,allow_sources?,expires_in_days?,note?}`；修改设置，令牌不变；省略或空白的 `note` 清除备注 |
 | GET | `/subscriptions/{id}/preview` | `{content,content_type,entries,skipped}`；普通 TCP/TLS/WS 规则明确列入 `skipped` |
-| POST | `/subscriptions/{id}/rotate` | 可选 `{grace_minutes}`（0..1440）；新令牌，旧令牌立即或宽限期后失效 |
+| POST | `/subscriptions/{id}/rotate` | 可选 `{grace_minutes}`（0..1440）；新令牌，旧令牌立即或宽限期后失效；返回与创建相同的字段 |
+| GET / PUT | `/subscriptions/settings` | `{link_base}`：新链接使用的地址（`https://` 或 `http://`、主机、可选端口，不带路径），`null` 表示使用请求地址；任何登录用户可读，只有系统管理员可改 |
 | DELETE | `/subscriptions/{id}` | 删除记录与索引 |
-| GET | `/sub/{token}` | 公开端点，无登录；60 次/分钟/令牌；`Cache-Control: no-store` |
+| GET | `/sub/{token}` | 公开端点，无登录；60 次/分钟/令牌；`Cache-Control: no-store`；`Content-Disposition` 带订阅名称，`profile-update-interval: 24` |
 
-`format` 为 `v2ray`、`clash`、`surge`、`shadowrocket`。`template` 为 `{name_prefix,host,node_tags,udp}`，创建时保存为快照；`host` 覆盖连接地址，`node_tags` 过滤节点，通配监听且无 `advertise`/`host` 的规则会被跳过。端口段展开为多个条目。`surge` 返回完整的 Surge 托管配置，公开链接第一行为指向自身的 `#!MANAGED-CONFIG`。包含 Shadowsocks 入站和受管协议入口；其他规则，以及某格式无法表达的协议入口（`surge` 跳过 VLESS/Reality，`v2ray`、`shadowrocket` 跳过 AnyTLS），在预览的 `skipped` 中给出原因。可选的 `template.upstreams` 为用户自己的 SOCKS5/Shadowsocks 代理（最多 8 个），在 `sing_box`、`clash`、`surge` 中经中转条目组成代理链，预览条目带 `chained: true`；其他格式列入 `skipped`。见 [SUBSCRIPTIONS.md](SUBSCRIPTIONS.md)。
+`format` 为 `v2ray`、`clash`、`surge`、`shadowrocket`。`template` 为 `{name_prefix,host,node_tags,udp}`，创建时保存为快照；`host` 覆盖连接地址，`node_tags` 过滤节点，通配监听且无 `advertise`/`host` 的规则会被跳过。端口段展开为多个条目。`surge` 返回完整的 Surge 托管配置，公开链接第一行为指向自身的 `#!MANAGED-CONFIG`。包含 Shadowsocks 入站和受管协议入口；其他规则，以及某格式无法表达的协议入口（`surge` 跳过 VLESS/Reality，`v2ray`、`shadowrocket` 跳过 AnyTLS），在预览的 `skipped` 中给出原因。可选的 `template.upstreams` 为用户自己的 SOCKS5/Shadowsocks 节点（最多 8 个），每个可带 `via`（省略为经中转条目，`"direct"` 为直连，`{"proxy":"<名称>"}` 为经本订阅的另一个节点）和 `expires_at_ms`；在 `sing_box`、`clash`、`surge` 中组成代理链，预览条目带 `chained: true`，经另一个节点时带 `via`（前置节点名）；分享链接格式跳过非直连的节点和 SOCKS5 节点。`template.relay_entries: false` 只下发这些节点，`template.all_proxy: true` 让 Clash 和 Surge 只有局域网直连。`clash` 带分流规则（局域网和中国大陆直连、AI 组、其余 `Relay`）。每个用户最多 1000 个订阅；`note` 为一行备注，最多 200 个字符。见 [SUBSCRIPTIONS.md](SUBSCRIPTIONS.md)。
 
 权限：读取列表/预览需要 `read`，创建/轮换/删除需要 `users:write`，并同时受账号角色与租户边界限制；只读用户不能写入。系统管理员可见全部，租户管理员可见本租户普通用户，普通用户只管理自己。令牌只保存 SHA-256 哈希；记录和索引写入 metadata，应用 schema 仍为 v5、恢复日志格式 4 不变。0.20.0 二进制忽略这些键，回退会丢失订阅服务但不会删除数据。详见 [SUBSCRIPTIONS.md](SUBSCRIPTIONS.md)。
 
@@ -412,7 +413,8 @@ DNS 服务商、区域和记录保存在 metadata，schema 仍为 v5、恢复日
 | POST | `/account/password` | 本人改密 `{current_password,new_password}`；复核当前密码，保留当前会话、撤销其他 Web 会话 |
 | POST | `/users/{id}/password` | 管理员重置密码 `{password}`；撤销目标全部 Web 会话和 API 令牌 |
 | PUT | `/users/{id}/disabled` | `{disabled}`；停用撤销全部凭据，禁止停用自己，保护最后一个系统管理员 |
-| DELETE | `/users/{id}` | 删除账号；禁止删除自己；目标有规则或订阅时 409；删除会话、令牌、MFA 和限速元数据 |
+| DELETE | `/users/{id}` | 删除账号；禁止删除自己；目标有规则或订阅时 409；删除会话、令牌、MFA、限速元数据和备注 |
+| PUT | `/users/{id}/note` | `{note}`：一行备注，最多 200 个字符；`null` 或空白清除；用户列表的每个账号带 `note` |
 
 `/account/password` 只接受登录会话，API 令牌按 `account/` 前缀拒绝。`/users/*` 写入仍受角色、租户和 `users:write` 范围约束。密码 12..1024 字节。停用/启用不恢复旧会话或 API 令牌；删除用户前必须删除或转移其规则/订阅。用户列表新增 `disabled` 字段。
 

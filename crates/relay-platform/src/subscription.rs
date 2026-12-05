@@ -90,7 +90,7 @@ impl Via {
     }
 }
 /// A proxy the user already has, exported as a client entry. The client
-/// builds any chain itself (mihomo and Shadowrocket `dialer-proxy`, sing-box
+/// builds any chain itself (mihomo `dialer-proxy`, sing-box
 /// `detour`, Surge `underlying-proxy`); relay nodes on the way only see an
 /// ordinary connection to `server:port`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -719,7 +719,8 @@ fn clash(entries: &[Entry], all_proxy: bool) -> Result<String> {
             proxy.insert(Value::from("udp-over-tcp"), Value::from(true));
             proxy.insert(Value::from("udp-over-tcp-version"), Value::from(2));
         }
-        // mihomo and Shadowrocket both read this from a Clash profile.
+        // mihomo reads this. Shadowrocket names its own chain field the same,
+        // but whether it takes this one from a Clash profile is unverified.
         if let Some(front) = front_name(entry, &names, &groups) {
             proxy.insert(Value::from("dialer-proxy"), Value::from(front));
         }

@@ -2,3 +2,16 @@
 relay.example.com {
     reverse_proxy 127.0.0.1:8080
 }
+
+# Optional: a domain kept for subscription links. Point its A (and AAAA)
+# record at this server, uncomment the block, then enter
+# https://sub.example.com under Subscriptions → Subscription domain in the
+# panel. Only /sub/ is forwarded; the panel and its API answer 404 here.
+#sub.example.com {
+#    handle /sub/* {
+#        reverse_proxy 127.0.0.1:8080
+#    }
+#    handle {
+#        respond 404
+#    }
+#}
