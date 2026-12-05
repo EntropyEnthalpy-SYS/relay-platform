@@ -168,7 +168,7 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 - 节点凭据保存在节点池（直接写在订阅里的节点随订阅记录保存），和中转条目的密钥一样出现在生成内容中：任何持有订阅链接的人，以及能看到该节点或预览该订阅的管理员，都能读到它们。
 - 勾选的节点在节点池中编辑，直接写在订阅里的节点随订阅一起编辑（见「编辑订阅」）；两种都不改变链接。
 - sing-box 的 `detour` 会让该出站的其他拨号字段失效，所以经其他节点连接的条目不写 `udp_fragment`。UDP 能否经整条链转发取决于客户端和节点本身。
-- 客户端各自组装代理链：mihomo（Clash Verge 的内核）读取 `dialer-proxy`，已在下方「验证」的真实 mihomo 和 sing-box 测试中走通。Shadowrocket 自己的节点数据也用 `dialer-proxy` 字段表示代理链（[社区使用手册](https://lowertop.github.io/Shadowrocket/)「订阅节点筛选 · 批量整理」），但它导入 Clash YAML 时是否按名称建立代理链，尚未在真实设备上验证。该手册还说明，Shadowrocket 在代理链的前置节点缺失时默认跳过前置节点、直接连接出口（`close-if-proxy-chain-missing`），所以导入后应在出口节点的 ⓘ 中确认「代理通过」是前置节点。
+- 客户端各自组装代理链：mihomo（Clash Verge 的内核）读取 `dialer-proxy`，已在下方「验证」的真实 mihomo 和 sing-box 测试中走通。Shadowrocket 自己的节点数据也用 `dialer-proxy` 字段表示代理链（[社区使用手册](https://lowertop.github.io/Shadowrocket/)「订阅节点筛选 · 批量整理」）。用户在 iPhone 上导入 0.152.0 的 Clash 订阅后确认：SOCKS5 出口的 ⓘ 中「代理通过」就是订阅里选的前置 SS 节点，即 Shadowrocket 按名称建立了代理链；经代理链访问时网站看到的是否为出口的 IP（例如打开 ip.sb）尚未检查。该手册还说明，Shadowrocket 在代理链的前置节点缺失时默认跳过前置节点、直接连接出口（`close-if-proxy-chain-missing`），所以导入后应在出口节点的 ⓘ 中确认「代理通过」是前置节点。
 - 不含 `upstreams` 和 `pool` 的记录序列化结果不变，旧版本仍可读取。模板和节点拒绝未知字段：0.141.5 及更早版本不认识 `upstreams`，0.151.0 及更早版本不认识 `pool`、`via`（省略除外）、`expires_at_ms`、`relay_entries: false` 和 `all_proxy: true`。只要存在一条用到这些字段的订阅（包括勾选了节点池节点的订阅），旧版本的订阅列表接口就会整体报错，该订阅链接也无法渲染。回退前先删除这些订阅，或把它们改回旧版本认识的设置。节点池本身保存在 `subscription_pool:<id>`，旧版本只读取 `subscription:*`，不会读到它们；回退后它们留在数据库中，再升级即恢复。订阅的 `note` 不在模板中，旧版本读取时忽略它。
 
 ## Clash 分流规则
@@ -223,12 +223,12 @@ Caddy 默认传递原始 `Host` 并追加 `X-Forwarded-For`、`X-Forwarded-Proto
 创建或轮换链接时，接口在令牌之外返回完整链接和 Shadowrocket 用的二维码，面板在链接对话框中显示：
 
 - `url`：`<订阅域名或请求地址>/sub/<令牌>`。
-- `shadowrocket_url`：`sub://` 加链接的标准 Base64，再加 `#` 和 URL 编码的订阅名称，供 Shadowrocket 首页左上角的「扫码添加」使用。Shadowrocket 按标准 Base64 解码这一段，不接受 URL 安全的 `-`、`_`（见 [3x-ui #5001](https://github.com/MHSanaei/3x-ui/issues/5001)）。扫码导入尚未在真实设备上验证。
+- `shadowrocket_url`：`sub://` 加链接的标准 Base64，再加 `#` 和 URL 编码的订阅名称，供 Shadowrocket 首页左上角的「扫码添加」使用。Shadowrocket 按标准 Base64 解码这一段，不接受 URL 安全的 `-`、`_`（见 [3x-ui #5001](https://github.com/MHSanaei/3x-ui/issues/5001)）。用户在 iPhone 上确认扫码后添加了订阅和其中的节点。
 - `qr_svg`：`shadowrocket_url` 的二维码（SVG）。
 
 没有设置订阅域名、请求也没有可用的 `Host` 时，只返回 `subscription` 和 `token`。
 
-- **Shadowrocket（小火箭）**：扫码后添加为订阅，导入的是节点。规则来自当前使用的配置文件；Shadowrocket 自带的 `default.conf` 已包含国内外主要网站的分流规则。要改用本订阅的规则，在「配置」页右上角 ➕ 粘贴同一个链接、下载，再点它选「使用配置」：按[社区使用手册](https://lowertop.github.io/Shadowrocket/)「配置文件」，标准 Clash 链接同时导入配置和节点。这一步尚未在真实设备上验证。
+- **Shadowrocket（小火箭）**：扫码后添加为订阅，导入的是节点。规则来自当前使用的配置文件；Shadowrocket 自带的 `default.conf` 已包含国内外主要网站的分流规则。要改用本订阅的规则，在「配置」页右上角 ➕ 粘贴同一个链接、下载，再点它选「使用配置」：按[社区使用手册](https://lowertop.github.io/Shadowrocket/)「配置文件」，标准 Clash 链接同时导入配置和节点。用户在 iPhone 上确认这样导入可以完成。
 - **Clash Verge**：面板的「导入 Clash Verge」按钮打开 `clash://install-config?name=<名称>&url=<链接>`（[Clash Verge Rev URL Scheme](https://www.clashverge.dev/guide/url_schemes.html)）；名称放在前面，因为 Clash Verge 把 `url=` 之后的全部内容当作链接。也可以在 Clash Verge 的「订阅」页粘贴链接后点「导入」。
 
 公开拉取的响应还带：
@@ -327,7 +327,7 @@ Subscription-Userinfo: download=5368709120; total=107374182400; expire=179876160
 
 ## 限制与后续
 
-- 真实客户端中只验证了 mihomo 和 sing-box 经代理链连通（见「验证」），生成的 Clash 配置（规则分流和全部走代理两种）能被 mihomo 1.19.34 加载；Clash Verge 应用本身、Surge、Shadowrocket、v2rayN 尚未实测。Shadowrocket 是否按 `dialer-proxy` 建立代理链、扫码导入和 Clash 配置导入是否如社区手册所述，需要在 iPhone 上验证。其余测试覆盖生成结构、YAML 解析、URI/Base64 解码、HTTP 端点、权限、轮换、限频和跳过原因。协议入口的 Surge 行和分享链接按客户端文档核对，但尚未在真实 Surge、Shadowrocket、v2rayN 中导入验证。
+- 真实客户端中只验证了 mihomo 和 sing-box 经代理链连通（见「验证」），生成的 Clash 配置（规则分流和全部走代理两种）能被 mihomo 1.19.34 加载；Clash Verge 应用本身、Surge、v2rayN 尚未实测。Shadowrocket 在用户的 iPhone 上确认了：首页扫码添加订阅和节点、在「配置」页手动导入 Clash 链接、出口节点的「代理通过」是前置 SS 节点；经代理链时网站看到的是否为出口 IP 尚未确认。其余测试覆盖生成结构、YAML 解析、URI/Base64 解码、HTTP 端点、权限、轮换、限频和跳过原因。协议入口的 Surge 行和分享链接按客户端文档核对，但尚未在真实 Surge、Shadowrocket、v2rayN 中导入验证。
 - 只有 Shadowsocks 入站和受管协议入口进入订阅；SOCKS5、HTTP CONNECT 和 HTTP/2 CONNECT 入站在预览中跳过。
 - 模板版本化、按订阅统计流量、订阅专用限速档位、实时节点地址变更通知、公开端点持久化限频和反向代理审计尚未完成。
 - 订阅记录写入 metadata，schema 保持 v5；订阅域名、账号备注和节点池同样写入 metadata（`subscription_link_base`、`user_note:<id>`、`subscription_pool:<id>`），旧版本忽略它们。0.20.0 二进制会忽略这些键，回退后订阅端点消失但数据仍在。新版本不应在未评估该回退影响时降级。
