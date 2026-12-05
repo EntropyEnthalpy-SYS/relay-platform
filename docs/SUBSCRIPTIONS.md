@@ -251,8 +251,8 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 
 ### 在手机和电脑上检查分流
 
-- **Shadowrocket（小火箭）**：在「配置」页找到「测试规则」（也在「配置」→ 点配置文件 →「编辑配置」→「测试规则」），它按当前配置显示一个请求匹配的规则和最终策略（[社区使用手册](https://lowertop.github.io/Shadowrocket/)「测试规则」）。`baidu.com` 和 `qq.com` 应该直连（`DIRECT`）；`google.com`、`youtube.com`、`chatgpt.com`、`telegram.org` 应该走代理（`节点选择`，或 `Google`、`YouTube`、`AI`、`Telegram` 组）。用「全部走代理」模板时，`baidu.com` 和 `qq.com` 也走 `节点选择`。也可以在「数据」→「代理」中打开「启用日志记录」，访问网站后回到这一页，查看每个请求匹配的规则和策略。
-- **Clash Verge**：在浏览器中打开同样的网站，再看「连接」页每个连接的「规则」和「链路」两列。直连的网站链路为 `DIRECT`；走代理的网站链路显示经过的分组和节点，经代理链的连接还会显示前置节点。
+- **Shadowrocket（小火箭）**：在「配置」页找到「测试规则」（也在「配置」→ 点配置文件 →「编辑配置」→「测试规则」），它按当前配置显示一个请求匹配的规则和最终策略（[社区使用手册](https://lowertop.github.io/Shadowrocket/)「测试规则」）。`baidu.com` 和 `qq.com` 应该直连：策略是 `国内服务` 组，它默认选 `DIRECT`；`google.com`、`youtube.com`、`chatgpt.com`、`telegram.org` 应该走代理：策略是 `Google`、`YouTube`、`AI`、`Telegram` 组，它们默认选 `节点选择`。用「全部走代理」模板时，`baidu.com` 和 `qq.com` 也走 `节点选择`。也可以在「数据」→「代理」中打开「启用日志记录」，访问网站后回到这一页，查看每个请求匹配的规则和策略。
+- **Clash Verge**：在浏览器中打开同样的网站，再看「连接」页每个连接的「规则」和「链路」两列。直连的网站链路以 `DIRECT` 结尾（例如 `国内服务` → `DIRECT`）；走代理的网站链路显示经过的分组和节点，经代理链的连接还会显示前置节点。
 
 ## 订阅域名
 
