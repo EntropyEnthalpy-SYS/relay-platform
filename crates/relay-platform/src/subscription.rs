@@ -763,6 +763,8 @@ fn clash(entries: &[Entry], all_proxy: bool) -> Result<String> {
         proxy_groups.push(group(china, vec!["DIRECT", &groups.main]));
     }
     let mut root = Mapping::new();
+    // The rules below decide between the proxy and direct.
+    root.insert(Value::from("mode"), Value::from("rule"));
     root.insert(Value::from("proxies"), Value::Sequence(proxies));
     root.insert(Value::from("proxy-groups"), Value::Sequence(proxy_groups));
     let split = split
@@ -1867,6 +1869,7 @@ mod tests {
                 < china
         );
         assert_eq!(rules.last(), Some(&"MATCH,Relay"));
+        assert_eq!(parsed["mode"], "rule");
         assert_eq!(
             clash
                 .entries
