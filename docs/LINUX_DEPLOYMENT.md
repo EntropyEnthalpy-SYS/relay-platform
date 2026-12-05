@@ -100,9 +100,11 @@ sudo python3 scripts/relay_deploy.py enable --role agent
 | `/opt/relay-platform/roles/ROLE/installation.json` | 当前/上一代、角色、兼容代号、账户及文件归属记录 |
 | `/etc/relay-platform/ROLE/` | 注册令牌等保留的角色配置 |
 | `/var/lib/relay-platform/ROLE/` | 运行数据库、恢复日志、凭据和 TLS 文件；不进入程序代次 |
-| `/var/log/relay-platform/ROLE/` | OpenRC 标准输出日志 |
+| `/var/log/relay-platform/ROLE/relay.log` | 仅 OpenRC：服务的标准输出和错误输出。systemd 不使用此路径，日志在 journal 中 |
 
 systemd 服务为 `relay-platform-controller.service` / `relay-platform-agent.service`；OpenRC 使用对应名称的 init 脚本。拒绝父目录中的符号链接、可被其他账户写入的管理路径、被外部硬链接的管理文件，以及未经本工具登记的文件覆盖。
+
+systemd 安装不创建也不检查 `/var/log` 下的任何路径。Ubuntu 的 `/var/log` 属于 `root:syslog`、权限 0775（供 rsyslog 写入）；0.152.0 及更早的安装器在 systemd 主机上也管理 `/var/log/relay-platform/ROLE/`，因此预检报 `writable ancestor of managed path: /var/log` 并拒绝安装。现在只有 OpenRC 管理这个目录，所以 OpenRC 仍要求 `/var/log` 及其上级不能被 root 以外的账户写入。旧安装器在 systemd 主机上建的空目录 `/var/log/relay-platform/ROLE/` 不再使用、检查或删除，升级、回滚、恢复和重装都不受它影响，可以手动 `rmdir`。这项修改只在隔离目录中按 Ubuntu 的权限复现验证，尚未在 Ubuntu 实机验收。
 
 ## 升级、回滚和中断恢复
 
@@ -143,13 +145,15 @@ sudo python3 scripts/relay_deploy.py remove --role agent
 
 卸载禁用本角色启动项，删除已登记且内容匹配的服务文件、当前选择及程序代次。发现未知文件或改动会停止，不递归清理猜测出的路径。卸载意图持久化，中断后可用 `recover` 继续。
 
-运行状态、角色配置、日志、专用账户和归属回执保留；另一角色不受影响。重新执行同兼容代号的 `install` 可依据保留回执重装，复用当前状态。Agent 仍沿用原节点身份，不再传注册令牌。未知旧目录、丢失归属回执、账户 UID 改变或跨兼容代号恢复不自动接管；完全清除运行数据不属于此工具的默认卸载行为。
+运行状态、角色配置、OpenRC 日志、专用账户和归属回执保留；另一角色不受影响。重新执行同兼容代号的 `install` 可依据保留回执重装，复用当前状态。Agent 仍沿用原节点身份，不再传注册令牌。未知旧目录、丢失归属回执、账户 UID 改变或跨兼容代号恢复不自动接管；完全清除运行数据不属于此工具的默认卸载行为。
 
 ## 服务监督与日志
 
 systemd 配置非 root 账户、私有临时目录、只读系统目录、仅状态目录可写、文件句柄上限、故障重启和重启频率限制。OpenRC 通过 `supervise-daemon` 监督，配置 5 秒间隔和 60 秒窗口内 5 次重启限制。它们的隔离能力不同，不能把 OpenRC 配置当作具有同等 systemd 文件系统隔离。
 
-OpenRC 生成大小阈值 10 MiB、保留 5 份的 logrotate 配置；实际执行依赖主机已有的 logrotate 定时任务，安装器不擅自启用 cron。采用 copytruncate 可能在复制/截断之间丢少量标准输出日志，这些不是权威账本。**控制器 `recovery.log` 不在轮转配置中**，不得用普通日志轮转截断它。systemd 使用主机 journal 的保留策略，本工具不修改全局 journal 设置。
+OpenRC 把服务的标准输出和错误输出写入 `/var/log/relay-platform/ROLE/relay.log`，并生成大小阈值 10 MiB、保留 5 份的 logrotate 配置；实际执行依赖主机已有的 logrotate 定时任务，安装器不擅自启用 cron。采用 copytruncate 可能在复制/截断之间丢少量标准输出日志，这些不是权威账本。**控制器 `recovery.log` 不在轮转配置中**，不得用普通日志轮转截断它。
+
+systemd 服务的标准输出和错误输出只进入 journal，不写 `/var/log` 下的文件。用 `journalctl -u relay-platform-controller` 或 `journalctl -u relay-platform-agent` 查看，加 `-n 100 --no-pager` 显示最近 100 行，加 `-f` 持续跟踪。保留多久由主机 journal 设置决定，本工具不修改全局 journal 设置。
 
 服务参数依据 [systemd 执行环境](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)、[systemd 服务合同](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)及 [OpenRC 服务脚本指南](https://github.com/OpenRC/openrc/blob/master/service-script-guide.md)实现；签名调用遵循 [OpenSSL dgst](https://docs.openssl.org/3.0/man1/openssl-dgst/) 和 [genpkey](https://docs.openssl.org/3.0/man1/openssl-genpkey/)。实际发行版支持以实机验收为准。
 

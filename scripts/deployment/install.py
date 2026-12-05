@@ -295,6 +295,12 @@ class Layout:
     def rotation_path(self):
         return self.path('/etc/logrotate.d/relay-platform-' + self.role)
 
+    def log_directories(self, manager):
+        """Only OpenRC writes the service output to a file. systemd keeps it in
+        the journal, so its installations manage nothing under /var/log, which
+        Ubuntu makes root:syslog 0775 and the ancestor guard would refuse."""
+        return (self.log.parent,) if manager == 'openrc' else ()
+
     def load_index(self):
         self.guard(self.index)
         if not self.index.exists():
@@ -523,7 +529,7 @@ def preflight(layout, verified=None, supplied=None):
         except (DeployError, OSError, ValueError, TypeError) as error:
             bindable = False if layout.role == 'controller' else None
             errors.append('configuration/listener preflight: ' + str(error))
-    for path in (layout.prefix, layout.state, layout.config, layout.log.parent):
+    for path in (layout.prefix, layout.state, layout.config, *layout.log_directories(manager)):
         try:
             layout.guard(path)
         except DeployError as error:
@@ -577,7 +583,7 @@ def deploy(layout, verified, supplied, enrollment=None, ca=None, checkpoint=lamb
                     for path in old_index['managed_files']:
                         file = layout.path(path); layout.guard(file)
                         require(not file.exists(), 'reinstall would overwrite a service file created after removal')
-                for path in (layout.state, layout.log.parent):
+                for path in (layout.state, *layout.log_directories(manager)):
                     layout.guard(path)
                     require(path.is_dir() and path.stat().st_uid == old_index['uid'] and path.stat().st_mode & 0o077 == 0, 'retained runtime directory ownership or permissions changed')
                 layout.owned(layout.config)
@@ -597,7 +603,7 @@ def deploy(layout, verified, supplied, enrollment=None, ca=None, checkpoint=lamb
         else:
             require(layout.selected() is None, 'unrecorded current selection exists')
             if not provision.exists():
-                for path in (layout.state, layout.config, layout.service_path(manager), layout.log.parent):
+                for path in (layout.state, layout.config, layout.service_path(manager), *layout.log_directories(manager)):
                     layout.guard(path)
                     require(not path.exists(), f'preexisting unowned installation path: {path}')
                 if manager == 'openrc':
@@ -630,7 +636,7 @@ def deploy(layout, verified, supplied, enrollment=None, ca=None, checkpoint=lamb
             uid, gid, user = account(layout.role, layout.state, layout.staged)
             if restoring:
                 require((uid, gid, user) == (old_index['uid'], old_index['gid'], old_index['user']), 'retained service account changed; explicit account recovery is required')
-            for path in (layout.state, layout.config, layout.log.parent):
+            for path in (layout.state, layout.config, *layout.log_directories(manager)):
                 layout.guard(path)
                 if path.exists():
                     require(path.is_dir() and path.stat().st_uid in (os.geteuid(), uid), 'unexpected provisioning directory')

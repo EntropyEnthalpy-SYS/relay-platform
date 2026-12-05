@@ -133,6 +133,7 @@ What this sets up:
 | Service | `relay-platform-controller.service`, running as the dedicated user `relayp-controller`; restarts automatically if it stops |
 | Program | `/opt/relay-platform/roles/controller/current/relay` (earlier versions are kept for rollback) |
 | Data | `/var/lib/relay-platform/controller/` (database, recovery log, first admin password) |
+| Logs | The systemd journal only; nothing is written under `/var/log`. `journalctl -u relay-platform-controller -n 100 --no-pager` shows the last 100 lines, and `journalctl -u relay-platform-controller -f` follows new ones. On a node the unit is `relay-platform-agent`. |
 
 ## 5. Give the panel a web address with HTTPS
 
@@ -365,12 +366,13 @@ Then copy the archive to another machine. It contains passwords and keys, so kee
 | Problem | What to check |
 | --- | --- |
 | `preflight` shows `"ready": false` | Read `errors`: not running as root, port already in use, too little disk space, or a package built for a different CPU type. |
+| `writable ancestor of managed path: /var/log` on Ubuntu | Ubuntu's `/var/log` is writable by the `syslog` group (`root:syslog`, mode 0775). Installers from 0.152.0 and earlier also managed a log folder there with systemd and refused it. Use the `scripts` folder of a newer release, which keeps systemd logs in the journal only. Don't change the permissions of `/var/log`. |
 | `remote controller requires HTTPS` | `agent.json` must use `https://…`. Plain `http://` is only allowed for `127.0.0.1` or `localhost`. |
 | Caddy or certbot can't get a certificate | The domain must point at this server, and ports 80 and 443 must be reachable from the internet. Check with `getent hosts panel.example.com`. |
 | Node never shows as online | Run `journalctl -u relay-platform-agent -n 50 --no-pager` on the node, and check that `curl -sI https://panel.example.com` works from the node. If it doesn't, see [servers that cannot reach the panel directly](#servers-that-cannot-reach-the-panel-directly). A token works only once: if it was lost or already used, delete the never-enrolled node in the panel and enroll it again. |
 | Forgot the `admin` password | Stop the panel (`python3 scripts/relay_deploy.py stop --role controller`), run `sudo -u relayp-controller /opt/relay-platform/roles/controller/current/relay reset-password --state /var/lib/relay-platform/controller --user admin`, start the panel again and sign in with the new password from `/var/lib/relay-platform/controller/admin-password.secret`. The command never prints the password and ends that user's sessions and API tokens; see [controller recovery](RECOVERY.md). |
 | Sign-in says `too many login attempts` | Wait five minutes. The panel allows 30 sign-in attempts per 5 minutes from each visitor. Behind Caddy or nginx on the same server, it recognizes visitors by the `X-Forwarded-For` header the web server adds; both configurations above add it. Before 0.141.2, all visitors behind the web server shared one limit. |
-| Panel page doesn't load | Run `systemctl status relay-platform-controller`, `curl -s http://127.0.0.1:18090/` on the server, and check the web server's status (`systemctl status caddy` or `nginx`). |
+| Panel page doesn't load | Run `systemctl status relay-platform-controller`, `journalctl -u relay-platform-controller -n 50 --no-pager` and `curl -s http://127.0.0.1:18090/` on the server, and check the web server's status (`systemctl status caddy` or `nginx`). |
 | A rule doesn't carry traffic | Open the rule's port in the node's firewall, and in the hosting provider's firewall or security group if it has one. |
 
 ## Related guidance

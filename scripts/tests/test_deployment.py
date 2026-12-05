@@ -168,6 +168,24 @@ class DeploymentTests(unittest.TestCase):
             self.deploy()
         self.assertFalse(self.layout.prefix.exists())
 
+    def test_systemd_installs_below_ubuntu_group_writable_var_log_that_openrc_still_refuses(self):
+        # Ubuntu ships /var/log as root:syslog 0775 for rsyslog. systemd services
+        # log to the journal, so only OpenRC places a managed log file below it.
+        var = self.root / 'var'; var.mkdir(mode=0o755)
+        logs = var / 'log'; logs.mkdir(); logs.chmod(0o775)
+        # Another group where this account may set one; the guard reads the mode.
+        other = next((group for group in os.getgroups() if group != os.getegid()), None)
+        if other is not None:
+            os.chown(logs, -1, other)
+        with self.assertRaisesRegex(DeployError, 'writable ancestor of managed path: .*/var/log'):
+            install.deploy(install.Layout(self.root, 'controller', 'openrc'), self.verified[0], self.default_settings)
+        self.assertFalse(self.layout.prefix.exists())
+        self.deploy(); self.deploy(1)
+        install.remove(self.layout)
+        self.assertTrue(self.deploy()['installed'])
+        self.assertEqual(list(logs.iterdir()), [])
+        self.assertEqual(logs.stat().st_mode & 0o777, 0o775)
+
     def test_native_installation_is_refused_on_macos_and_staging_has_no_service_calls(self):
         fake = {**inventory(), 'os': 'macos', 'system_install_supported': False, 'service_manager': None}
         with patch('deployment.install.inventory', return_value=fake):
