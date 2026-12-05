@@ -2316,7 +2316,7 @@ function shareGateway(rule, nodeId) {
   body.append(grid, link, problem, qr, el('p', translate('用客户端扫描二维码或粘贴链接导入。链接包含客户端 UUID / 密码，不含 Reality 私钥；持有者即可使用本节点，请只发给使用者本人。证书模式须让客户端信任签发 CA。AnyTLS 没有通用链接格式，请使用订阅。'), 'fine'), actions);
   modal(msg`分享 ${rule.name}`, body);
 }
-const subscriptionFormats = localize({ sing_box: 'sing-box JSON（SS 与受管协议）', v2ray: 'V2Ray / Base64（分享链接列表）', clash: 'mihomo / Clash Meta（YAML）', surge: 'Surge（完整配置 · 自动更新）', shadowrocket: 'Shadowrocket（分享链接列表）' });
+const subscriptionFormats = localize({ sing_box: 'sing-box JSON（SS 与受管协议）', v2ray: 'V2Ray / Base64（分享链接列表）', clash: 'Clash（Clash Verge、小火箭）', surge: 'Surge（完整配置 · 自动更新）', shadowrocket: 'Shadowrocket 分享链接（不含代理链）' });
 const dnsModes = localize({ observe: '观察（只读，不写服务商）', apply: '应用（创建/更新/删除托管记录）' });
 const dnsRecordTypes = ['A', 'AAAA', 'CNAME'];
 const announcementSeverities = localize({ info: '信息', warning: '警告', critical: '严重' });
@@ -3147,10 +3147,16 @@ async function ddnsRecord(record) {
 
 async function renderSubscriptions() {
   const actor = state.actor;
-  const subscriptions = await api('/subscriptions');
+  // Owners are named from the user list, which only account managers read.
+  const [subscriptions, users, settings] = await Promise.all([api('/subscriptions'), api('/users').catch(() => []), api('/subscriptions/settings').catch(() => ({}))]);
   if (state.view !== 'subscriptions' || !actor || state.actor !== actor) return;
-  const p = panel(translate('客户端订阅'), translate('把支持的代理规则快照成可撤销的订阅链接。链接只包含客户端连接参数，不包含控制器会话或节点凭据；创建后可编辑，链接不变；轮换时可让旧链接在宽限期内继续有效。'), canWrite() ? button(translate('＋ 新建订阅'), () => subscriptionForm(), 'primary') : null);
-  if (!subscriptions.length) p.append(empty(translate('还没有订阅链接'), translate('先创建至少一条启用中的 Shadowsocks 或受管协议规则，再按客户端格式生成订阅。')));
+  const owners = new Map(users.map(u => [u.id, u]));
+  const head = el('div', undefined, 'row-actions');
+  if (actor.role === 'system_admin') head.append(button(translate('订阅域名'), () => subscriptionLinkBase(settings.link_base)));
+  if (canWrite()) head.append(button(translate('＋ 新建订阅'), () => subscriptionForm(), 'primary'));
+  const p = panel(translate('客户端订阅'), translate('把支持的代理规则快照成可撤销的订阅链接。链接只包含客户端连接参数，不包含控制器会话或节点凭据；创建后可编辑，链接不变；轮换时可让旧链接在宽限期内继续有效。'), head);
+  p.append(el('p', settings.link_base ? msg`新链接使用的地址：${settings.link_base}` : translate('新链接使用打开面板时的地址；系统管理员可在“订阅域名”中改为专用域名。'), 'fine'));
+  if (!subscriptions.length) p.append(empty(translate('还没有订阅链接'), translate('新建订阅，填入你的节点或包含面板中转节点，再按客户端格式生成链接。')));
   else p.append(table([translate('名称'), translate('格式'), translate('所有者'), translate('到期'), translate('最近使用'), translate('操作')], subscriptions.map(item => {
     const actions = el('div');
     actions.append(button(translate('预览'), () => previewSubscription(item), 'table-action'));
@@ -3160,12 +3166,33 @@ async function renderSubscriptions() {
       actions.append(button(translate('删除'), () => deleteSubscription(item), 'table-action danger'));
     }
     const name = namedCell(item.name, item.id);
+    if (item.note) name.append(el('div', item.note, 'subline'));
     if (item.allow_sources?.length) name.append(el('div', msg`仅限 ${item.allow_sources.length} 个来源网段拉取`, 'subline'));
+    const nodes = item.template.upstreams?.length;
+    if (nodes) name.append(el('div', msg`${nodes} 个我的节点${item.template.relay_entries === false ? translate('，不含面板中转节点') : ''}`, 'subline'));
     const expiry = el('div'); expiry.append(item.expires_at_ms ? timestamp(item.expires_at_ms) : translate('不过期'));
     if (item.previous_token_expires_at_ms > Date.now()) expiry.append(el('div', msg`轮换前的旧链接有效至 ${timestamp(item.previous_token_expires_at_ms)}`, 'subline'));
-    return [name, subscriptionFormats[item.format] || item.format, item.owner_id, expiry, item.last_used_ms ? msg`${timestamp(item.last_used_ms)} · ${item.uses} 次` : translate('尚未使用'), actions];
+    const owner = owners.get(item.owner_id), ownerCell = item.owner_id === actor.id ? translate('我') : owner ? namedCell(owner.username, owner.note || '') : item.owner_id;
+    return [name, subscriptionFormats[item.format] || item.format, ownerCell, expiry, item.last_used_ms ? msg`${timestamp(item.last_used_ms)} · ${item.uses} 次` : translate('尚未使用'), actions];
   })));
   if (state.view === 'subscriptions') $('#content').replaceChildren(p);
+}
+// The address every new link starts with, such as a domain kept for
+// subscriptions; existing links keep the address they were issued with.
+function subscriptionLinkBase(current) {
+  const form = el('form'), grid = el('div', undefined, 'form-grid');
+  const input = field(grid, 'link_base', translate('订阅链接地址（例如 https://sub.example.com，留空使用打开面板时的地址）'), current || '', 'text', false);
+  input.maxLength = 300; input.placeholder = 'https://sub.example.com'; input.autocomplete = 'off';
+  form.append(grid,
+    el('p', translate('填写后，新建和轮换的订阅链接、小火箭二维码都使用这个地址。已经发出的链接不变；需要换成新地址时，对订阅点“轮换链接”。'), 'fine'),
+    el('p', translate('使用前先做两件事：在域名服务商处把这个域名解析（A 记录）到面板服务器的公网 IP；再在面板服务器的反向代理（Caddy）中为这个域名开启 HTTPS 并转发 /sub/ 路径。详细步骤见文档“客户端订阅 · 订阅域名”。'), 'fine'));
+  submit(form, translate('保存'), async data => {
+    const value = String(data.get('link_base') || '').trim();
+    await api('/subscriptions/settings', { method: 'PUT', body: { link_base: value || null } });
+    $('#dialog').close(); notify(value ? msg`新链接将使用 ${value}。` : translate('新链接将使用打开面板时的地址。'));
+    await renderSubscriptions();
+  });
+  modal(translate('订阅域名'), form);
 }
 function base64Text(value) {
   const raw = atob(value.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(value.length / 4) * 4, '='));
@@ -3201,25 +3228,43 @@ function parseUpstreamLink(text) {
   return { name, type, server, port, method: first, password: second };
 }
 const MAX_UPSTREAMS = 8;
+// A node set to expire on a day is still sent all of that day, in the
+// browser's time zone: it ends at the next local midnight.
+function endOfDay(day) { const [year, month, date] = day.split('-').map(Number); return new Date(year, month - 1, date + 1).getTime(); }
+function dayOf(ms) { const d = new Date(ms - 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
 function upstreamEditor(initial = []) {
   const box = el('fieldset', undefined, 'upstream-editor');
-  box.append(el('legend', translate('我的代理（可选 · 代理链）')), el('p', translate('填入你自己的 SOCKS5 或 Shadowsocks 代理。客户端会先连到中转节点，再经它连接你的代理：客户端 → 中转节点 → 你的代理 → 网站。只有 sing-box、mihomo / Clash Meta 和 Surge 格式能表达这条链；其他格式会在预览中跳过这些代理。'), 'fine'));
+  box.append(el('legend', translate('我的节点（可选 · 代理链）')), el('p', translate('填入你自己的 Shadowsocks 或 SOCKS5 节点，并为每个节点选择客户端怎样连到它：直连；经本订阅的另一个节点（代理链，例如 SOCKS5 节点经前置的 SS 节点）；或经本订阅的中转节点。代理链只在 Clash / mihomo、sing-box 和 Surge 格式中生效；分享链接列表格式会跳过需要代理链的节点和全部 SOCKS5 节点。'), 'fine'));
   const paste = el('div', undefined, 'upstream-paste');
   const link = field(paste, 'upstream_link', translate('粘贴 socks5:// 或 ss:// 链接（自动填入一行）'), '', 'text', false);
   link.autocomplete = 'off';
   const rows = [], list = el('div');
   let serial = 0;
-  const addButton = button(translate('＋ 添加代理'), () => add());
-  const add = (value = {}) => {
-    if (rows.length >= MAX_UPSTREAMS) throw new Error(msg`最多添加 ${MAX_UPSTREAMS} 个代理`);
+  const addButton = button(translate('＋ 添加节点'), () => add());
+  // Fronts are kept by row, so renaming a front keeps the nodes that ride it.
+  const refresh = () => {
+    for (const row of rows) {
+      const current = row.via.value;
+      row.via.replaceChildren(...[
+        ['direct', translate('直连')],
+        ['relay', translate('经中转节点')],
+        ...rows.filter(other => other !== row).map(other => [`row:${other.id}`, msg`经「${other.name.value.trim() || translate('未命名节点')}」（代理链）`])
+      ].map(([value, text]) => { const option = el('option', text); option.value = value; return option; }));
+      row.via.value = current;
+    }
+  };
+  const add = (value = {}, stored = false) => {
+    if (rows.length >= MAX_UPSTREAMS) throw new Error(msg`最多添加 ${MAX_UPSTREAMS} 个节点`);
     const id = ++serial, row = el('div', undefined, 'upstream-row'), grid = el('div', undefined, 'form-grid');
     const name = field(grid, `upstream-name-${id}`, translate('显示名称'), value.name || ''); name.maxLength = 64;
-    const type = select(grid, `upstream-type-${id}`, translate('代理类型'), [['socks5', 'SOCKS5'], ['shadowsocks', 'Shadowsocks']], value.type || 'socks5');
+    const type = select(grid, `upstream-type-${id}`, translate('节点类型'), [['socks5', 'SOCKS5'], ['shadowsocks', 'Shadowsocks']], value.type || 'socks5');
     const server = field(grid, `upstream-server-${id}`, translate('服务器地址（域名或 IP）'), value.server || ''); server.maxLength = 253;
     const port = field(grid, `upstream-port-${id}`, translate('端口'), value.port || '', 'number'); port.min = 1; port.max = 65535;
     const method = select(grid, `upstream-method-${id}`, translate('加密方式'), shadowsocksMethods, value.method || '2022-blake3-aes-128-gcm');
     const username = field(grid, `upstream-user-${id}`, translate('用户名（留空不认证）'), value.username || '', 'text', false); username.maxLength = 255; username.autocomplete = 'off';
     const password = field(grid, `upstream-password-${id}`, translate('密码'), value.password || '', 'password', false); password.maxLength = 255; password.autocomplete = 'new-password';
+    const via = select(grid, `upstream-via-${id}`, translate('连接方式'), [], '');
+    const expires = field(grid, `upstream-expires-${id}`, translate('到期日（可选，当天过完后不再下发）'), value.expires_at_ms ? dayOf(value.expires_at_ms) : '', 'date', false);
     const show = () => {
       const socks = type.value === 'socks5';
       username.closest('label').classList.toggle('hidden', !socks); username.disabled = !socks;
@@ -3228,19 +3273,33 @@ function upstreamEditor(initial = []) {
       password.required = !socks;
     };
     type.addEventListener('change', show); show();
-    const entry = { name, type, server, port, method, username, password };
-    row.append(grid, button(translate('移除此代理'), () => { rows.splice(rows.indexOf(entry), 1); row.remove(); addButton.disabled = false; }, 'table-action danger'));
+    const entry = { id, name, type, server, port, method, username, password, via, expires, expiresAt: value.expires_at_ms ?? null, front: stored ? value.via?.proxy ?? null : null };
+    name.addEventListener('input', refresh);
+    row.append(grid, button(translate('移除此节点'), () => { rows.splice(rows.indexOf(entry), 1); row.remove(); addButton.disabled = false; refresh(); }, 'table-action danger'));
     rows.push(entry); list.append(row); addButton.disabled = rows.length >= MAX_UPSTREAMS;
+    refresh();
+    // New nodes start direct; a stored node through another is set once every row exists.
+    via.value = !stored || value.via === 'direct' ? 'direct' : entry.front ? '' : 'relay';
   };
   paste.append(button(translate('导入链接'), () => { if (!link.value.trim()) return; add(parseUpstreamLink(link.value)); link.value = ''; }));
-  box.append(paste, list, addButton, el('p', translate('你的代理必须能从中转节点访问；节点默认拒绝内网和回环地址。保存后可随时编辑，订阅链接不变。'), 'fine'));
-  initial.forEach(value => add(value));
+  box.append(paste, list, addButton, el('p', translate('“经中转节点”的节点必须能从中转节点访问，中转节点默认拒绝内网和回环地址。到期的节点在客户端下次更新订阅时消失。保存后可随时编辑，订阅链接不变。'), 'fine'));
+  initial.forEach(value => add(value, true));
+  for (const row of rows) {
+    const front = row.front && rows.find(other => other !== row && other.name.value === row.front);
+    if (front) row.via.value = `row:${front.id}`;
+  }
   const read = () => {
     const names = new Set();
     return rows.map(row => {
       const upstream = { name: row.name.value.trim(), type: row.type.value, server: row.server.value.trim().replace(/^\[|\]$/g, ''), port: Number(row.port.value) };
-      if (names.has(upstream.name)) throw new Error(translate('代理名称不能重复'));
+      if (names.has(upstream.name)) throw new Error(translate('节点名称不能重复'));
       names.add(upstream.name);
+      const via = row.via.value, front = rows.find(other => `row:${other.id}` === via);
+      if (front) upstream.via = { proxy: front.name.value.trim() };
+      else if (via === 'direct') upstream.via = 'direct';
+      else if (via !== 'relay') throw new Error(msg`请为「${upstream.name}」重新选择连接方式`);
+      const day = row.expires.value;
+      if (day) upstream.expires_at_ms = row.expiresAt && dayOf(row.expiresAt) === day ? row.expiresAt : endOfDay(day);
       if (upstream.type === 'shadowsocks') return { ...upstream, method: row.method.value, password: row.password.value };
       const user = row.username.value.trim(), pass = row.password.value;
       if (!!user !== !!pass) throw new Error(translate('SOCKS5 用户名和密码必须同时填写或同时留空'));
@@ -3258,12 +3317,15 @@ async function subscriptionForm(item) {
   const editing = !!item, template = item?.template;
   const users = editing || state.actor.role === 'viewer' ? [] : await api('/users').catch(() => []);
   const form = el('form'), grid = el('div', undefined, 'form-grid');
-  field(grid, 'name', translate('名称（说明用途，如“手机订阅”）'), item?.name || '').maxLength = 120;
-  select(grid, 'format', translate('客户端格式'), Object.entries(subscriptionFormats), item?.format || 'sing_box');
+  field(grid, 'name', translate('名称（例如使用者：张三 iPhone）'), item?.name || '').maxLength = 120;
+  field(grid, 'note', translate('备注（可选，只在面板中显示）'), item?.note || '', 'text', false).maxLength = 200;
+  select(grid, 'format', translate('客户端格式'), Object.entries(subscriptionFormats), item?.format || 'clash');
   form.append(el('p', translate('订阅按所有者和节点标签收集兼容规则，保存当前端点快照。多跳 SS 请使用「转发规则」中该路径的“客户端链接”；此处不会自动改写入口端口。'), 'workflow-callout'));
   field(grid, 'prefix', translate('客户端显示名称前缀（可选）'), template ? template.name_prefix : 'Relay ', 'text', false).maxLength = 64;
   const host = field(grid, 'host', translate('替换所有节点地址（可选，NAT / 域名场景）'), template?.host || '', 'text', false); host.maxLength = 253;
+  select(grid, 'relay_entries', translate('面板中转节点'), [['yes', translate('包含（按节点标签筛选）')], ['no', translate('不包含，只下发我的节点')]], template?.relay_entries === false ? 'no' : 'yes');
   field(grid, 'tags', translate('只包含这些节点标签（逗号分隔，留空全部）'), (template?.node_tags || []).join(', '), 'text', false);
+  select(grid, 'routing', translate('分流规则（Clash 与 Surge 格式）'), [['rules', translate('规则分流（推荐）')], ['all', translate('全部走代理')]], template?.all_proxy ? 'all' : 'rules');
   select(grid, 'udp', translate('在客户端启用 UDP'), [['yes', translate('启用')], ['no', translate('不启用')]], !template || template.udp ? 'yes' : 'no');
   const days = editing ? field(grid, 'days', translate('有效天数（从现在起 1–3650，留空保持当前到期时间）'), '', 'number', false) : field(grid, 'days', translate('有效天数（1–3650）'), 365, 'number'); days.min = 1; days.max = 3650;
   textarea(grid, 'allow_sources', translate('只允许这些来源拉取（IP 或 CIDR，每行一个，留空不限）'), (item?.allow_sources || []).join('\n'));
@@ -3272,9 +3334,10 @@ async function subscriptionForm(item) {
     owner.required = false;
   }
   const upstreams = upstreamEditor(template?.upstreams || []);
-  form.append(grid, upstreams.box, el('p', translate('名称前缀和节点标签会作为快照保存在订阅记录中；节点后续改名不会改变已生成链接的显示名。只读账号不能创建或轮换链接。'), 'fine'), el('p', translate('来源限制按客户端实际地址判断（经本机反向代理时取 X-Forwarded-For 的最后一项）。其他来源拉取时得到与无效链接相同的响应。'), 'fine'));
+  form.append(grid, upstreams.box, el('p', translate('规则分流：局域网和中国大陆网站直连（可在客户端改成走代理），ChatGPT、Claude、Gemini 等 AI 网站单独成组，其余走代理。全部走代理：只有局域网直连。'), 'fine'), el('p', translate('名称前缀和节点标签会作为快照保存在订阅记录中；节点后续改名不会改变已生成链接的显示名。只读账号不能创建或轮换链接。'), 'fine'), el('p', translate('来源限制按客户端实际地址判断（经本机反向代理时取 X-Forwarded-For 的最后一项）。其他来源拉取时得到与无效链接相同的响应。'), 'fine'));
   submit(form, editing ? translate('保存修改') : translate('创建订阅'), async data => {
-    const chained = upstreams.read();
+    const chained = upstreams.read(), note = String(data.get('note') || '').trim();
+    // Settings at their defaults are left out, as the server stores them.
     const body = {
       name: String(data.get('name')).trim(),
       format: data.get('format'),
@@ -3283,9 +3346,12 @@ async function subscriptionForm(item) {
         host: String(data.get('host') || '').trim() || null,
         node_tags: String(data.get('tags') || '').split(',').map(t => t.trim()).filter(Boolean),
         udp: data.get('udp') === 'yes',
-        ...(chained.length ? { upstreams: chained } : {})
+        ...(chained.length ? { upstreams: chained } : {}),
+        ...(data.get('relay_entries') === 'no' ? { relay_entries: false } : {}),
+        ...(data.get('routing') === 'all' ? { all_proxy: true } : {})
       },
-      allow_sources: subscriptionSources(data.get('allow_sources'))
+      allow_sources: subscriptionSources(data.get('allow_sources')),
+      ...(note ? { note } : {})
     };
     const expiresInDays = number(data, 'days');
     if (editing) {
@@ -3296,26 +3362,39 @@ async function subscriptionForm(item) {
     }
     const result = await api('/subscriptions', { method: 'POST', body: { ...body, expires_in_days: expiresInDays, ...(String(data.get('user_id') || '') ? { user_id: String(data.get('user_id')) } : {}) } });
     $('#dialog').close();
-    showSubscriptionToken(result.subscription.name, result.token);
+    showSubscriptionToken(result.subscription.name, result);
     await renderSubscriptions();
   });
   modal(editing ? msg`编辑订阅 · ${item.name}` : translate('新建客户端订阅'), form);
 }
-function showSubscriptionToken(name, token, graceUntil) {
+// `result` is the create or rotate response: the whole link on the panel's
+// link address, and Shadowrocket's form of it as a QR code.
+function showSubscriptionToken(name, result, graceUntil) {
   const body = el('div');
-  const url = `${location.origin}/sub/${token}`;
+  const url = result.url || `${location.origin}/sub/${result.token}`;
   body.append(el('p', translate('订阅链接只显示这一次。任何持有链接的人都能读取节点连接参数；请像密码一样保存，泄露时立即轮换。'), 'fine'), el('div', url, 'secret-box'));
   if (graceUntil) body.append(el('p', msg`轮换前的旧链接有效至 ${timestamp(graceUntil)}，之后失效。`, 'fine'));
+  if (result.qr_svg) {
+    const qr = el('img', undefined, 'qr-code large');
+    qr.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(result.qr_svg)}`; qr.alt = translate('小火箭订阅二维码');
+    body.append(el('h3', translate('小火箭（Shadowrocket）扫码添加')), qr, el('p', translate('在 iPhone 上打开小火箭，点首页左上角的扫码图标，扫描这个二维码并确认添加。'), 'fine'));
+  }
+  body.append(el('p', translate('Clash Verge：在装有 Clash Verge 的电脑上点“导入 Clash Verge”；或复制链接，在 Clash Verge 的“订阅”页粘贴后点“导入”。'), 'fine'));
+  // Clash Verge reads everything after `url=` as the link, so the name goes first.
+  // A new tab keeps this one-time link on screen if no app takes the scheme.
+  const clash = el('a', translate('导入 Clash Verge'), 'subtle');
+  clash.href = `clash://install-config?name=${encodeURIComponent(name)}&url=${encodeURIComponent(url)}`;
+  clash.target = '_blank'; clash.rel = 'noopener';
   const actions = el('div', undefined, 'dialog-actions');
-  actions.append(button(translate('关闭对话框'), () => $('#dialog').close()), button(translate('复制链接'), async () => { await navigator.clipboard.writeText(url); notify(translate('订阅链接已复制。')); }, 'primary'));
+  actions.append(button(translate('关闭对话框'), () => $('#dialog').close()), clash, button(translate('复制链接'), async () => { await navigator.clipboard.writeText(url); notify(translate('订阅链接已复制。')); }, 'primary'));
   body.append(actions);
   modal(msg`订阅已创建 · ${name}`, body);
 }
-function chainedCell(name) { const n = el('div'); n.append(el('strong', name), ' ', badge(translate('代理链'), 'blue'), el('div', translate('经中转入口连接你的代理'), 'subline')); return n; }
+function chainedCell(entry) { const n = el('div'); n.append(el('strong', entry.name), ' ', badge(translate('代理链'), 'blue'), el('div', entry.via ? msg`经「${entry.via}」连接` : translate('经中转入口连接你的代理'), 'subline')); return n; }
 async function previewSubscription(item) {
   const preview = await api(`/subscriptions/${item.id}/preview`);
   const body = el('div');
-  if (preview.entries.length) body.append(table([translate('客户端名称'), translate('服务器'), translate('端口'), translate('加密方式')], preview.entries.map(entry => [entry.chained ? chainedCell(entry.name) : entry.name, entry.host, entry.port, entry.method])));
+  if (preview.entries.length) body.append(table([translate('客户端名称'), translate('服务器'), translate('端口'), translate('加密方式')], preview.entries.map(entry => [entry.chained ? chainedCell(entry) : entry.name, entry.host, entry.port, entry.method])));
   else body.append(el('p', translate('没有可生成的条目，原因见下方跳过列表。'), 'muted'));
   if (preview.skipped.length) body.append(el('h3', translate('跳过规则')), table([translate('规则'), translate('原因')], preview.skipped.map(s => [namedCell(s.rule_name, s.rule_id), s.reason])));
   const details = el('details'); details.append(el('summary', translate('查看生成内容')), el('pre', preview.content, 'subscription-preview')); body.append(details);
@@ -3329,7 +3408,7 @@ async function rotateSubscription(item) {
   submit(form, translate('轮换链接'), async data => {
     const result = await api(`/subscriptions/${item.id}/rotate`, { method: 'POST', body: { grace_minutes: number(data, 'grace_minutes') ?? 0 } });
     $('#dialog').close();
-    showSubscriptionToken(item.name, result.token, result.subscription.previous_token_expires_at_ms);
+    showSubscriptionToken(item.name, result, result.subscription.previous_token_expires_at_ms);
     await renderSubscriptions();
   });
   modal(translate('轮换订阅链接'), form);
@@ -3362,12 +3441,23 @@ async function renderUsage() {
   p.append(table([translate('规则 / 周期'), translate('节点'), translate('上行'), translate('下行'), translate('序号'), translate('最近上报')], records.map(r => [namedCell(r.rule_id, r.meter_epoch), names.has(r.node_id) ? namedCell(names.get(r.node_id), r.node_id.slice(0, 8)) : r.node_id, bytes(r.upload_bytes), bytes(r.download_bytes), r.sequence, timestamp(r.reported_at_ms)])));
   if (state.view === 'usage') { $('#page-tools').replaceChildren(...toolbar.childNodes); $('#content').replaceChildren(p); }
 }
-async function renderUsers() { const actor = state.actor; const users = await api('/users'); if (state.view !== 'users' || !actor || state.actor !== actor) return; const p = panel(translate('用户与会话'), translate('权限由服务端校验；撤销、停用、改密或删除后，该用户已有的 Web 会话和 API 令牌立即失效。'), canWrite() ? button(translate('＋ 添加用户'), newUser, 'primary') : null); p.append(table([translate('账号'), translate('角色'), translate('租户'), translate('状态'), translate('两步验证'), translate('跨节点总限速'), translate('操作')], users.map(u => [namedCell(u.username, u.id), roleNames[u.role], u.tenant_id, u.disabled ? badge(translate('已停用'), 'red') : badge(translate('启用'), 'green'), u.mfa_enabled ? badge(translate('已启用'), 'green') : badge(translate('未启用')), userRateText(u) ? badge(userRateText(u), 'orange') : badge(translate('不限速')), userActions(u)]))); if (state.view === 'users') $('#content').replaceChildren(p); }
+async function renderUsers() { const actor = state.actor; const users = await api('/users'); if (state.view !== 'users' || !actor || state.actor !== actor) return; const p = panel(translate('用户与会话'), translate('权限由服务端校验；撤销、停用、改密或删除后，该用户已有的 Web 会话和 API 令牌立即失效。'), canWrite() ? button(translate('＋ 添加用户'), newUser, 'primary') : null); p.append(table([translate('账号'), translate('角色'), translate('租户'), translate('状态'), translate('两步验证'), translate('跨节点总限速'), translate('操作')], users.map(u => [userCell(u), roleNames[u.role], u.tenant_id, u.disabled ? badge(translate('已停用'), 'red') : badge(translate('启用'), 'green'), u.mfa_enabled ? badge(translate('已启用'), 'green') : badge(translate('未启用')), userRateText(u) ? badge(userRateText(u), 'orange') : badge(translate('不限速')), userActions(u)]))); if (state.view === 'users') $('#content').replaceChildren(p); }
+function userCell(u) { const n = namedCell(u.username, u.id); if (u.note) n.append(el('div', u.note, 'subline')); return n; }
+function editUserNote(u) {
+  const form = el('form'), grid = el('div', undefined, 'form-grid');
+  field(grid, 'note', translate('备注（一行，最多 200 字，例如使用者、设备、续费日期；留空清除）'), u.note || '', 'text', false).maxLength = 200;
+  submit(form, translate('保存'), async data => {
+    await api(`/users/${u.id}/note`, { method: 'PUT', body: { note: String(data.get('note') || '').trim() || null } });
+    $('#dialog').close(); notify(msg`${u.username} 的备注已保存。`); await renderUsers();
+  });
+  modal(msg`备注 · ${u.username}`, form);
+}
 function userRateText(u) { return rateText(u.rate_bytes_per_sec, { upload_bytes_per_sec: u.upload_bytes_per_sec, download_bytes_per_sec: u.download_bytes_per_sec }, mbit); }
 function userActions(u) {
   if (!canWrite() && u.id !== state.actor.id) return '—';
   const actions = el('div');
   actions.append(button(translate('撤销全部会话'), async () => { await api(`/users/${u.id}/revoke-sessions`, { method: 'POST' }); if (u.id === state.actor.id) loggedOut(); else notify(translate('该用户现有会话和 API 令牌已撤销。')); }, 'table-action'));
+  if (canWrite()) actions.append(button(translate('备注'), () => editUserNote(u), 'table-action'));
   if (state.actor.role === 'system_admin' || userRateText(u)) actions.append(button(translate('总限速'), () => editUserRate(u), 'table-action'));
   if (canWrite() && u.id !== state.actor.id) {
     actions.append(button(translate('改密'), () => adminPassword(u), 'table-action'));
@@ -3478,7 +3568,7 @@ function createApiToken() {
   submit(form, translate('创建令牌'), async data => { if (!data.getAll('scope').length) throw new Error(translate('至少选择一个权限范围')); const result = await api('/api-tokens', { method: 'POST', body: { name: String(data.get('name')).trim(), scopes: data.getAll('scope'), expires_in_days: number(data, 'days') } }); const body = el('div'); body.append(el('p', translate('令牌只显示这一次。请保存到密码管理器或脚本的密钥配置中，不要写入代码仓库或聊天记录。')), el('div', result.token, 'secret-box'), el('p', translate('调用示例（先把令牌放入环境变量 RELAY_TOKEN）'), 'fine'), el('pre', `curl -H "Authorization: Bearer $RELAY_TOKEN" ${location.origin}/api/v1/nodes`), button(translate('我已保存令牌'), () => $('#dialog').close(), 'primary')); $('#dialog').close(); modal(translate('API 令牌已创建'), body); await renderAccount(); });
   modal(translate('创建 API 令牌'), form);
 }
-function newUser() { const form = el('form'); field(form, 'username', translate('用户名')).maxLength = 80; const p = field(form, 'password', translate('初始密码（至少 12 个字节）'), '', 'password'); p.minLength = 12; p.autocomplete = 'new-password'; const roles = [['viewer', translate('只读用户')], ['tenant_admin', translate('租户管理员')]]; if (state.actor.role === 'system_admin') roles.push(['system_admin', translate('系统管理员')]); select(form, 'role', translate('角色'), roles, 'viewer'); submit(form, translate('创建用户'), async data => { await api('/users', { method: 'POST', body: Object.fromEntries(data) }); $('#dialog').close(); await renderUsers(); }); modal(translate('添加用户'), form); }
+function newUser() { const form = el('form'); field(form, 'username', translate('用户名')).maxLength = 80; const p = field(form, 'password', translate('初始密码（至少 12 个字节）'), '', 'password'); p.minLength = 12; p.autocomplete = 'new-password'; const roles = [['viewer', translate('只读用户')], ['tenant_admin', translate('租户管理员')]]; if (state.actor.role === 'system_admin') roles.push(['system_admin', translate('系统管理员')]); select(form, 'role', translate('角色'), roles, 'viewer'); field(form, 'note', translate('备注（可选，例如使用者、设备）'), '', 'text', false).maxLength = 200; submit(form, translate('创建用户'), async data => { const { note, ...body } = Object.fromEntries(data); const user = await api('/users', { method: 'POST', body }); if (String(note || '').trim()) await api(`/users/${user.id}/note`, { method: 'PUT', body: { note: String(note).trim() } }); $('#dialog').close(); await renderUsers(); }); modal(translate('添加用户'), form); }
 // Live logs: the latest lines of the controller and every node, newest at the bottom. Agents send
 // their lines with each report, so the page follows within one report interval.
 const LOG_LEVELS = { all: ['error', 'warn', 'info', 'debug', 'trace'], warn: ['error', 'warn'], error: ['error'] };

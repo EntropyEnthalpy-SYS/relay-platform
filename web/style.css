@@ -242,6 +242,7 @@ button.primary:hover { background: color-mix(in srgb, var(--accent-fill) 86%, va
   box-shadow: var(--card-shadow);
 }
 .subtle:hover { background: var(--surface-2); border-color: var(--control-line); color: var(--text); }
+a.subtle { text-decoration: none; }
 .subtle.danger { color: var(--red); }
 .subtle.danger:hover { background: var(--red-soft); color: var(--red); border-color: var(--red); }
 .icon-button { border: 0; background: none; font-size: 22px; line-height: 1; color: var(--muted); padding: 2px 8px; }
@@ -313,6 +314,8 @@ pre {
   font-family: var(--mono); font-size: 12.5px; color: var(--text);
 }
 .qr-code { display: block; width: 200px; height: 200px; margin: 8px auto 16px; border-radius: 8px; background: #fff; padding: 8px; }
+/* Subscription links are long, so their codes are dense. */
+.qr-code.large { width: 260px; height: 260px; }
 .recovery-codes { white-space: pre-line; line-height: 2; font-size: 14px; font-family: var(--mono); }
 
 /* Brand: an accent tile with a white diamond beside the wordmark. */

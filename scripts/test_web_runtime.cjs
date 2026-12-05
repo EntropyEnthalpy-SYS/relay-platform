@@ -76,6 +76,7 @@ async function subscriptionDialogs() {
   class Node {
     constructor(tag, text = '') { Object.assign(this, { tag, textContent: text, children: [], value: '', classList: { toggle() {} }, firstChild: { nodeValue: text } }); }
     append(...items) { for (const item of items) if (item && typeof item === 'object') { item.parentElement = this; this.children.push(item); } }
+    replaceChildren(...items) { this.children = []; this.append(...items); }
     addEventListener() {} remove() {} closest() { return this.parentElement || this; }
     inputs() { return this.children.flatMap(c => [...(c.name ? [c] : []), ...c.inputs()]); }
   }
@@ -93,7 +94,7 @@ async function subscriptionDialogs() {
     number: (data, key) => data.get(key) === '' || data.get(key) === null ? null : Number(data.get(key)),
   };
   vm.createContext(context);
-  vm.runInContext(['parseUpstreamLink', 'upstreamEditor', 'subscriptionSources', 'subscriptionForm', 'rotateSubscription'].map(definition).join('\n') + '\nthis.edit = subscriptionForm; this.rotate = rotateSubscription;', context);
+  vm.runInContext(['parseUpstreamLink', 'endOfDay', 'dayOf', 'upstreamEditor', 'subscriptionSources', 'subscriptionForm', 'rotateSubscription'].map(definition).join('\n') + '\nthis.edit = subscriptionForm; this.rotate = rotateSubscription;', context);
   const send = async (changes = {}) => { const values = new Map(form.inputs().map(i => [i.name, i.value])); for (const [k, v] of Object.entries(changes)) values.set(k, v); await handler({ get: k => values.has(k) ? values.get(k) : null }); return calls.at(-1); };
   const item = { id: 's1', name: 'phone', format: 'clash', allow_sources: ['203.0.113.0/24'], template: { name_prefix: 'Relay ', host: 'edge.example', node_tags: ['prod', 'hk'], udp: false, upstreams: [{ name: 'Home', type: 'socks5', server: 'home.example', port: 1080, username: 'a', password: 'b' }] } };
   await context.edit(item);
@@ -103,10 +104,36 @@ async function subscriptionDialogs() {
   [, options] = await send({ days: '30', allow_sources: '198.51.100.7\n2001:db8::/32, 2001:db8::9' });
   assert.equal(options.body.expires_in_days, 30);
   assert.deepEqual([...options.body.allow_sources], ['198.51.100.7/32', '2001:db8::/32', '2001:db8::9/128']);
+  // A person's own nodes: the exit rides a front listed after it, both expire
+  // (one mid-day, as the API may store it), and the relay rules and routing
+  // rules are switched off. An unchanged edit keeps all of it.
+  const midnight = new Date(2027, 0, 1).getTime(), midday = new Date(2027, 1, 3, 12, 30).getTime();
+  const own = { id: 's2', name: 'Alice', note: 'iPhone · yearly', format: 'clash', allow_sources: [], template: { name_prefix: '', host: null, node_tags: [], udp: true, relay_entries: false, all_proxy: true, upstreams: [
+    { name: 'US home', type: 'socks5', server: '198.51.100.20', port: 1080, username: 'u', password: 'p', via: { proxy: 'HK SS' }, expires_at_ms: midnight },
+    { name: 'HK SS', type: 'shadowsocks', server: 'hk.example', port: 8388, method: 'aes-256-gcm', password: 'pw', via: 'direct', expires_at_ms: midday },
+    { name: 'Office', type: 'socks5', server: 'office.example', port: 1080 }] } };
+  await context.edit(own);
+  [, options] = await send();
+  assert.deepEqual(JSON.parse(JSON.stringify(options.body)), { name: 'Alice', note: 'iPhone · yearly', format: 'clash', template: own.template, allow_sources: [] });
+  // The exit follows its front through a rename; a changed date ends with that day.
+  const inputs = () => new Map(form.inputs().map(i => [i.name, i]));
+  inputs().get('upstream-name-2').value = 'HK SS 2';
+  inputs().get('upstream-expires-1').value = '2027-03-04';
+  [, options] = await send({ note: ' ', relay_entries: 'yes', routing: 'rules' });
+  const [exit, front] = options.body.template.upstreams;
+  assert.deepEqual({ ...exit.via }, { proxy: 'HK SS 2' }); assert.equal(front.name, 'HK SS 2');
+  assert.equal(exit.expires_at_ms, new Date(2027, 2, 5).getTime(), 'a date ends at the next local midnight');
+  assert.equal(front.expires_at_ms, midday, 'an unchanged date keeps its stored time');
+  assert.ok(!('note' in options.body) && !('relay_entries' in options.body.template) && !('all_proxy' in options.body.template), 'defaults are left out');
+  // A node whose front is gone is not quietly saved as direct or relayed.
+  inputs().get('upstream-via-1').value = '';
+  await assert.rejects(send(), /US home/);
+
   await context.edit();
   [path, options] = await send({ name: 'tablet' });
   assert.equal(path, '/subscriptions'); assert.equal(options.method, 'POST');
   assert.equal(options.body.expires_in_days, 365); assert.deepEqual([...options.body.allow_sources], []);
+  assert.equal(options.body.format, 'clash', 'new links default to the format Clash Verge and Shadowrocket both read');
   await context.rotate(item);
   [path, options] = await send({ grace_minutes: '15' });
   assert.equal(path, '/subscriptions/s1/rotate'); assert.deepEqual({ ...options.body }, { grace_minutes: 15 });
