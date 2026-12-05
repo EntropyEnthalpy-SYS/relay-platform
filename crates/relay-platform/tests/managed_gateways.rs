@@ -665,7 +665,6 @@ async fn client_from(
     source: Option<&str>,
 ) -> (tokio::process::Child, SocketAddr) {
     let gw = r.protocol_gateway.as_ref().unwrap();
-    let listen = free_address();
     let mut candidate = r.clone();
     if wrong_auth {
         let protocol = &mut candidate.protocol_gateway.as_mut().unwrap().protocol;
@@ -693,9 +692,6 @@ async fn client_from(
     )
     .unwrap();
     let mut document: serde_json::Value = serde_json::from_str(&rendered.content).unwrap();
-    document["log"] = json!({"level":"error"});
-    document["inbounds"] =
-        json!([{"type":"socks","tag":"local","listen":"127.0.0.1","listen_port":listen.port()}]);
     if matches!(gw.security, Security::Certificate { .. }) {
         document["outbounds"][0]["tls"]["certificate_path"] =
             root.join("root/ca.pem").to_str().unwrap().into();
@@ -703,6 +699,19 @@ async fn client_from(
     if let Some(source) = source {
         document["outbounds"][0]["inet4_bind_address"] = source.into();
     }
+    run_sing_box(executable, root, document).await
+}
+/// Runs sing-box on a rendered profile with a local SOCKS listener in front
+/// of the profile's route.
+async fn run_sing_box(
+    executable: &Path,
+    root: &Path,
+    mut document: serde_json::Value,
+) -> (tokio::process::Child, SocketAddr) {
+    let listen = free_address();
+    document["log"] = json!({"level":"error"});
+    document["inbounds"] =
+        json!([{"type":"socks","tag":"local","listen":"127.0.0.1","listen_port":listen.port()}]);
     let path = root.join(format!("client-{}.json", uuid::Uuid::new_v4()));
     relay_platform::store::write_secret(&path, &serde_json::to_vec(&document).unwrap()).unwrap();
     let mut process = Command::new(executable)
@@ -860,6 +869,31 @@ async fn mihomo_client(
     .unwrap();
     let yaml: serde_yaml::Value = serde_yaml::from_str(&rendered.content).unwrap();
     let mut document = serde_json::to_value(yaml).unwrap();
+    // Some QUIC clients initialize before mihomo loads its custom CA list.
+    // Pin our owned certificate instead; verification stays enabled.
+    if matches!(
+        rule.protocol_gateway.as_ref().unwrap().security,
+        Security::Certificate { .. }
+    ) {
+        use sha2::{Digest, Sha256};
+        use tokio_rustls::rustls::pki_types::{CertificateDer, pem::PemObject};
+        let pem = std::fs::read(root.join("server/cert.pem")).unwrap();
+        let cert = CertificateDer::pem_slice_iter(&pem)
+            .next()
+            .unwrap()
+            .unwrap();
+        document["proxies"][0]["fingerprint"] =
+            format!("{:x}", Sha256::digest(cert.as_ref())).into();
+    }
+    run_mihomo(executable, root, document).await
+}
+/// Runs mihomo on a rendered Clash profile with a local SOCKS listener that
+/// sends everything to the profile's `Relay` group.
+async fn run_mihomo(
+    executable: &Path,
+    root: &Path,
+    mut document: serde_json::Value,
+) -> (tokio::process::Child, SocketAddr) {
     let listen = free_address();
     document["socks-port"] = listen.port().into();
     document["allow-lan"] = false.into();
@@ -878,22 +912,6 @@ async fn mihomo_client(
         format!("DST-PORT,{},DIRECT", readiness.address.port()),
         "MATCH,Relay"
     ]);
-    // Some QUIC clients initialize before mihomo loads its custom CA list.
-    // Pin our owned certificate instead; verification stays enabled.
-    if matches!(
-        rule.protocol_gateway.as_ref().unwrap().security,
-        Security::Certificate { .. }
-    ) {
-        use sha2::{Digest, Sha256};
-        use tokio_rustls::rustls::pki_types::{CertificateDer, pem::PemObject};
-        let pem = std::fs::read(root.join("server/cert.pem")).unwrap();
-        let cert = CertificateDer::pem_slice_iter(&pem)
-            .next()
-            .unwrap()
-            .unwrap();
-        document["proxies"][0]["fingerprint"] =
-            format!("{:x}", Sha256::digest(cert.as_ref())).into();
-    }
     let directory = root.join(format!("mihomo-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&directory).unwrap();
     let path = directory.join("config.json");
@@ -1009,6 +1027,129 @@ async fn independent_mihomo_client_uses_exported_tls_configs_for_tcp_and_udp() {
         assert_eq!(usage[0].upload_bytes, size, "mihomo {kind}");
         assert_eq!(usage[0].download_bytes, size, "mihomo {kind}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires mihomo and sing-box clients; set RELAY_TEST_MIHOMO and RELAY_TEST_PROTOCOL_ENGINE"]
+async fn subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_front() {
+    use relay_platform::{
+        shadowsocks::{self, Method},
+        socks5,
+        subscription::{self, Format, Template, Upstream, UpstreamKind, Via},
+    };
+    let mihomo = PathBuf::from(std::env::var_os("RELAY_TEST_MIHOMO").unwrap());
+    let sing_box = PathBuf::from(std::env::var_os("RELAY_TEST_PROTOCOL_ENGINE").unwrap());
+    // The user's two servers, played by native rules. The front's outbound
+    // leaves from 127.0.0.2 and the exit admits only that address, so a
+    // client reaches the exit only through the front.
+    let mut front = rule("127.0.0.1:9".parse().unwrap(), Protocol::Tcp);
+    front.id = "front".into();
+    front.targets.clear();
+    front.inbound_shadowsocks = Some(shadowsocks::ServerConfig {
+        method: Method::Aes256Gcm,
+        password: "front-password".into(),
+        allow_private_destinations: true,
+        udp_over_tcp: false,
+    });
+    front.outbound_bind = Some(OutboundBind {
+        ip: Some("127.0.0.2".parse().unwrap()),
+        interface: None,
+    });
+    let mut exit = rule("127.0.0.1:9".parse().unwrap(), Protocol::Tcp);
+    exit.id = "exit".into();
+    exit.targets.clear();
+    exit.inbound_socks5 = Some(socks5::ServerConfig {
+        username: Some("exit-user".into()),
+        password: Some("exit-password".into()),
+        allow_private_destinations: true,
+    });
+    exit.allow_sources = vec!["127.0.0.2/32".parse().unwrap()];
+    let temp = tempfile::tempdir().unwrap();
+    let db = Store::open(&temp.path().join("agent.db")).unwrap();
+    let engine = Engine::new(db.clone());
+    let mut node = config(front.clone());
+    node.rules.push(exit.clone());
+    engine.apply(node).await.unwrap();
+
+    let template = |exit_via: Via| Template {
+        upstreams: vec![
+            Upstream {
+                name: "Exit".into(),
+                kind: UpstreamKind::Socks5,
+                server: "127.0.0.1".into(),
+                port: exit.listen.port(),
+                username: Some("exit-user".into()),
+                password: Some("exit-password".into()),
+                method: None,
+                via: exit_via,
+                expires_at_ms: None,
+            },
+            Upstream {
+                name: "Front".into(),
+                kind: UpstreamKind::Shadowsocks,
+                server: "127.0.0.1".into(),
+                port: front.listen.port(),
+                username: None,
+                password: Some("front-password".into()),
+                method: Some(Method::Aes256Gcm),
+                via: Via::Direct,
+                expires_at_ms: None,
+            },
+        ],
+        ..Default::default()
+    };
+    let clash = |template: &Template| {
+        let rendered = subscription::render(Format::Clash, template, &[]).unwrap();
+        let yaml: serde_yaml::Value = serde_yaml::from_str(&rendered.content).unwrap();
+        serde_json::to_value(yaml).unwrap()
+    };
+    let echo = tcp_echo().await;
+    let payload = vec![0x5a; 32768];
+    let chained = template(Via::Proxy("Front".into()));
+
+    // Clash Verge's core, on the profile's default choice.
+    let (mut process, local) = run_mihomo(&mihomo, temp.path(), clash(&chained)).await;
+    assert_eq!(
+        request(local, echo.address, &payload)
+            .await
+            .unwrap_or_else(|e| panic!("mihomo through the chain: {e:#}")),
+        payload
+    );
+    process.kill().await.unwrap();
+
+    let rendered = subscription::render(Format::SingBox, &chained, &[]).unwrap();
+    let document = serde_json::from_str(&rendered.content).unwrap();
+    let (mut process, local) = run_sing_box(&sing_box, temp.path(), document).await;
+    assert_eq!(
+        request(local, echo.address, &payload)
+            .await
+            .unwrap_or_else(|e| panic!("sing-box through the chain: {e:#}")),
+        payload
+    );
+    process.kill().await.unwrap();
+
+    // The same exit dialed straight from the client is refused, so the
+    // requests above crossed the front.
+    let (mut process, local) =
+        run_mihomo(&mihomo, temp.path(), clash(&template(Via::Direct))).await;
+    assert!(request(local, echo.address, b"direct").await.is_err());
+    process.kill().await.unwrap();
+
+    engine.shutdown().await.unwrap();
+    let usage = db.agent_usage(false).unwrap();
+    let bytes = |id: &str| {
+        usage
+            .iter()
+            .filter(|u| u.rule_id == id)
+            .fold((0, 0), |(up, down), u| {
+                (up + u.upload_bytes, down + u.download_bytes)
+            })
+    };
+    let both = 2 * payload.len() as u64;
+    assert_eq!(bytes("exit"), (both, both));
+    // The front also carried each client's SOCKS5 handshake with the exit.
+    let (up, down) = bytes("front");
+    assert!(up > both && down > both, "front {up}/{down}");
 }
 
 /// A TCP echo that counts the connections it accepted.
