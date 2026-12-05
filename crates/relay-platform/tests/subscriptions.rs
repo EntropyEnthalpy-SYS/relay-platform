@@ -303,7 +303,7 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
         .json(&json!({
             "name": "phone",
             "format": "clash",
-            "template": {"name_prefix": "Relay "},
+            "template": {"name_prefix": "My "},
             "expires_in_days": 30,
             "note": "  Alice · 年付  "
         }))
@@ -358,7 +358,7 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
         .json()
         .await
         .unwrap();
-    assert_eq!(preview["entries"][0]["name"], "Relay edge · Tokyo");
+    assert_eq!(preview["entries"][0]["name"], "My edge · Tokyo");
 
     // Surge updates a profile from the URL in its first line: the address the
     // client used, as the HTTPS reverse proxy forwards it.
@@ -385,11 +385,14 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
     let profile = fetch("panel.example.com", Some("https")).await;
     assert!(
         profile.starts_with(&format!(
-            "#!MANAGED-CONFIG https://panel.example.com/sub/{surge_token} interval=86400 strict=false\n# Relay subscription\n[General]\n"
+            "#!MANAGED-CONFIG https://panel.example.com/sub/{surge_token} interval=86400 strict=false\n[General]\n"
         )),
         "{profile}"
     );
-    assert!(profile.ends_with("FINAL,Relay,dns-failed\n"), "{profile}");
+    assert!(
+        profile.ends_with("FINAL,节点选择,dns-failed\n"),
+        "{profile}"
+    );
     assert!(
         fetch(&address.to_string(), None)
             .await
@@ -400,7 +403,7 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
     assert!(
         fetch("panel.example.com\"x", Some("https"))
             .await
-            .starts_with("# Relay subscription\n"),
+            .starts_with("[General]\n"),
         "a host that cannot be written into the line leaves the profile unmanaged"
     );
 
@@ -450,6 +453,58 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
         .await
         .unwrap();
     assert_eq!(read["link_base"], "https://sub.example.com");
+    // A subscription of the owner's own nodes, fetched through that domain,
+    // shows nothing of the panel in any format or header: not the relay
+    // node the owner also has, not the panel's address, not the product.
+    let own = json!({"relay_entries": false, "upstreams": [
+        {"name": "HK SS", "type": "shadowsocks", "server": "hk.example.net", "port": 8388,
+         "method": "aes-256-gcm", "password": "ss-pass", "via": "direct"},
+        {"name": "US home", "type": "socks5", "server": "198.51.100.20", "port": 1080,
+         "via": {"proxy": "HK SS"}}]});
+    for format in ["clash", "sing_box", "surge", "v2ray", "shadowrocket"] {
+        let created: Value = client
+            .post(format!("{origin}/api/v1/subscriptions"))
+            .bearer_auth(&session)
+            .json(&json!({"name": "张三 iPhone", "format": format, "template": own}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let response = client
+            .get(format!(
+                "{origin}/sub/{}",
+                created["token"].as_str().unwrap()
+            ))
+            .header("host", "sub.example.com")
+            .header("x-forwarded-proto", "https")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{format}");
+        let headers = format!("{:?}", response.headers()).to_lowercase();
+        let mut body = response.text().await.unwrap();
+        if format == "v2ray" {
+            use base64::Engine as _;
+            body = String::from_utf8(
+                base64::engine::general_purpose::STANDARD
+                    .decode(&body)
+                    .unwrap(),
+            )
+            .unwrap();
+        }
+        assert!(body.contains("hk.example.net"), "{format}: {body}");
+        for trace in ["edge.example.com", "Tokyo", "Relay", &address.to_string()] {
+            assert!(!body.contains(trace), "{format} shows {trace}: {body}");
+        }
+        for trace in ["edge.example.com", "relay", &address.to_string()] {
+            assert!(
+                !headers.contains(trace),
+                "{format} shows {trace}: {headers}"
+            );
+        }
+    }
 
     let rotated: Value = client
         .post(format!("{origin}/api/v1/subscriptions/{id}/rotate"))

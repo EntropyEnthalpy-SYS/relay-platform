@@ -6,8 +6,13 @@ relay.example.com {
 # Optional: a domain kept for subscription links. Point its A (and AAAA)
 # record at this server, uncomment the block, then enter
 # https://sub.example.com under Subscriptions → Subscription domain in the
-# panel. Only /sub/ is forwarded; the panel and its API answer 404 here.
+# panel. Only /sub/ is forwarded; the panel and its API answer 404 here, and
+# responses carry no Via or Server header naming the proxy.
 #sub.example.com {
+#    header {
+#        -Via
+#        -Server
+#    }
 #    handle /sub/* {
 #        reverse_proxy 127.0.0.1:8080
 #    }

@@ -418,7 +418,7 @@ impl Store {
         if rendered.entries.is_empty() {
             return reject(
                 409,
-                "subscription has no entries this client format can use; see the preview for skipped rules and proxies",
+                "subscription has no entries this client format can use",
             );
         }
         if record

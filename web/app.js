@@ -3154,9 +3154,9 @@ async function renderSubscriptions() {
   const head = el('div', undefined, 'row-actions');
   if (actor.role === 'system_admin') head.append(button(translate('订阅域名'), () => subscriptionLinkBase(settings.link_base)));
   if (canWrite()) head.append(button(translate('＋ 新建订阅'), () => subscriptionForm(), 'primary'));
-  const p = panel(translate('客户端订阅'), translate('把支持的代理规则快照成可撤销的订阅链接。链接只包含客户端连接参数，不包含控制器会话或节点凭据；创建后可编辑，链接不变；轮换时可让旧链接在宽限期内继续有效。'), head);
-  p.append(el('p', settings.link_base ? msg`新链接使用的地址：${settings.link_base}` : translate('新链接使用打开面板时的地址；系统管理员可在“订阅域名”中改为专用域名。'), 'fine'));
-  if (!subscriptions.length) p.append(empty(translate('还没有订阅链接'), translate('新建订阅，填入你的节点或包含面板中转节点，再按客户端格式生成链接。')));
+  const p = panel(translate('客户端订阅'), translate('把你填写的 SS 和 SOCKS5 节点做成可撤销的订阅链接，也可以选择加上面板中转节点。链接只包含客户端连接参数，不包含控制器会话或节点凭据；创建后可编辑，链接不变；轮换时可让旧链接在宽限期内继续有效。'), head);
+  p.append(el('p', settings.link_base ? msg`新链接使用的地址：${settings.link_base}` : translate('还没有设置订阅域名：新链接使用面板自己的地址，拿到链接的人能看到它。系统管理员可在“订阅域名”中设置专用域名。'), 'fine'));
+  if (!subscriptions.length) p.append(empty(translate('还没有订阅链接'), translate('新建订阅，填入要下发的节点，再按客户端格式生成链接。')));
   else p.append(table([translate('名称'), translate('格式'), translate('所有者'), translate('到期'), translate('最近使用'), translate('操作')], subscriptions.map(item => {
     const actions = el('div');
     actions.append(button(translate('预览'), () => previewSubscription(item), 'table-action'));
@@ -3169,11 +3169,14 @@ async function renderSubscriptions() {
     if (item.note) name.append(el('div', item.note, 'subline'));
     if (item.allow_sources?.length) name.append(el('div', msg`仅限 ${item.allow_sources.length} 个来源网段拉取`, 'subline'));
     const nodes = item.template.upstreams?.length;
-    if (nodes) name.append(el('div', msg`${nodes} 个我的节点${item.template.relay_entries === false ? translate('，不含面板中转节点') : ''}`, 'subline'));
+    if (nodes) name.append(el('div', msg`${nodes} 个我的节点`, 'subline'));
+    if (item.template.relay_entries !== false) name.append(el('div', translate('含面板中转节点'), 'subline'));
     const expiry = el('div'); expiry.append(item.expires_at_ms ? timestamp(item.expires_at_ms) : translate('不过期'));
     if (item.previous_token_expires_at_ms > Date.now()) expiry.append(el('div', msg`轮换前的旧链接有效至 ${timestamp(item.previous_token_expires_at_ms)}`, 'subline'));
+    const used = el('div'); used.append(item.last_used_ms ? timestamp(item.last_used_ms) : translate('尚未使用'));
+    if (item.last_used_ms) used.append(el('div', msg`拉取 ${item.uses} 次`, 'subline'));
     const owner = owners.get(item.owner_id), ownerCell = item.owner_id === actor.id ? translate('我') : owner ? namedCell(owner.username, owner.note || '') : item.owner_id;
-    return [name, subscriptionFormats[item.format] || item.format, ownerCell, expiry, item.last_used_ms ? msg`${timestamp(item.last_used_ms)} · ${item.uses} 次` : translate('尚未使用'), actions];
+    return [name, subscriptionFormats[item.format] || item.format, ownerCell, expiry, used, actions];
   })));
   if (state.view === 'subscriptions') $('#content').replaceChildren(p);
 }
@@ -3232,9 +3235,9 @@ const MAX_UPSTREAMS = 8;
 // browser's time zone: it ends at the next local midnight.
 function endOfDay(day) { const [year, month, date] = day.split('-').map(Number); return new Date(year, month - 1, date + 1).getTime(); }
 function dayOf(ms) { const d = new Date(ms - 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
-function upstreamEditor(initial = []) {
+function upstreamEditor(initial, relay) {
   const box = el('fieldset', undefined, 'upstream-editor');
-  box.append(el('legend', translate('我的节点（可选 · 代理链）')), el('p', translate('填入你自己的 Shadowsocks 或 SOCKS5 节点，并为每个节点选择客户端怎样连到它：直连；经本订阅的另一个节点（代理链，例如 SOCKS5 节点经前置的 SS 节点）；或经本订阅的中转节点。代理链只在 Clash / mihomo、sing-box 和 Surge 格式中生效；分享链接列表格式会跳过需要代理链的节点和全部 SOCKS5 节点。'), 'fine'));
+  box.append(el('legend', translate('我的节点（代理链）')), el('p', translate('填入要下发的 Shadowsocks 或 SOCKS5 节点，并为每个节点选择客户端怎样连到它：直连，或经本订阅的另一个节点（代理链，例如 SOCKS5 节点经前置的 SS 节点）；包含面板中转节点时也可以经中转节点。代理链只在 Clash / mihomo、sing-box 和 Surge 格式中生效；分享链接列表格式会跳过需要代理链的节点和全部 SOCKS5 节点。'), 'fine'));
   const paste = el('div', undefined, 'upstream-paste');
   const link = field(paste, 'upstream_link', translate('粘贴 socks5:// 或 ss:// 链接（自动填入一行）'), '', 'text', false);
   link.autocomplete = 'off';
@@ -3247,7 +3250,8 @@ function upstreamEditor(initial = []) {
       const current = row.via.value;
       row.via.replaceChildren(...[
         ['direct', translate('直连')],
-        ['relay', translate('经中转节点')],
+        // Kept while chosen, so switching the relay nodes off cannot quietly change a node.
+        ...(relay() || current === 'relay' ? [['relay', translate('经中转节点')]] : []),
         ...rows.filter(other => other !== row).map(other => [`row:${other.id}`, msg`经「${other.name.value.trim() || translate('未命名节点')}」（代理链）`])
       ].map(([value, text]) => { const option = el('option', text); option.value = value; return option; }));
       row.via.value = current;
@@ -3288,7 +3292,8 @@ function upstreamEditor(initial = []) {
     const front = row.front && rows.find(other => other !== row && other.name.value === row.front);
     if (front) row.via.value = `row:${front.id}`;
   }
-  const read = () => {
+  // `relayIncluded`: whether the subscription takes the panel's relay nodes.
+  const read = relayIncluded => {
     const names = new Set();
     return rows.map(row => {
       const upstream = { name: row.name.value.trim(), type: row.type.value, server: row.server.value.trim().replace(/^\[|\]$/g, ''), port: Number(row.port.value) };
@@ -3298,6 +3303,7 @@ function upstreamEditor(initial = []) {
       if (front) upstream.via = { proxy: front.name.value.trim() };
       else if (via === 'direct') upstream.via = 'direct';
       else if (via !== 'relay') throw new Error(msg`请为「${upstream.name}」重新选择连接方式`);
+      else if (!relayIncluded) throw new Error(msg`「${upstream.name}」经中转节点连接，需要把「面板中转节点」改为包含`);
       const day = row.expires.value;
       if (day) upstream.expires_at_ms = row.expiresAt && dayOf(row.expiresAt) === day ? row.expiresAt : endOfDay(day);
       if (upstream.type === 'shadowsocks') return { ...upstream, method: row.method.value, password: row.password.value };
@@ -3306,7 +3312,7 @@ function upstreamEditor(initial = []) {
       return user ? { ...upstream, username: user, password: pass } : upstream;
     });
   };
-  return { box, read };
+  return { box, read, refresh };
 }
 // Bare addresses become single-host networks; the API takes CIDR notation.
 function subscriptionSources(text) {
@@ -3320,11 +3326,14 @@ async function subscriptionForm(item) {
   field(grid, 'name', translate('名称（例如使用者：张三 iPhone）'), item?.name || '').maxLength = 120;
   field(grid, 'note', translate('备注（可选，只在面板中显示）'), item?.note || '', 'text', false).maxLength = 200;
   select(grid, 'format', translate('客户端格式'), Object.entries(subscriptionFormats), item?.format || 'clash');
-  form.append(el('p', translate('订阅按所有者和节点标签收集兼容规则，保存当前端点快照。多跳 SS 请使用「转发规则」中该路径的“客户端链接”；此处不会自动改写入口端口。'), 'workflow-callout'));
-  field(grid, 'prefix', translate('客户端显示名称前缀（可选）'), template ? template.name_prefix : 'Relay ', 'text', false).maxLength = 64;
+  // A link carries only the nodes entered below unless the panel's relay
+  // nodes are chosen; the fields that shape relay nodes show only then.
+  const relay = select(grid, 'relay_entries', translate('面板中转节点'), [['no', translate('不包含（推荐）')], ['yes', translate('包含（会暴露中转节点地址）')]], template && template.relay_entries !== false ? 'yes' : 'no');
+  const callout = el('p', translate('订阅按所有者和节点标签收集兼容规则，保存当前端点快照。多跳 SS 请使用「转发规则」中该路径的“客户端链接”；此处不会自动改写入口端口。'), 'workflow-callout');
+  form.append(callout);
+  const prefix = field(grid, 'prefix', translate('客户端显示名称前缀（可选）'), template?.name_prefix || '', 'text', false); prefix.maxLength = 64;
   const host = field(grid, 'host', translate('替换所有节点地址（可选，NAT / 域名场景）'), template?.host || '', 'text', false); host.maxLength = 253;
-  select(grid, 'relay_entries', translate('面板中转节点'), [['yes', translate('包含（按节点标签筛选）')], ['no', translate('不包含，只下发我的节点')]], template?.relay_entries === false ? 'no' : 'yes');
-  field(grid, 'tags', translate('只包含这些节点标签（逗号分隔，留空全部）'), (template?.node_tags || []).join(', '), 'text', false);
+  const tags = field(grid, 'tags', translate('只包含这些节点标签（逗号分隔，留空全部）'), (template?.node_tags || []).join(', '), 'text', false);
   select(grid, 'routing', translate('分流规则（Clash 与 Surge 格式）'), [['rules', translate('规则分流（推荐）')], ['all', translate('全部走代理')]], template?.all_proxy ? 'all' : 'rules');
   select(grid, 'udp', translate('在客户端启用 UDP'), [['yes', translate('启用')], ['no', translate('不启用')]], !template || template.udp ? 'yes' : 'no');
   const days = editing ? field(grid, 'days', translate('有效天数（从现在起 1–3650，留空保持当前到期时间）'), '', 'number', false) : field(grid, 'days', translate('有效天数（1–3650）'), 365, 'number'); days.min = 1; days.max = 3650;
@@ -3333,10 +3342,16 @@ async function subscriptionForm(item) {
     const owner = select(grid, 'user_id', translate('订阅所有者'), [['', translate('当前账号')], ...users.map(u => [u.id, `${u.username} · ${roleNames[u.role]}`])], '');
     owner.required = false;
   }
-  const upstreams = upstreamEditor(template?.upstreams || []);
+  const upstreams = upstreamEditor(template?.upstreams || [], () => relay.value === 'yes');
+  const showRelay = () => {
+    for (const part of [callout, prefix.closest('label'), host.closest('label'), tags.closest('label')]) part.classList.toggle('hidden', relay.value !== 'yes');
+    upstreams.refresh();
+  };
+  relay.addEventListener('change', showRelay); showRelay();
   form.append(grid, upstreams.box, el('p', translate('规则分流：局域网和中国大陆网站直连（可在客户端改成走代理），ChatGPT、Claude、Gemini 等 AI 网站单独成组，其余走代理。全部走代理：只有局域网直连。'), 'fine'), el('p', translate('名称前缀和节点标签会作为快照保存在订阅记录中；节点后续改名不会改变已生成链接的显示名。只读账号不能创建或轮换链接。'), 'fine'), el('p', translate('来源限制按客户端实际地址判断（经本机反向代理时取 X-Forwarded-For 的最后一项）。其他来源拉取时得到与无效链接相同的响应。'), 'fine'));
   submit(form, editing ? translate('保存修改') : translate('创建订阅'), async data => {
-    const chained = upstreams.read(), note = String(data.get('note') || '').trim();
+    const relayIncluded = data.get('relay_entries') === 'yes', chained = upstreams.read(relayIncluded), note = String(data.get('note') || '').trim();
+    if (!relayIncluded && !chained.length) throw new Error(translate('至少添加一个节点，或把「面板中转节点」改为包含'));
     // Settings at their defaults are left out, as the server stores them.
     const body = {
       name: String(data.get('name')).trim(),

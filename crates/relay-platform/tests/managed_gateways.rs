@@ -888,7 +888,7 @@ async fn mihomo_client(
     run_mihomo(executable, root, document).await
 }
 /// Runs mihomo on a rendered Clash profile with a local SOCKS listener that
-/// sends everything to the profile's `Relay` group.
+/// sends everything to the profile's main group.
 async fn run_mihomo(
     executable: &Path,
     root: &Path,
@@ -908,9 +908,16 @@ async fn run_mihomo(
     // The profile sends loopback destinations direct; the fixture's echo
     // targets are on loopback, so only the readiness port stays direct here.
     let readiness = tcp_echo().await;
+    // The profile's last rule is MATCH to its main group.
+    let main = document["rules"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
     document["rules"] = json!([
         format!("DST-PORT,{},DIRECT", readiness.address.port()),
-        "MATCH,Relay"
+        main
     ]);
     let directory = root.join(format!("mihomo-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&directory).unwrap();

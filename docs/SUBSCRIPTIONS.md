@@ -2,7 +2,7 @@
 
 0.21.0 增加用户级客户端订阅：控制器把该用户在启用节点上的 Shadowsocks 入站规则渲染成常见客户端格式，并通过一个独立、可撤销的链接公开。它不把控制器会话、节点凭据或 API 令牌交给客户端；链接只包含节点地址、端口和 Shadowsocks 密钥。
 
-订阅也可以只下发使用者自己填写的 Shadowsocks 和 SOCKS5 节点，并让一个节点经另一个节点连接，例如 SOCKS5 出口经前置的 SS 节点（代理链），见「[你自己的节点与代理链](#你自己的节点与代理链)」。Clash 格式同时带常用分流规则，Clash Verge 和 Shadowrocket（小火箭）都能导入；链接可以使用专门的订阅域名，见「[订阅域名](#订阅域名)」和「[导入客户端](#导入客户端)」。
+订阅也可以只下发使用者自己填写的 Shadowsocks 和 SOCKS5 节点（面板新建订阅的默认做法，订阅里看不出面板，见「[不暴露面板](#不暴露面板)」），并让一个节点经另一个节点连接，例如 SOCKS5 出口经前置的 SS 节点（代理链），见「[你自己的节点与代理链](#你自己的节点与代理链)」。Clash 格式同时带常用分流规则，Clash Verge 和 Shadowrocket（小火箭）都能导入；链接可以使用专门的订阅域名，见「[订阅域名](#订阅域名)」和「[导入客户端](#导入客户端)」。
 
 ## 数据与安全边界
 
@@ -23,7 +23,7 @@
 | 格式 | 输出 | 说明 |
 | --- | --- | --- |
 | `v2ray` | 标准 Base64，解码后每行一个 `ss://` URI 或协议入口的分享链接 | 以 v2rayN 为准；其他读取分享链接列表的客户端支持的协议可能更少 |
-| `clash` | Clash / mihomo YAML：`mode: rule`、`proxies`、`proxy-groups`、`rules` | 使用 `type: ss`、`cipher`、`password`、`udp`；主组名为 `Relay`。Clash Verge（mihomo 内核）和 Shadowrocket 都导入这个格式，代理链用 `dialer-proxy`；规则见「[Clash 分流规则](#clash-分流规则)」。面板新建订阅默认使用此格式 |
+| `clash` | Clash / mihomo YAML：`mode: rule`、`proxies`、`proxy-groups`、`rules` | 使用 `type: ss`、`cipher`、`password`、`udp`；主组名为 `节点选择`。Clash Verge（mihomo 内核）和 Shadowrocket 都导入这个格式，代理链用 `dialer-proxy`；规则见「[Clash 分流规则](#clash-分流规则)」。面板新建订阅默认使用此格式 |
 | `surge` | 完整的 Surge 托管配置：`[General]`、`[Proxy]`、`[Proxy Group]`、`[Rule]`，见下方「Surge 完整配置」 | 逗号或换行密码、IPv6 地址会单独处理；Surge 手册列出 2022 方式中的 `2022-blake3-aes-128-gcm` 与 `2022-blake3-aes-256-gcm` |
 | `shadowrocket` | 每行一个 `ss://` URI 或协议入口的分享链接 | 可直接导入 Shadowrocket，但分享链接无法表达代理链和 SOCKS5 节点，也不带分流规则；需要这些时在 Shadowrocket 中使用 `clash` 格式 |
 
@@ -58,11 +58,11 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 - 公开链接返回的第一行是 `#!MANAGED-CONFIG <订阅链接> interval=86400 strict=false`，Surge 据此把它当作托管配置，每天自动更新；更新失败时继续使用旧配置。链接使用客户端访问时的地址：反向代理转发的 `Host`，加上 `X-Forwarded-Proto: https` 时的 `https`（否则为 `http`）。面板部署在子路径下时这一行不正确。`Host` 含有无法写入这一行的字符时不写这一行，配置仍可使用但不会自动更新。登录后的预览不含这一行，因为预览不知道订阅令牌。
 - `[General]`：`loglevel = notify`、`dns-server = system`，`skip-proxy` 让本机、局域网和 `*.local` 绕过系统代理，`exclude-simple-hostnames = true`；连通性测试使用 `http://www.apple.com/library/test/success.html`（直连）和 `http://www.gstatic.com/generate_204`（代理）。
 - `[Proxy Group]`：
-  - `Relay`：主选择组。先列出经其他节点连接的节点（代理链），再列出 `Auto`、`Fallback` 和客户端直接连接的条目（直连的你的节点和中转条目）；默认使用第一项，没有代理链时默认 `Auto`。
+  - `节点选择`：主选择组。先列出经其他节点连接的节点（代理链），再列出 `Auto`、`Fallback` 和客户端直接连接的条目（直连的你的节点和中转条目）；默认使用第一项，没有代理链时默认 `Auto`。
   - `Auto`（`url-test`）：自动使用客户端直接连接的条目中延迟最低的一个。`Fallback`（`fallback`）：按顺序使用其中第一个可用的。
-  - `Relay entry`：只在有节点经中转条目连接时出现，见「你自己的节点与代理链」。
-  - `Mainland China`：中国大陆的网站和 IP 走哪里，默认 `DIRECT`（直连），可在 Surge 里切换为 `Relay`。
-- `[Rule]`（规则判定模式下生效，按顺序匹配）：`RULE-SET,SYSTEM,DIRECT`（Apple 系统服务直连）、`RULE-SET,LAN,DIRECT`（局域网直连）、`DOMAIN-SUFFIX,cn` 与 `GEOIP,CN` 交给 `Mainland China`，其余 `FINAL,Relay,dns-failed`。`LAN` 和 `GEOIP` 规则会先在本机解析域名；解析失败时 `dns-failed` 让请求直接走 `Relay`。
+  - `中转节点`：只在有节点经中转条目连接时出现，见「你自己的节点与代理链」。
+  - `Mainland China`：中国大陆的网站和 IP 走哪里，默认 `DIRECT`（直连），可在 Surge 里切换为 `节点选择`。
+- `[Rule]`（规则判定模式下生效，按顺序匹配）：`RULE-SET,SYSTEM,DIRECT`（Apple 系统服务直连）、`RULE-SET,LAN,DIRECT`（局域网直连）、`DOMAIN-SUFFIX,cn` 与 `GEOIP,CN` 交给 `Mainland China`，其余 `FINAL,节点选择,dns-failed`。`LAN` 和 `GEOIP` 规则会先在本机解析域名；解析失败时 `dns-failed` 让请求直接走 `节点选择`。
 - 组名与条目名冲突时追加 `_`，`FINAL` 和 `Mainland China` 指向改名后的主组。
 - 模板 `all_proxy: true` 时没有 `Mainland China` 组，`[Rule]` 只有 `SYSTEM`、`LAN` 两条直连规则和 `FINAL`。
 
@@ -72,7 +72,7 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 
 ```json
 {
-  "name_prefix": "Relay ",
+  "name_prefix": "",
   "host": null,
   "node_tags": ["prod"],
   "udp": true,
@@ -86,7 +86,7 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 - `host`：覆盖所有条目的连接地址，用于 NAT 或统一域名；留空时优先使用规则的 `advertise`，其次使用具体监听 IP。通配监听且没有 `advertise`/`host` 的规则会被跳过。
 - `node_tags`：只包含带任一标签的节点；空数组表示全部活动节点。
 - `udp`：在客户端侧声明 UDP；实际能否使用还取决于规则协议和客户端。
-- `relay_entries`（默认 `true`）：是否把所有者的中转规则（Shadowsocks 入站和受管协议入口）列为条目。`false` 时订阅只含 `upstreams` 中的节点，适合一个账号为每位使用者各建一条只含其自己节点的订阅；这时 `host` 和 `node_tags` 不起作用。面板中为「面板中转节点 → 不包含」。
+- `relay_entries`：是否把所有者的中转规则（Shadowsocks 入站和受管协议入口）列为条目，客户端会看到这些中转节点的地址和名称。`false` 时订阅只含 `upstreams` 中的节点，适合一个账号为每位使用者各建一条只含其自己节点的订阅；这时 `name_prefix`、`host` 和 `node_tags` 不起作用。面板新建订阅默认「面板中转节点 → 不包含」（`false`），只有选择「包含」才是 `true`，前缀、地址和标签这几项也只在选择「包含」后显示。接口省略这一项时为 `true`，与旧版本相同，已有订阅不变。
 - `all_proxy`（默认 `false`）：`true` 时 Clash 和 Surge 格式只让局域网直连，其余都走主组，见「Clash 分流规则」。面板中为「分流规则 → 全部走代理」。
 - `upstreams`：你自己的节点，见「你自己的节点与代理链」。
 - 取默认值的 `relay_entries`、`all_proxy` 和空的 `upstreams` 不写入记录，读取时省略它们等于默认值。
@@ -110,7 +110,7 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 
 | `via` | 客户端怎样连到这个节点 |
 | --- | --- |
-| 省略 | 经本订阅的中转条目（选择组 `Relay entry`）：客户端 → 中转节点 → 你的节点 → 网站。这是 `via` 出现前的行为 |
+| 省略 | 经本订阅的中转条目（选择组 `中转节点`）：客户端 → 中转节点 → 你的节点 → 网站。这是 `via` 出现前的行为 |
 | `"direct"` | 客户端直接连接，与普通节点一样；其他节点可以经它连接 |
 | `{"proxy": "<名称>"}` | 先经本订阅中名为 `<名称>` 的另一个节点（前置节点），例如 SOCKS5 出口经前置的 SS 节点。前置节点自己的 `via` 照样生效，因此可以多级 |
 
@@ -122,15 +122,15 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 
 | 格式 | 你的节点 |
 | --- | --- |
-| `sing_box` | `socks`（`version: "5"`）或 `shadowsocks` 出站，`detour` 指向前置节点或选择器 `Relay entry`；直连的节点不写 `detour` |
-| `clash` | `type: socks5` 或 `ss`，`dialer-proxy` 指向前置节点或 `Relay entry`；直连的节点不写 `dialer-proxy` |
-| `surge` | `socks5` 或 `ss` 行，`underlying-proxy=` 指向前置节点或 `Relay entry` |
+| `sing_box` | `socks`（`version: "5"`）或 `shadowsocks` 出站，`detour` 指向前置节点或选择器 `中转节点`；直连的节点不写 `detour` |
+| `clash` | `type: socks5` 或 `ss`，`dialer-proxy` 指向前置节点或 `中转节点`；直连的节点不写 `dialer-proxy` |
+| `surge` | `socks5` 或 `ss` 行，`underlying-proxy=` 指向前置节点或 `中转节点` |
 | `v2ray`、`shadowrocket` | 分享链接无法表达代理链，也没有 SOCKS5：不是直连的节点（经中转条目或其他节点连接）和全部 SOCKS5 节点列入 `skipped` 并写明原因；直连的 Shadowsocks 节点照常输出 |
 
 客户端列表的顺序和默认选择：
 
-- 主组 `Relay` 依次列出经其他节点连接的节点、直连的你的节点、中转条目；客户端默认使用第一项，所以有代理链时默认就走代理链。
-- 只有某个节点经中转条目连接时才多一个选择组 `Relay entry`，只包含中转条目，用来选择链的第一跳。组名与条目名冲突时追加 `_`。
+- 主组 `节点选择` 依次列出经其他节点连接的节点、直连的你的节点、中转条目；客户端默认使用第一项，所以有代理链时默认就走代理链。
+- 只有某个节点经中转条目连接时才多一个选择组 `中转节点`，只包含中转条目，用来选择链的第一跳。组名与条目名冲突时追加 `_`。
 - 前置节点总在经它连接的节点之前生成。前置节点被跳过时（到期、格式无法表达等），经它连接的节点一并跳过（`dials through “…”, which is left out of this subscription`），不会改为直连出口。
 - 经中转条目连接的节点在没有任何中转条目时跳过（`no relay node entry to connect through`），例如关闭了 `relay_entries`。Surge 无法表示用户名或密码中的逗号，这类节点在 Surge 格式中跳过。
 
@@ -148,13 +148,13 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 `clash` 格式带 `mode: rule` 和一组不需要下载规则集的规则，只用 `DOMAIN-SUFFIX`、`IP-CIDR`、`IP-CIDR6`、`GEOIP` 和 `MATCH`，这些类型 Shadowrocket 也能读取。按顺序匹配：
 
 1. `DOMAIN-SUFFIX,local` 和局域网、回环、链路本地、CGNAT 地址（`IP-CIDR` 带 `no-resolve`）走 `DIRECT`。
-2. ChatGPT、Claude、Gemini、Perplexity、Grok、Copilot、Poe 等 AI 服务的域名交给选择组 `AI`。`AI` 默认跟随主组 `Relay`，也可以在客户端里单独选一个节点（例如家宽出口）。
-3. `.cn` 和常见中国大陆网站（百度、腾讯、淘宝、京东、哔哩哔哩、微博、抖音、小红书等）交给选择组 `Mainland China`，然后 `GEOIP,CN` 也交给它。`Mainland China` 默认 `DIRECT`（直连），可切换为 `Relay`。域名规则在 `GEOIP` 之前，常见网站不需要先在本机解析域名。
-4. 其余 `MATCH,Relay`。
+2. ChatGPT、Claude、Gemini、Perplexity、Grok、Copilot、Poe 等 AI 服务的域名交给选择组 `AI`。`AI` 默认跟随主组 `节点选择`，也可以在客户端里单独选一个节点（例如家宽出口）。
+3. `.cn` 和常见中国大陆网站（百度、腾讯、淘宝、京东、哔哩哔哩、微博、抖音、小红书等）交给选择组 `Mainland China`，然后 `GEOIP,CN` 也交给它。`Mainland China` 默认 `DIRECT`（直连），可切换为 `节点选择`。域名规则在 `GEOIP` 之前，常见网站不需要先在本机解析域名。
+4. 其余 `MATCH,节点选择`。
 
 `GEOIP` 需要客户端的 IP 数据库：mihomo 在数据目录中找不到时会在启动时下载 `geoip.metadb`。组名与条目名冲突时追加 `_`，规则指向改名后的组。
 
-模板 `all_proxy: true`（面板「分流规则 → 全部走代理」）去掉第 2、3 步和 `AI`、`Mainland China` 两个组：只有局域网直连，其余都走 `Relay`。Surge 格式同样只保留 `SYSTEM`、`LAN` 两条直连规则和 `FINAL`。客户端自己的出站模式（规则、全局、直连）仍然优先：Clash Verge 用应用内的模式设置代替配置中的 `mode`（[源码 `HANDLE_FIELDS`](https://github.com/clash-verge-rev/clash-verge-rev/blob/dev/src-tauri/src/enhance/field.rs)），Shadowrocket 只在「全局路由」为「配置」时使用配置文件的规则。
+模板 `all_proxy: true`（面板「分流规则 → 全部走代理」）去掉第 2、3 步和 `AI`、`Mainland China` 两个组：只有局域网直连，其余都走 `节点选择`。Surge 格式同样只保留 `SYSTEM`、`LAN` 两条直连规则和 `FINAL`。客户端自己的出站模式（规则、全局、直连）仍然优先：Clash Verge 用应用内的模式设置代替配置中的 `mode`（[源码 `HANDLE_FIELDS`](https://github.com/clash-verge-rev/clash-verge-rev/blob/dev/src-tauri/src/enhance/field.rs)），Shadowrocket 只在「全局路由」为「配置」时使用配置文件的规则。
 
 ## 订阅域名
 
@@ -173,6 +173,10 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 
 ```caddyfile
 sub.example.com {
+    header {
+        -Via
+        -Server
+    }
     handle /sub/* {
         reverse_proxy 127.0.0.1:8080
     }
@@ -181,6 +185,8 @@ sub.example.com {
     }
 }
 ```
+
+`header` 一段去掉 Caddy 自己加的响应头：转发的响应里的 `Via: 1.1 Caddy` 和 404 响应里的 `Server: Caddy`。写在 `reverse_proxy` 里的 `header_down -Via` 去不掉 `Via`（Caddy 2.11.9 实测），要用站点级的 `header`。
 
 Caddy 默认传递原始 `Host` 并追加 `X-Forwarded-For`、`X-Forwarded-Proto`，所以「来源限制」和 Surge 自动更新照常工作。Caddy 与控制器必须在同一台机器上，见「来源限制」。访问日志会记录带令牌的路径，见「数据与安全边界」。
 
@@ -202,12 +208,26 @@ Caddy 默认传递原始 `Host` 并追加 `X-Forwarded-For`、`X-Forwarded-Proto
 - `Content-Disposition: attachment; filename*=UTF-8''<订阅名称>`：Clash Verge 用它作配置名称。
 - `profile-update-interval: 24`：建议客户端每 24 小时更新一次。
 
+## 不暴露面板
+
+面板新建的订阅默认只下发这条订阅里填写的节点，拿到链接的人看不出背后有中转面板：
+
+- 内容只有这些节点，加上通用的分组和规则。分组名是 `节点选择`、`AI`、`Mainland China`（Surge 另有 `Auto`、`Fallback`），不带产品名，也没有注释。
+- 公开链接的响应头只有 `Content-Type`、`Cache-Control`、`Content-Disposition`（订阅名称）、`profile-update-interval`、按需的 `Subscription-Userinfo`，以及面板给所有响应加的通用安全头（`X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`Content-Security-Policy`）。Caddy 转发时会加 `Via: 1.1 Caddy`，按上面「订阅域名」的示例配置会去掉。不发送 `profile-web-page-url` 这类指向面板的头。
+- 设置了订阅域名时，链接、二维码和 Surge 托管配置的第一行都只有订阅域名。没有设置时链接使用面板自己的地址，订阅页会提示这一点。
+- 订阅没有可用节点时公开端点返回 409，说明里不提面板。订阅域名上 `/sub/` 以外的路径由反向代理返回 404，`/sub/` 下没有对应链接的路径由控制器返回 404 或 401，都不返回面板页面。
+- 选择「包含面板中转节点」后，中转节点的地址和名称会下发给客户端；「经中转节点」的连接方式也只在这时可选。面板在选项中注明会暴露中转节点地址。
+
+仍然能看到的：链接路径中的令牌以 `rsub_` 开头，这只是令牌格式，不含地址或名称；订阅域名解析到面板所在服务器的 IP。
+
+0.152.0 起主组名从 `Relay` 改为 `节点选择`，`Relay entry` 改为 `中转节点`，Surge 配置不再以 `# Relay subscription` 开头，面板新建订阅的显示名称前缀默认留空。已导入的客户端下次更新订阅后，原来在 `Relay` 组里的手动选择恢复为默认的第一项。
+
 ## 编辑订阅
 
 `PUT /api/v1/subscriptions/{id}` 修改订阅设置，令牌不变，已导入的客户端下次拉取即得到新内容：
 
 ```json
-{"name": "手机", "format": "clash", "template": {"name_prefix": "Relay ", "node_tags": ["hk"]}, "allow_sources": ["203.0.113.0/24"], "expires_in_days": 30}
+{"name": "手机", "format": "clash", "template": {"name_prefix": "", "node_tags": ["hk"]}, "allow_sources": ["203.0.113.0/24"], "expires_in_days": 30}
 ```
 
 - 请求体是完整设置：`name`、`format` 必填；省略 `template` 或 `allow_sources` 会恢复默认值（默认模板、不限来源），与创建时相同。`expires_in_days` 省略时保留当前到期时间，填写时从现在起重新计算（1..3650 天）。不接受 `token`、`user_id` 等其他字段。
@@ -298,4 +318,4 @@ RELAY_TEST_MIHOMO=/path/to/mihomo RELAY_TEST_PROTOCOL_ENGINE=/path/to/sing-box \
   subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_front
 ```
 
-测试用 Relay 的原生规则扮演用户的两台服务器：一条 Shadowsocks 规则（前置节点，出站地址 127.0.0.2）和一条带用户名密码的 SOCKS5 规则（出口，只接受 127.0.0.2 的连接）。生成的订阅只含这两个节点，SOCKS5 出口经 SS 前置节点连接。真实的 mihomo 和 sing-box 分别加载生成的配置，用默认选择经代理链访问回显服务（回显服务在本机回环地址上，按规则会直连，所以 mihomo 的测试配置把全部流量交给 `Relay`）；同一出口改为直连时连接被拒绝；两条规则的流量计数证明流量先过前置节点、再过出口。去掉 `dialer-proxy` 或 `detour` 时测试失败。
+测试用 Relay 的原生规则扮演用户的两台服务器：一条 Shadowsocks 规则（前置节点，出站地址 127.0.0.2）和一条带用户名密码的 SOCKS5 规则（出口，只接受 127.0.0.2 的连接）。生成的订阅只含这两个节点，SOCKS5 出口经 SS 前置节点连接。真实的 mihomo 和 sing-box 分别加载生成的配置，用默认选择经代理链访问回显服务（回显服务在本机回环地址上，按规则会直连，所以 mihomo 的测试配置把全部流量交给主组）；同一出口改为直连时连接被拒绝；两条规则的流量计数证明流量先过前置节点、再过出口。去掉 `dialer-proxy` 或 `detour` 时测试失败。

@@ -111,7 +111,7 @@ async function subscriptionDialogs() {
   const own = { id: 's2', name: 'Alice', note: 'iPhone · yearly', format: 'clash', allow_sources: [], template: { name_prefix: '', host: null, node_tags: [], udp: true, relay_entries: false, all_proxy: true, upstreams: [
     { name: 'US home', type: 'socks5', server: '198.51.100.20', port: 1080, username: 'u', password: 'p', via: { proxy: 'HK SS' }, expires_at_ms: midnight },
     { name: 'HK SS', type: 'shadowsocks', server: 'hk.example', port: 8388, method: 'aes-256-gcm', password: 'pw', via: 'direct', expires_at_ms: midday },
-    { name: 'Office', type: 'socks5', server: 'office.example', port: 1080 }] } };
+    { name: 'Office', type: 'socks5', server: 'office.example', port: 1080, via: 'direct' }] } };
   await context.edit(own);
   [, options] = await send();
   assert.deepEqual(JSON.parse(JSON.stringify(options.body)), { name: 'Alice', note: 'iPhone · yearly', format: 'clash', template: own.template, allow_sources: [] });
@@ -125,13 +125,23 @@ async function subscriptionDialogs() {
   assert.equal(exit.expires_at_ms, new Date(2027, 2, 5).getTime(), 'a date ends at the next local midnight');
   assert.equal(front.expires_at_ms, midday, 'an unchanged date keeps its stored time');
   assert.ok(!('note' in options.body) && !('relay_entries' in options.body.template) && !('all_proxy' in options.body.template), 'defaults are left out');
+  // Going through the relay nodes needs them in the subscription.
+  inputs().get('upstream-via-3').value = 'relay';
+  [, options] = await send({ relay_entries: 'yes' });
+  assert.ok(!('via' in options.body.template.upstreams[2]), 'through the relay nodes is the stored default');
+  await assert.rejects(send({ relay_entries: 'no' }), /Office/);
+  inputs().get('upstream-via-3').value = 'direct';
   // A node whose front is gone is not quietly saved as direct or relayed.
   inputs().get('upstream-via-1').value = '';
   await assert.rejects(send(), /US home/);
 
+  // A new link carries only the nodes entered in it, under no product name.
   await context.edit();
-  [path, options] = await send({ name: 'tablet' });
+  assert.equal(inputs().get('relay_entries').value, 'no'); assert.equal(inputs().get('prefix').value, '');
+  await assert.rejects(send({ name: 'tablet' }), /至少添加一个节点/);
+  [path, options] = await send({ name: 'tablet', relay_entries: 'yes' });
   assert.equal(path, '/subscriptions'); assert.equal(options.method, 'POST');
+  assert.equal(options.body.template.name_prefix, '');
   assert.equal(options.body.expires_in_days, 365); assert.deepEqual([...options.body.allow_sources], []);
   assert.equal(options.body.format, 'clash', 'new links default to the format Clash Verge and Shadowrocket both read');
   await context.rotate(item);

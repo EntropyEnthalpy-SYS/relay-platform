@@ -73,7 +73,7 @@ pub enum UpstreamKind {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Via {
-    /// Through this subscription's relay entries (the `Relay entry` group),
+    /// Through this subscription's relay entries (the `中转节点` group),
     /// as every upstream did before `via` existed.
     #[default]
     Relay,
@@ -514,7 +514,7 @@ pub struct Entry {
 /// What a chained upstream dials through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Front {
-    /// The `Relay entry` group.
+    /// The relay entries' group, `中转节点`.
     Relay,
     /// Another entry, by index; renderers use that entry's name in their format.
     Entry(usize),
@@ -529,14 +529,16 @@ fn free_name(base: &str, taken: &[&str]) -> String {
 }
 /// The default selection lists the user's chained proxies first, then the
 /// relay entries; the chain's first hop selects among the relay entries.
+/// Groups have the generic names other subscriptions use, so a profile does
+/// not name the panel that served it.
 struct Groups {
     main: String,
     via: String,
 }
 impl Groups {
     fn new(names: &[&str]) -> Self {
-        let main = free_name("Relay", names);
-        let via = free_name("Relay entry", &[names, &[main.as_str()]].concat());
+        let main = free_name("节点选择", names);
+        let via = free_name("中转节点", &[names, &[main.as_str()]].concat());
         Self { main, via }
     }
 }
@@ -549,7 +551,7 @@ struct Selection<'a> {
     /// relay entries.
     dialed: Vec<&'a str>,
     relay: Vec<&'a str>,
-    /// Whether any proxy rides the `Relay entry` group.
+    /// Whether any proxy rides the relay entries' group.
     via_relay: bool,
 }
 fn selection<'a>(entries: &'a [Entry], names: &'a [String]) -> Selection<'a> {
@@ -910,7 +912,7 @@ fn surge(entries: &[Entry], all_proxy: bool) -> Result<String> {
     // China defaults to direct through a group the user can switch, and the
     // rest goes to the main group.
     let mut out = String::from(
-        "# Relay subscription\n[General]\nloglevel = notify\ndns-server = system\n\
+        "[General]\nloglevel = notify\ndns-server = system\n\
          skip-proxy = 127.0.0.1, 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, 169.254.0.0/16, localhost, *.local\n\
          exclude-simple-hostnames = true\n\
          internet-test-url = http://www.apple.com/library/test/success.html\n\
@@ -1477,7 +1479,7 @@ mod tests {
     #[test]
     fn renders_each_format_and_keeps_skipped_rules_visible() {
         let template = Template {
-            name_prefix: "Relay ".into(),
+            name_prefix: "My ".into(),
             node_tags: vec!["prod".into()],
             ..Default::default()
         };
@@ -1522,36 +1524,32 @@ mod tests {
         )
         .unwrap();
         assert!(lines.starts_with("ss://2022-blake3-aes-256-gcm:"));
-        assert!(lines.contains("@edge.example.com:9000#Relay%20edge%20%C2%B7%20Tokyo"));
+        assert!(lines.contains("@edge.example.com:9000#My%20edge%20%C2%B7%20Tokyo"));
 
         let surge = render(Format::Surge, &template, &candidates).unwrap();
         assert!(
             surge
                 .content
-                .contains("Relay edge · Tokyo = ss, edge.example.com, 9000")
+                .contains("My edge · Tokyo = ss, edge.example.com, 9000")
         );
         assert!(surge.content.contains("udp-relay=true"));
         assert!(surge.skipped[0].reason.contains("not a Shadowsocks"));
         // A complete profile: Surge has no MATCH rule, and FINAL must come last.
-        assert!(
-            surge
-                .content
-                .starts_with("# Relay subscription\n[General]\n")
-        );
+        assert!(surge.content.starts_with("[General]\n"));
         assert!(
             surge.content.ends_with(
-                "[Proxy Group]\nRelay = select, Auto, Fallback, Relay edge · Tokyo\n\
-             Auto = url-test, Relay edge · Tokyo\nFallback = fallback, Relay edge · Tokyo\n\
-             Mainland China = select, DIRECT, Relay\n[Rule]\nRULE-SET,SYSTEM,DIRECT\n\
+                "[Proxy Group]\n节点选择 = select, Auto, Fallback, My edge · Tokyo\n\
+             Auto = url-test, My edge · Tokyo\nFallback = fallback, My edge · Tokyo\n\
+             Mainland China = select, DIRECT, 节点选择\n[Rule]\nRULE-SET,SYSTEM,DIRECT\n\
              RULE-SET,LAN,DIRECT\nDOMAIN-SUFFIX,cn,Mainland China\nGEOIP,CN,Mainland China\n\
-             FINAL,Relay,dns-failed\n"
+             FINAL,节点选择,dns-failed\n"
             ),
             "{}",
             surge.content
         );
         let url = "https://panel.example.com/sub/rsub_1";
         assert!(surge.clone().with_update_url(url).content.starts_with(
-            "#!MANAGED-CONFIG https://panel.example.com/sub/rsub_1 interval=86400 strict=false\n# Relay subscription\n"
+            "#!MANAGED-CONFIG https://panel.example.com/sub/rsub_1 interval=86400 strict=false\n[General]\n"
         ));
         assert_eq!(v2ray.clone().with_update_url(url).content, v2ray.content);
     }
@@ -1645,7 +1643,7 @@ mod tests {
             },
             // Named like the default group, so the groups have to move aside.
             Upstream {
-                name: "Relay".into(),
+                name: "节点选择".into(),
                 kind: UpstreamKind::Shadowsocks,
                 server: "203.0.113.9".into(),
                 port: 8388,
@@ -1707,7 +1705,7 @@ mod tests {
                 .any(|p| p["name"] == main || p["name"] == via),
             "groups and proxies share one namespace"
         );
-        assert_eq!(members(main), ["Home", "Relay", front]);
+        assert_eq!(members(main), ["Home", "节点选择", front]);
         assert_eq!(members(via), [front]);
 
         let sing = render(Format::SingBox, &template, &candidates()).unwrap();
@@ -1720,25 +1718,25 @@ mod tests {
         assert_eq!(home["username"], "alice");
         assert!(home.get("udp_fragment").is_none());
         let via = home["detour"].as_str().unwrap();
-        assert_eq!(tagged("Relay")["type"], "shadowsocks");
-        assert_eq!(tagged("Relay")["detour"], via);
+        assert_eq!(tagged("节点选择")["type"], "shadowsocks");
+        assert_eq!(tagged("节点选择")["detour"], via);
         assert!(tagged(front).get("detour").is_none());
         assert_eq!(tagged(via)["type"], "selector");
         assert_eq!(tagged(via)["outbounds"], serde_json::json!([front]));
         let main = json["route"]["final"].as_str().unwrap();
         assert_eq!(
             tagged(main)["outbounds"],
-            serde_json::json!(["Home", "Relay", front])
+            serde_json::json!(["Home", "节点选择", front])
         );
 
         let surge = render(Format::Surge, &template, &candidates()).unwrap();
         for line in [
-            "\nHome = socks5, home.example.net, 1080, alice, s3cret, udp-relay=true, underlying-proxy=Relay entry\n",
-            "\nRelay = ss, 203.0.113.9, 8388, encrypt-method=aes-256-gcm, password=pw, udp-relay=true, underlying-proxy=Relay entry\n",
-            "[Proxy Group]\nRelay_ = select, Home, Relay, Auto, Fallback, edge · Tokyo\nAuto = url-test, edge · Tokyo\n\
-             Fallback = fallback, edge · Tokyo\nRelay entry = select, edge · Tokyo\nMainland China = select, DIRECT, Relay_\n\
+            "\nHome = socks5, home.example.net, 1080, alice, s3cret, udp-relay=true, underlying-proxy=中转节点\n",
+            "\n节点选择 = ss, 203.0.113.9, 8388, encrypt-method=aes-256-gcm, password=pw, udp-relay=true, underlying-proxy=中转节点\n",
+            "[Proxy Group]\n节点选择_ = select, Home, 节点选择, Auto, Fallback, edge · Tokyo\nAuto = url-test, edge · Tokyo\n\
+             Fallback = fallback, edge · Tokyo\n中转节点 = select, edge · Tokyo\nMainland China = select, DIRECT, 节点选择_\n\
              [Rule]\nRULE-SET,SYSTEM,DIRECT\nRULE-SET,LAN,DIRECT\nDOMAIN-SUFFIX,cn,Mainland China\nGEOIP,CN,Mainland China\n\
-             FINAL,Relay_,dns-failed\n",
+             FINAL,节点选择_,dns-failed\n",
         ] {
             assert!(surge.content.contains(line), "{}", surge.content);
         }
@@ -1840,14 +1838,14 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            members("Relay"),
+            members("节点选择"),
             ["US home", "HK SS"],
             "the chain is the default"
         );
-        assert_eq!(members("AI"), ["Relay", "US home", "HK SS"]);
-        assert_eq!(members("Mainland China"), ["DIRECT", "Relay"]);
+        assert_eq!(members("AI"), ["节点选择", "US home", "HK SS"]);
+        assert_eq!(members("Mainland China"), ["DIRECT", "节点选择"]);
         assert!(
-            groups.iter().all(|g| g["name"] != "Relay entry"),
+            groups.iter().all(|g| g["name"] != "中转节点"),
             "no proxy rides the relay entries"
         );
         let rules: Vec<&str> = parsed["rules"]
@@ -1869,7 +1867,7 @@ mod tests {
                 .unwrap()
                 < china
         );
-        assert_eq!(rules.last(), Some(&"MATCH,Relay"));
+        assert_eq!(rules.last(), Some(&"MATCH,节点选择"));
         assert_eq!(parsed["mode"], "rule");
         assert_eq!(
             clash
@@ -1894,7 +1892,7 @@ mod tests {
         for line in [
             "\nUS home = socks5, 198.51.100.20, 1080, user, socks-pass, udp-relay=true, underlying-proxy=HK SS\n",
             "\nHK SS = ss, hk.example.net, 8388, encrypt-method=aes-256-gcm, password=ss-pass, udp-relay=true\n",
-            "\nRelay = select, US home, Auto, Fallback, HK SS\nAuto = url-test, HK SS\nFallback = fallback, HK SS\nMainland China",
+            "\n节点选择 = select, US home, Auto, Fallback, HK SS\nAuto = url-test, HK SS\nFallback = fallback, HK SS\nMainland China",
         ] {
             assert!(surge.content.contains(line), "{line}\n{}", surge.content);
         }
@@ -1932,6 +1930,27 @@ mod tests {
         assert_eq!(rendered.skipped.len(), 1);
         assert_eq!(rendered.skipped[0].rule_name, "Office");
         assert!(rendered.skipped[0].reason.contains("relay"));
+        // Such a subscription shows nothing of the panel in any format: no
+        // relay node, and no group or comment named after the product.
+        for format in [
+            Format::SingBox,
+            Format::V2ray,
+            Format::Clash,
+            Format::Surge,
+            Format::Shadowrocket,
+        ] {
+            let content = render(format, &own_only, &candidates()).unwrap().content;
+            let text = match format {
+                Format::V2ray => {
+                    String::from_utf8(general_purpose::STANDARD.decode(&content).unwrap()).unwrap()
+                }
+                _ => content,
+            };
+            assert!(text.contains("hk.example.net"), "{format:?}: {text}");
+            for trace in ["edge.example.com", "Tokyo", "Relay"] {
+                assert!(!text.contains(trace), "{format:?} shows {trace}: {text}");
+            }
+        }
         assert_eq!(
             render(Format::Clash, &Template::default(), &candidates())
                 .unwrap()
@@ -1955,7 +1974,7 @@ mod tests {
             .iter()
             .map(|g| g["name"].as_str().unwrap())
             .collect();
-        assert_eq!(groups, ["Relay"]);
+        assert_eq!(groups, ["节点选择"]);
         let rules: Vec<&str> = parsed["rules"]
             .as_sequence()
             .unwrap()
@@ -1964,17 +1983,17 @@ mod tests {
             .collect();
         assert_eq!(rules.first(), Some(&"DOMAIN-SUFFIX,local,DIRECT"));
         assert!(rules.contains(&"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"));
-        assert_eq!(rules.last(), Some(&"MATCH,Relay"));
+        assert_eq!(rules.last(), Some(&"MATCH,节点选择"));
         assert!(
             rules.iter().all(|r| r.ends_with(",DIRECT")
                 || r.ends_with(",no-resolve")
-                || *r == "MATCH,Relay"),
+                || *r == "MATCH,节点选择"),
             "{rules:?}"
         );
         let surge = render(Format::Surge, &all, &[]).unwrap().content;
         assert!(
             surge.ends_with(
-                "[Rule]\nRULE-SET,SYSTEM,DIRECT\nRULE-SET,LAN,DIRECT\nFINAL,Relay,dns-failed\n"
+                "[Rule]\nRULE-SET,SYSTEM,DIRECT\nRULE-SET,LAN,DIRECT\nFINAL,节点选择,dns-failed\n"
             ),
             "{surge}"
         );
@@ -2174,7 +2193,7 @@ mod tests {
             format!("\nedge · TUIC = tuic-v5, edge.example, 446, uuid={UUID}, password=tuic-password-12345\n"),
             "\nedge · Hysteria2 = hysteria2, edge.example, 447, password=hy2-password-123456, salamander-password=obfs-password-12345, sni=relay.example\n".into(),
             "\nedge · AnyTLS = anytls, edge.example, 448, password=anytls-password-1234, sni=relay.example\n".into(),
-            "\nRelay = select, Auto, Fallback, edge · VMess, edge · Trojan, edge · TUIC, edge · Hysteria2, edge · AnyTLS\n".into(),
+            "\n节点选择 = select, Auto, Fallback, edge · VMess, edge · Trojan, edge · TUIC, edge · Hysteria2, edge · AnyTLS\n".into(),
         ] {
             assert!(surge.content.contains(&line), "{line}\n{}", surge.content);
         }
@@ -2277,9 +2296,9 @@ mod tests {
         )
         .unwrap();
         assert!(chained.content.contains(
-            "\nRelay entry = select, edge · VMess, edge · Trojan, edge · TUIC, edge · Hysteria2, edge · AnyTLS\n"
+            "\n中转节点 = select, edge · VMess, edge · Trojan, edge · TUIC, edge · Hysteria2, edge · AnyTLS\n"
         ));
-        assert!(chained.content.contains(", underlying-proxy=Relay entry\n"));
+        assert!(chained.content.contains(", underlying-proxy=中转节点\n"));
         assert_eq!(chained.skipped.len(), 2);
     }
 
