@@ -371,14 +371,18 @@ Shadowsocks：TCP 重放盐缓存按（方式、密钥）在进程内共享。�
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/subscriptions` | 可见订阅列表；不返回令牌或哈希 |
-| POST | `/subscriptions` | `{name,format,template,expires_in_days,user_id?,allow_sources?,note?}` → `{subscription,token,url,shadowrocket_url,qr_svg}`；令牌只返回一次；`url` 使用订阅域名或请求地址，`shadowrocket_url` 为 `sub://<Base64>#<名称>`，`qr_svg` 是它的二维码；无法确定地址时只有前两项 |
+| POST | `/subscriptions` | `{name,format,template,expires_in_days,user_id?,allow_sources?,note?,routing?}` → `{subscription,token,url,shadowrocket_url,qr_svg}`；令牌只返回一次；`url` 使用订阅域名或请求地址，`shadowrocket_url` 为 `sub://<Base64>#<名称>`，`qr_svg` 是它的二维码；`clash` 格式另有 `shadowrocket_config_url`（`shadowrocket://config/add/<url>`，让 Shadowrocket 把链接作为配置导入）和它的二维码 `config_qr_svg`；无法确定地址时只有前两项。`routing` 为分流模板 id，省略时跟随所有者的默认模板 |
 | GET | `/subscriptions/{id}` | 订阅元数据 |
-| PUT | `/subscriptions/{id}` | `{name,format,template?,allow_sources?,expires_in_days?,note?}`；修改设置，令牌不变；省略或空白的 `note` 清除备注 |
+| PUT | `/subscriptions/{id}` | `{name,format,template?,allow_sources?,expires_in_days?,note?,routing?}`；修改设置，令牌不变；省略或空白的 `note` 清除备注，省略 `routing` 改为跟随默认模板 |
 | GET | `/subscriptions/{id}/preview` | `{content,content_type,entries,skipped}`；普通 TCP/TLS/WS 规则明确列入 `skipped` |
 | POST | `/subscriptions/{id}/rotate` | 可选 `{grace_minutes}`（0..1440）；新令牌，旧令牌立即或宽限期后失效；返回与创建相同的字段 |
 | GET / PUT | `/subscriptions/settings` | `{link_base}`：新链接使用的地址（`https://` 或 `http://`、主机、可选端口，不带路径），`null` 表示使用请求地址；任何登录用户可读，只有系统管理员可改 |
 | GET / POST | `/subscriptions/pool` | 节点池：列出可见节点（节点字段加 `id`、`owner_id`、`created_at_ms`、`used_by:[{id,name,riders}]`、`other_uses`）/ `{nodes:[…]}` 加入本人的节点池（全部成功或全部不加，每人最多 500 个，名称不重复，不带 `via`） |
 | PUT / DELETE | `/subscriptions/pool/{id}` | 修改一个节点（勾选它的订阅下次拉取即生效）/ 删除；仍被订阅勾选时 409，`?force=true` 先从这些订阅中去掉它 |
+| GET / POST | `/subscriptions/routing` | 分流模板：`{categories,templates,default}`（分类、可用的模板，内置在前，每个带 `used_by`、`other_uses`，以及调用者的默认模板 id）/ `{name,routing}` 加入本人的模板（每人最多 100 个，名称不重复，每个最多 500 条自定义规则） |
+| PUT / DELETE | `/subscriptions/routing/{id}` | `{name,routing}` 修改模板（用它的订阅下次拉取即生效）/ 删除；被订阅选择或被设为默认时 409，`?force=true` 让这些订阅跟随默认模板、这些用户的默认恢复 `balanced`；内置模板不能修改或删除 |
+| PUT | `/subscriptions/routing/default` | `{id}`：设置调用者的默认模板 → `{default}` |
+| POST | `/subscriptions/routing/preview` | `{format,routing}`：用示例订阅生成内容，返回与订阅预览相同的字段，不保存 |
 | DELETE | `/subscriptions/{id}` | 删除记录与索引 |
 | GET | `/sub/{token}` | 公开端点，无登录；60 次/分钟/令牌；`Cache-Control: no-store`；`Content-Disposition` 带订阅名称，`profile-update-interval: 24` |
 

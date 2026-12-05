@@ -8,6 +8,9 @@ use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
+pub mod routing;
+use routing::{Plan, Policy, Routing};
+
 pub const TOKEN_PREFIX: &str = "rsub_";
 pub const MAX_SUBSCRIPTIONS: usize = 1000;
 pub const MAX_EXPIRY_DAYS: u32 = 3650;
@@ -46,8 +49,10 @@ pub struct Template {
     /// person the panel serves has a subscription of their own nodes.
     #[serde(skip_serializing_if = "is_true")]
     pub relay_entries: bool,
-    /// Send every destination except local networks to the main group,
-    /// instead of the routing rules (mainland China direct, an AI group).
+    /// The routing of the built-in template 全部走代理, from before routing
+    /// templates; see [`Subscription::routing`]. Stored as `true` while that
+    /// template is picked, so a version without templates routes the link
+    /// the same way.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub all_proxy: bool,
 }
@@ -450,6 +455,9 @@ pub struct Settings {
     pub allow_sources: Vec<IpNet>,
     /// One line for whoever manages the link, such as who it is for.
     pub note: Option<String>,
+    /// The routing template's id; `None` follows the owner's default. The
+    /// store checks that the template exists.
+    pub routing: Option<String>,
 }
 pub const MAX_NOTE_CHARS: usize = 200;
 impl Settings {
@@ -460,6 +468,7 @@ impl Settings {
             template,
             allow_sources: vec![],
             note: None,
+            routing: None,
         }
     }
     /// Checks what an owner may store. Pool picks are checked against the
@@ -520,6 +529,12 @@ pub struct Subscription {
     pub previous_token_expires_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The routing template, by id: a built-in id such as
+    /// [`routing::BALANCED`] or a stored template. `None` follows the
+    /// owner's default template. Kept outside `template`, which rejects
+    /// unknown fields, so versions without templates still read the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<String>,
 }
 impl Subscription {
     pub fn permits_source(&self, source: IpAddr) -> bool {
@@ -555,6 +570,7 @@ pub struct SubscriptionView {
     /// While set and in the future, the link before the last rotation still works.
     pub previous_token_expires_at_ms: Option<i64>,
     pub note: Option<String>,
+    pub routing: Option<String>,
 }
 impl From<&Subscription> for SubscriptionView {
     fn from(value: &Subscription) -> Self {
@@ -574,6 +590,7 @@ impl From<&Subscription> for SubscriptionView {
                 .as_ref()
                 .and(value.previous_token_expires_at_ms),
             note: value.note.clone(),
+            routing: value.routing.clone(),
         }
     }
 }
@@ -666,12 +683,40 @@ fn free_name(base: &str, taken: &[&str]) -> String {
 struct Groups {
     main: String,
     via: String,
+    auto: String,
+    /// The routing plan's category groups, in order.
+    categories: Vec<String>,
 }
 impl Groups {
-    fn new(names: &[&str]) -> Self {
-        let main = free_name("节点选择", names);
-        let via = free_name("中转节点", &[names, &[main.as_str()]].concat());
-        Self { main, via }
+    /// Group names free of the entry names and of each other.
+    fn new(names: &[String], plan: &Plan) -> Self {
+        let mut taken: Vec<String> = names.to_vec();
+        let mut take = |base: &str| {
+            let name = free_name(base, &taken.iter().map(String::as_str).collect::<Vec<_>>());
+            taken.push(name.clone());
+            name
+        };
+        let main = take("节点选择");
+        let via = take("中转节点");
+        let auto = take("自动选择");
+        let categories = plan.groups.iter().map(|(name, _)| take(name)).collect();
+        Self {
+            main,
+            via,
+            auto,
+            categories,
+        }
+    }
+    /// A policy's name in a format whose entry names are `names` and whose
+    /// direct policy is `direct`.
+    fn policy<'a>(&'a self, policy: Policy, names: &'a [String], direct: &'a str) -> &'a str {
+        match policy {
+            Policy::Direct => direct,
+            Policy::Main => &self.main,
+            Policy::Auto => &self.auto,
+            Policy::Entry(index) => &names[index],
+            Policy::Group(index) => &self.categories[index],
+        }
     }
 }
 /// Entry names by role, in the order clients list them.
@@ -679,30 +724,43 @@ struct Selection<'a> {
     /// Proxies that ride another entry first, so the user's chains stay
     /// the default, then the user's own direct proxies, then relay entries.
     main: Vec<&'a str>,
+    /// How many of `main` ride another entry.
+    chained: usize,
     /// Entries the client dials itself: the user's direct proxies, then
-    /// relay entries.
+    /// relay entries. `自动选择` tests these.
     dialed: Vec<&'a str>,
     relay: Vec<&'a str>,
     /// Whether any proxy rides the relay entries' group.
     via_relay: bool,
+    /// Entry indices in `main` order.
+    order: Vec<usize>,
+}
+impl Selection<'_> {
+    /// `节点选择`: the user's chains first, so they stay the default, then
+    /// `extra` (`自动选择`, and Surge's `Fallback`), then the entries the
+    /// client dials itself.
+    fn main_group<'a>(&'a self, extra: &[&'a str]) -> Vec<&'a str> {
+        [&self.main[..self.chained], extra, &self.dialed].concat()
+    }
 }
 fn selection<'a>(entries: &'a [Entry], names: &'a [String]) -> Selection<'a> {
-    let pick = |keep: fn(&Entry) -> bool| -> Vec<&'a str> {
-        entries
-            .iter()
-            .zip(names)
-            .filter(|(e, _)| keep(e))
-            .map(|(_, n)| n.as_str())
-            .collect()
+    let pick = |keep: fn(&Entry) -> bool| -> Vec<usize> {
+        (0..entries.len()).filter(|&i| keep(&entries[i])).collect()
     };
     let chained = pick(|e| e.front.is_some());
     let own = pick(|e| e.upstream.is_some() && e.front.is_none());
     let relay = pick(|e| e.upstream.is_none());
+    let named = |indices: &[usize]| -> Vec<&'a str> {
+        indices.iter().map(|&i| names[i].as_str()).collect()
+    };
+    let order = [chained.as_slice(), &own, &relay].concat();
     Selection {
-        main: [chained.as_slice(), &own, &relay].concat(),
-        dialed: [own.as_slice(), &relay].concat(),
-        relay,
+        main: named(&order),
+        chained: chained.len(),
+        dialed: named(&[own.as_slice(), &relay].concat()),
+        relay: named(&relay),
         via_relay: entries.iter().any(|e| e.front == Some(Front::Relay)),
+        order,
     }
 }
 /// The name a chained entry's dial field takes in a format whose entry
@@ -772,8 +830,9 @@ fn client_name(template: &Template, node: &str, rule: &str, port: u16, multiple:
         base
     }
 }
+/// Surge reads a comma as the next field and `=` as a group parameter.
 fn surge_name(name: &str) -> String {
-    name.replace([',', '\n', '\r'], " ").trim().to_owned()
+    name.replace([',', '=', '\n', '\r'], " ").trim().to_owned()
 }
 fn uri(entry: &Entry) -> Result<String> {
     if let Some(gateway) = &entry.gateway {
@@ -815,10 +874,12 @@ fn unique_names(entries: &mut [Entry]) {
         *seen += 1;
     }
 }
-fn clash(entries: &[Entry], all_proxy: bool) -> Result<String> {
+/// The URL `自动选择` tests proxies with, as Surge's `proxy-test-url`.
+const TEST_URL: &str = "http://www.gstatic.com/generate_204";
+fn clash(entries: &[Entry], plan: &Plan) -> Result<String> {
     use serde_yaml::{Mapping, Value};
     let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
-    let groups = Groups::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let groups = Groups::new(&names, plan);
     let mut proxies = vec![];
     for entry in entries {
         if let Some(proxy) = &entry.outbound {
@@ -853,173 +914,74 @@ fn clash(entries: &[Entry], all_proxy: bool) -> Result<String> {
             proxy.insert(Value::from("udp-over-tcp"), Value::from(true));
             proxy.insert(Value::from("udp-over-tcp-version"), Value::from(2));
         }
-        // mihomo reads this. Shadowrocket names its own chain field the same,
-        // but whether it takes this one from a Clash profile is unverified.
+        // mihomo and Shadowrocket both chain through this field: on an
+        // iPhone, Shadowrocket shows the front as the proxy's 「代理通过」.
         if let Some(front) = front_name(entry, &names, &groups) {
             proxy.insert(Value::from("dialer-proxy"), Value::from(front));
         }
         proxies.push(Value::Mapping(proxy));
     }
     let lists = selection(entries, &names);
-    let taken: Vec<&str> = names
-        .iter()
-        .map(String::as_str)
-        .chain([groups.main.as_str(), groups.via.as_str()])
-        .collect();
-    // The routing rules' groups, unless everything goes to the main group.
-    let split = (!all_proxy).then(|| {
-        let ai = free_name("AI", &taken);
-        let china = free_name(
-            "Mainland China",
-            &[taken.as_slice(), &[ai.as_str()]].concat(),
-        );
-        (ai, china)
-    });
-    let group = |name: &str, members: Vec<&str>| {
+    let policy = |policy: Policy| groups.policy(policy, &names, "DIRECT");
+    let group = |name: &str, kind: &str, members: Vec<&str>| {
         let mut group = Mapping::new();
         group.insert(Value::from("name"), Value::from(name));
-        group.insert(Value::from("type"), Value::from("select"));
+        group.insert(Value::from("type"), Value::from(kind));
         group.insert(
             Value::from("proxies"),
             Value::Sequence(members.into_iter().map(Value::from).collect()),
         );
-        Value::Mapping(group)
+        group
     };
-    let mut proxy_groups = vec![group(&groups.main, lists.main.clone())];
+    let mut proxy_groups = vec![Value::Mapping(group(
+        &groups.main,
+        "select",
+        lists.main_group(&[&groups.auto]),
+    ))];
+    let mut auto = group(&groups.auto, "url-test", lists.dialed.clone());
+    auto.insert(Value::from("url"), Value::from(TEST_URL));
+    auto.insert(Value::from("interval"), Value::from(300));
+    proxy_groups.push(Value::Mapping(auto));
     if lists.via_relay {
-        proxy_groups.push(group(&groups.via, lists.relay));
+        proxy_groups.push(Value::Mapping(group(
+            &groups.via,
+            "select",
+            lists.relay.clone(),
+        )));
     }
-    if let Some((ai, china)) = &split {
-        // AI services follow the main choice until the user picks a node for them.
-        proxy_groups.push(group(
-            ai,
-            [&[groups.main.as_str()], lists.main.as_slice()].concat(),
-        ));
-        proxy_groups.push(group(china, vec!["DIRECT", &groups.main]));
+    for (index, &(_, first)) in plan.groups.iter().enumerate() {
+        let members = routing::members(first, &lists.order)
+            .into_iter()
+            .map(policy)
+            .collect();
+        proxy_groups.push(Value::Mapping(group(
+            &groups.categories[index],
+            "select",
+            members,
+        )));
     }
+    // Rule types Shadowrocket also reads; it takes IPv6 ranges in `IP-CIDR`.
+    let mut rules: Vec<String> = plan
+        .rules
+        .iter()
+        .map(|(matcher, target)| routing::line(matcher, policy(*target), "IP-CIDR"))
+        .collect();
+    if let Some(china) = plan.china {
+        rules.push(format!("GEOIP,CN,{}", policy(china)));
+    }
+    rules.push(format!("MATCH,{}", groups.main));
     let mut root = Mapping::new();
     // The rules below decide between the proxy and direct.
     root.insert(Value::from("mode"), Value::from("rule"));
     root.insert(Value::from("proxies"), Value::Sequence(proxies));
     root.insert(Value::from("proxy-groups"), Value::Sequence(proxy_groups));
-    let split = split
-        .as_ref()
-        .map(|(ai, china)| (ai.as_str(), china.as_str()));
     root.insert(
         Value::from("rules"),
-        Value::Sequence(
-            clash_rules(&groups.main, split)
-                .into_iter()
-                .map(Value::from)
-                .collect(),
-        ),
+        Value::Sequence(rules.into_iter().map(Value::from).collect()),
     );
     Ok(serde_yaml::to_string(&Value::Mapping(root))?)
 }
-const PRIVATE_NETWORKS: &[&str] = &[
-    "IP-CIDR,127.0.0.0/8",
-    "IP-CIDR,10.0.0.0/8",
-    "IP-CIDR,172.16.0.0/12",
-    "IP-CIDR,192.168.0.0/16",
-    "IP-CIDR,100.64.0.0/10",
-    "IP-CIDR,169.254.0.0/16",
-    "IP-CIDR6,::1/128",
-    "IP-CIDR6,fc00::/7",
-    "IP-CIDR6,fe80::/10",
-];
-/// Chat assistants and their sign-in and file domains, so they can use a
-/// node of their own, such as a residential exit.
-const AI_DOMAINS: &[&str] = &[
-    "openai.com",
-    "chatgpt.com",
-    "oaistatic.com",
-    "oaiusercontent.com",
-    "sora.com",
-    "anthropic.com",
-    "claude.ai",
-    "claude.com",
-    "claudeusercontent.com",
-    "gemini.google.com",
-    "aistudio.google.com",
-    "generativelanguage.googleapis.com",
-    "notebooklm.google.com",
-    "perplexity.ai",
-    "x.ai",
-    "grok.com",
-    "copilot.microsoft.com",
-    "poe.com",
-];
-/// Large mainland sites outside `.cn`, matched before `GEOIP,CN` so they
-/// need no DNS lookup on the device.
-const CHINA_DOMAINS: &[&str] = &[
-    "cn",
-    "baidu.com",
-    "bdstatic.com",
-    "qq.com",
-    "tencent.com",
-    "wechat.com",
-    "taobao.com",
-    "tmall.com",
-    "alipay.com",
-    "alicdn.com",
-    "aliyun.com",
-    "jd.com",
-    "360buyimg.com",
-    "bilibili.com",
-    "hdslb.com",
-    "weibo.com",
-    "163.com",
-    "126.com",
-    "netease.com",
-    "zhihu.com",
-    "zhimg.com",
-    "douyin.com",
-    "douyinpic.com",
-    "toutiao.com",
-    "xiaohongshu.com",
-    "xhscdn.com",
-    "meituan.com",
-    "pinduoduo.com",
-    "kuaishou.com",
-    "iqiyi.com",
-    "youku.com",
-    "mi.com",
-    "xiaomi.com",
-    "csdn.net",
-    "ctrip.com",
-    "amap.com",
-    "douban.com",
-    "sohu.com",
-];
-/// Rules for the Clash/mihomo profile, in rule types Shadowrocket also reads
-/// (no GEOSITE, no remote rule sets, so nothing needs downloading): local
-/// networks stay direct; with the `(ai, china)` groups, AI services use
-/// theirs and mainland China one that defaults to direct; the rest ends at
-/// the main group.
-fn clash_rules(main: &str, split: Option<(&str, &str)>) -> Vec<String> {
-    let mut rules = vec!["DOMAIN-SUFFIX,local,DIRECT".to_owned()];
-    rules.extend(
-        PRIVATE_NETWORKS
-            .iter()
-            .map(|network| format!("{network},DIRECT,no-resolve")),
-    );
-    if let Some((ai, china)) = split {
-        rules.extend(
-            AI_DOMAINS
-                .iter()
-                .map(|domain| format!("DOMAIN-SUFFIX,{domain},{ai}")),
-        );
-        rules.extend(
-            CHINA_DOMAINS
-                .iter()
-                .map(|domain| format!("DOMAIN-SUFFIX,{domain},{china}")),
-        );
-        rules.push(format!("GEOIP,CN,{china}"));
-    }
-    rules.push(format!("MATCH,{main}"));
-    rules
-}
-fn surge(entries: &[Entry], all_proxy: bool) -> Result<String> {
+fn surge(entries: &[Entry], plan: &Plan) -> Result<String> {
     let mut names = Vec::with_capacity(entries.len());
     let mut counts = std::collections::HashMap::<String, usize>::new();
     for entry in entries {
@@ -1031,18 +993,17 @@ fn surge(entries: &[Entry], all_proxy: bool) -> Result<String> {
         *seen += 1;
         names.push(name);
     }
-    let groups = Groups::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
-    let mut taken = [names.as_slice(), &[groups.main.clone(), groups.via.clone()]].concat();
-    let mut group = |base: &str| {
-        let name = free_name(base, &taken.iter().map(String::as_str).collect::<Vec<_>>());
-        taken.push(name.clone());
-        name
-    };
-    let (auto, fallback, china) = (group("Auto"), group("Fallback"), group("Mainland China"));
+    let groups = Groups::new(&names, plan);
+    let taken: Vec<&str> = names
+        .iter()
+        .chain([&groups.main, &groups.via, &groups.auto])
+        .chain(&groups.categories)
+        .map(String::as_str)
+        .collect();
+    let fallback = free_name("Fallback", &taken);
     // A complete profile: Surge's Rule, Global and Direct outbound modes all
-    // work on it as is. LAN and Apple system traffic stay direct, mainland
-    // China defaults to direct through a group the user can switch, and the
-    // rest goes to the main group.
+    // work on it as is. Apple system traffic stays direct; the routing
+    // template decides the rest, and what it leaves goes to the main group.
     let mut out = String::from(
         "[General]\nloglevel = notify\ndns-server = system\n\
          skip-proxy = 127.0.0.1, 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, 169.254.0.0/16, localhost, *.local\n\
@@ -1085,15 +1046,13 @@ fn surge(entries: &[Entry], all_proxy: bool) -> Result<String> {
         out.push('\n');
     }
     let lists = selection(entries, &names);
-    // The user's chained proxies come first, so they stay the default; without
-    // them the default is the fastest entry the client dials itself.
-    let chained = &lists.main[..lists.main.len() - lists.dialed.len()];
+    let policy = |policy: Policy| groups.policy(policy, &names, "DIRECT");
     let dialed = lists.dialed.join(", ");
-    let choices = [chained, &[auto.as_str(), fallback.as_str()]].concat();
     out.push_str(&format!(
-        "[Proxy Group]\n{} = select, {}, {dialed}\n{auto} = url-test, {dialed}\n{fallback} = fallback, {dialed}\n",
+        "[Proxy Group]\n{} = select, {}\n{} = url-test, {dialed}\n{fallback} = fallback, {dialed}\n",
         groups.main,
-        choices.join(", ")
+        lists.main_group(&[&groups.auto, &fallback]).join(", "),
+        groups.auto,
     ));
     if lists.via_relay {
         out.push_str(&format!(
@@ -1102,25 +1061,41 @@ fn surge(entries: &[Entry], all_proxy: bool) -> Result<String> {
             lists.relay.join(", ")
         ));
     }
-    if all_proxy {
+    for (index, &(_, first)) in plan.groups.iter().enumerate() {
+        let members: Vec<&str> = routing::members(first, &lists.order)
+            .into_iter()
+            .map(policy)
+            .collect();
         out.push_str(&format!(
-            "[Rule]\nRULE-SET,SYSTEM,DIRECT\nRULE-SET,LAN,DIRECT\nFINAL,{},dns-failed\n",
-            groups.main
+            "{} = select, {}\n",
+            groups.categories[index],
+            members.join(", ")
         ));
-        return Ok(out);
     }
-    out.push_str(&format!(
-        "{china} = select, DIRECT, {main}\n[Rule]\nRULE-SET,SYSTEM,DIRECT\nRULE-SET,LAN,DIRECT\n\
-         DOMAIN-SUFFIX,cn,{china}\nGEOIP,CN,{china}\nFINAL,{main},dns-failed\n",
-        main = groups.main
-    ));
+    out.push_str("[Rule]\nRULE-SET,SYSTEM,DIRECT\n");
+    for (matcher, target) in &plan.rules {
+        out.push_str(&routing::line(matcher, policy(*target), "IP-CIDR6"));
+        out.push('\n');
+    }
+    if let Some(china) = plan.china {
+        out.push_str(&format!("GEOIP,CN,{}\n", policy(china)));
+    }
+    // `dns-failed`: a destination whose lookup for the GEOIP rule fails
+    // still reaches the main group.
+    out.push_str(&format!("FINAL,{},dns-failed\n", groups.main));
     Ok(out)
 }
 
 /// Renders a stable snapshot of the candidate rules. Disabled rules and
 /// non-Shadowsocks inbounds become explicit `skipped` reasons rather than
-/// silently disappearing from a preview.
-pub fn render(format: Format, template: &Template, candidates: &[Candidate]) -> Result<Rendered> {
+/// silently disappearing from a preview. `routing` shapes the groups and
+/// rules of the formats that carry them (Clash, Surge, sing-box).
+pub fn render(
+    format: Format,
+    template: &Template,
+    routing: &Routing,
+    candidates: &[Candidate],
+) -> Result<Rendered> {
     template.validate()?;
     let candidates = if template.relay_entries {
         candidates
@@ -1404,11 +1379,16 @@ pub fn render(format: Format, template: &Template, candidates: &[Candidate]) -> 
         Format::SingBox => "application/json; charset=utf-8",
         _ => "text/plain; charset=utf-8",
     };
+    let plan = routing::plan(routing, &entries);
+    // Share-link lists carry no rules, so no target of theirs is missing.
+    if matches!(format, Format::SingBox | Format::Clash | Format::Surge) {
+        skipped.extend(plan.skipped.iter().cloned());
+    }
     let content = match format {
         Format::SingBox => {
             let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
             // Selector names cannot collide with an arbitrary user-facing rule label.
-            let groups = Groups::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
+            let groups = Groups::new(&names, &plan);
             let mut outbounds: Vec<_> = entries.iter().map(|entry| entry.outbound.clone().unwrap_or_else(|| {
                 let mut value = match &entry.upstream {
                     Some(upstream) if upstream.kind == UpstreamKind::Socks5 => {
@@ -1433,22 +1413,11 @@ pub fn render(format: Format, template: &Template, candidates: &[Candidate]) -> 
                     &serde_json::json!({"outbounds":[],"route":{"rules":[{"action":"reject"}]}}),
                 )?
             } else {
-                let lists = selection(&entries, &names);
-                outbounds.push(
-                    serde_json::json!({"type":"selector","tag":groups.main,"outbounds":lists.main}),
-                );
-                if lists.via_relay {
-                    outbounds.push(
-                        serde_json::json!({"type":"selector","tag":groups.via,"outbounds":lists.relay}),
-                    );
-                }
-                serde_json::to_string_pretty(
-                    &serde_json::json!({"outbounds":outbounds,"route":{"final":groups.main}}),
-                )?
+                sing_box_routing(&entries, &names, &groups, &plan, &mut outbounds)?
             }
         }
-        Format::Clash => clash(&entries, template.all_proxy)?,
-        Format::Surge => surge(&entries, template.all_proxy)?,
+        Format::Clash => clash(&entries, &plan)?,
+        Format::Surge => surge(&entries, &plan)?,
         Format::V2ray => {
             let lines = entries.iter().map(uri).collect::<Result<Vec<_>>>()?;
             general_purpose::STANDARD.encode(lines.join("\n"))
@@ -1468,6 +1437,75 @@ pub fn render(format: Format, template: &Template, candidates: &[Candidate]) -> 
         usage: Usage::default(),
         title: None,
     })
+}
+/// The sing-box groups and route after the entries' outbounds: the same
+/// groups and rules as the other formats. Rules match without resolving a
+/// domain (a `resolve` action would hand proxies an address instead of the
+/// domain), so the mainland China list matches connections to an address.
+fn sing_box_routing(
+    entries: &[Entry],
+    names: &[String],
+    groups: &Groups,
+    plan: &Plan,
+    outbounds: &mut Vec<serde_json::Value>,
+) -> Result<String> {
+    use serde_json::{Value, json};
+    let lists = selection(entries, names);
+    let taken: Vec<&str> = names
+        .iter()
+        .chain([&groups.main, &groups.via, &groups.auto])
+        .chain(&groups.categories)
+        .map(String::as_str)
+        .collect();
+    let direct = free_name("DIRECT", &taken);
+    let policy = |policy: Policy| groups.policy(policy, names, &direct);
+    outbounds.push(
+        json!({"type":"selector","tag":groups.main,"outbounds":lists.main_group(&[&groups.auto])}),
+    );
+    outbounds.push(json!({"type":"urltest","tag":groups.auto,"outbounds":lists.dialed}));
+    if lists.via_relay {
+        outbounds.push(json!({"type":"selector","tag":groups.via,"outbounds":lists.relay}));
+    }
+    for (index, &(_, first)) in plan.groups.iter().enumerate() {
+        let members: Vec<&str> = routing::members(first, &lists.order)
+            .into_iter()
+            .map(policy)
+            .collect();
+        outbounds
+            .push(json!({"type":"selector","tag":groups.categories[index],"outbounds":members}));
+    }
+    outbounds.push(json!({"type":"direct","tag":direct}));
+    // Consecutive rules with one target become one sing-box rule, whose
+    // fields match when any of them does.
+    let mut rules: Vec<Value> = vec![];
+    let mut last = None;
+    for (matcher, target) in &plan.rules {
+        let outbound = policy(*target);
+        if last != Some(outbound) {
+            rules.push(json!({ "outbound": outbound }));
+            last = Some(outbound);
+        }
+        let (field, value) = match matcher {
+            routing::Matcher::Suffix(value) => ("domain_suffix", value.to_string()),
+            routing::Matcher::Keyword(value) => ("domain_keyword", value.to_string()),
+            routing::Matcher::Network(network) => ("ip_cidr", network.to_string()),
+        };
+        let rule = rules.last_mut().expect("a rule was pushed");
+        match rule.get_mut(field).and_then(Value::as_array_mut) {
+            Some(values) => values.push(value.into()),
+            None => rule[field] = json!([value]),
+        }
+    }
+    if let Some(china) = plan.china {
+        rules.push(json!({
+            "ip_cidr": routing::china_networks().collect::<Vec<_>>(),
+            "outbound": policy(china),
+        }));
+    }
+    Ok(serde_json::to_string_pretty(&json!({
+        "outbounds": outbounds,
+        "route": {"rules": rules, "final": groups.main},
+    }))?)
 }
 fn method_name(method: crate::shadowsocks::Method) -> String {
     serde_json::to_value(method)
@@ -1504,6 +1542,17 @@ pub fn now() -> i64 {
 mod tests {
     use super::*;
     use crate::model::{Protocol, Rule};
+
+    /// Most tests here are about entries, which every template renders
+    /// alike; they use the rules subscriptions had before templates.
+    fn render(format: Format, template: &Template, candidates: &[Candidate]) -> Result<Rendered> {
+        super::render(
+            format,
+            template,
+            &routing::builtin(routing::MINIMAL).unwrap(),
+            candidates,
+        )
+    }
 
     fn rule() -> Rule {
         Rule {
@@ -1669,13 +1718,29 @@ mod tests {
         // A complete profile: Surge has no MATCH rule, and FINAL must come last.
         assert!(surge.content.starts_with("[General]\n"));
         assert!(
-            surge.content.ends_with(
-                "[Proxy Group]\n节点选择 = select, Auto, Fallback, My edge · Tokyo\n\
-             Auto = url-test, My edge · Tokyo\nFallback = fallback, My edge · Tokyo\n\
-             Mainland China = select, DIRECT, 节点选择\n[Rule]\nRULE-SET,SYSTEM,DIRECT\n\
-             RULE-SET,LAN,DIRECT\nDOMAIN-SUFFIX,cn,Mainland China\nGEOIP,CN,Mainland China\n\
-             FINAL,节点选择,dns-failed\n"
+            surge.content.contains(
+                "[Proxy Group]\n节点选择 = select, 自动选择, Fallback, My edge · Tokyo\n\
+             自动选择 = url-test, My edge · Tokyo\nFallback = fallback, My edge · Tokyo\n\
+             AI = select, 节点选择, 自动选择, DIRECT, My edge · Tokyo\n\
+             国内服务 = select, DIRECT, 节点选择, 自动选择, My edge · Tokyo\n[Rule]\n\
+             RULE-SET,SYSTEM,DIRECT\nDOMAIN-SUFFIX,local,DIRECT\nIP-CIDR,127.0.0.0/8,DIRECT,no-resolve\n"
             ),
+            "{}",
+            surge.content
+        );
+        // Surge's LAN rule set would look up every domain before the domain
+        // rules; local addresses match without a lookup instead.
+        assert!(!surge.content.contains("RULE-SET,LAN"));
+        assert!(
+            surge
+                .content
+                .contains("\nIP-CIDR6,fe80::/10,DIRECT,no-resolve\n")
+        );
+        assert!(surge.content.contains("\nDOMAIN-SUFFIX,chatgpt.com,AI\n"));
+        assert!(
+            surge
+                .content
+                .ends_with("\nGEOIP,CN,国内服务\nFINAL,节点选择,dns-failed\n"),
             "{}",
             surge.content
         );
@@ -1837,7 +1902,7 @@ mod tests {
                 .any(|p| p["name"] == main || p["name"] == via),
             "groups and proxies share one namespace"
         );
-        assert_eq!(members(main), ["Home", "节点选择", front]);
+        assert_eq!(members(main), ["Home", "节点选择", "自动选择", front]);
         assert_eq!(members(via), [front]);
 
         let sing = render(Format::SingBox, &template, &candidates()).unwrap();
@@ -1858,17 +1923,21 @@ mod tests {
         let main = json["route"]["final"].as_str().unwrap();
         assert_eq!(
             tagged(main)["outbounds"],
-            serde_json::json!(["Home", "节点选择", front])
+            serde_json::json!(["Home", "节点选择", "自动选择", front])
         );
 
         let surge = render(Format::Surge, &template, &candidates()).unwrap();
         for line in [
             "\nHome = socks5, home.example.net, 1080, alice, s3cret, udp-relay=true, underlying-proxy=中转节点\n",
             "\n节点选择 = ss, 203.0.113.9, 8388, encrypt-method=aes-256-gcm, password=pw, udp-relay=true, underlying-proxy=中转节点\n",
-            "[Proxy Group]\n节点选择_ = select, Home, 节点选择, Auto, Fallback, edge · Tokyo\nAuto = url-test, edge · Tokyo\n\
-             Fallback = fallback, edge · Tokyo\n中转节点 = select, edge · Tokyo\nMainland China = select, DIRECT, 节点选择_\n\
-             [Rule]\nRULE-SET,SYSTEM,DIRECT\nRULE-SET,LAN,DIRECT\nDOMAIN-SUFFIX,cn,Mainland China\nGEOIP,CN,Mainland China\n\
-             FINAL,节点选择_,dns-failed\n",
+            // An entry named like the main group pushes the group to `节点选择_`;
+            // the groups and FINAL follow the rename.
+            "[Proxy Group]\n节点选择_ = select, Home, 节点选择, 自动选择, Fallback, edge · Tokyo\n\
+             自动选择 = url-test, edge · Tokyo\nFallback = fallback, edge · Tokyo\n中转节点 = select, edge · Tokyo\n\
+             AI = select, 节点选择_, 自动选择, DIRECT, Home, 节点选择, edge · Tokyo\n\
+             国内服务 = select, DIRECT, 节点选择_, 自动选择, Home, 节点选择, edge · Tokyo\n[Rule]\n\
+             RULE-SET,SYSTEM,DIRECT\nDOMAIN-SUFFIX,local,DIRECT\n",
+            "\nGEOIP,CN,国内服务\nFINAL,节点选择_,dns-failed\n",
         ] {
             assert!(surge.content.contains(line), "{}", surge.content);
         }
@@ -1971,11 +2040,19 @@ mod tests {
         };
         assert_eq!(
             members("节点选择"),
-            ["US home", "HK SS"],
+            ["US home", "自动选择", "HK SS"],
             "the chain is the default"
         );
-        assert_eq!(members("AI"), ["节点选择", "US home", "HK SS"]);
-        assert_eq!(members("Mainland China"), ["DIRECT", "节点选择"]);
+        // The fastest of the proxies the client dials itself.
+        assert_eq!(members("自动选择"), ["HK SS"]);
+        assert_eq!(
+            members("AI"),
+            ["节点选择", "自动选择", "DIRECT", "US home", "HK SS"]
+        );
+        assert_eq!(
+            members("国内服务"),
+            ["DIRECT", "节点选择", "自动选择", "US home", "HK SS"]
+        );
         assert!(
             groups.iter().all(|g| g["name"] != "中转节点"),
             "no proxy rides the relay entries"
@@ -1990,12 +2067,12 @@ mod tests {
         assert!(rules.contains(&"DOMAIN-SUFFIX,chatgpt.com,AI"));
         let china = rules
             .iter()
-            .position(|r| *r == "GEOIP,CN,Mainland China")
+            .position(|r| *r == "GEOIP,CN,国内服务")
             .unwrap();
         assert!(
             rules
                 .iter()
-                .position(|r| *r == "DOMAIN-SUFFIX,cn,Mainland China")
+                .position(|r| *r == "DOMAIN-SUFFIX,cn,国内服务")
                 .unwrap()
                 < china
         );
@@ -2024,7 +2101,7 @@ mod tests {
         for line in [
             "\nUS home = socks5, 198.51.100.20, 1080, user, socks-pass, udp-relay=true, underlying-proxy=HK SS\n",
             "\nHK SS = ss, hk.example.net, 8388, encrypt-method=aes-256-gcm, password=ss-pass, udp-relay=true\n",
-            "\n节点选择 = select, US home, Auto, Fallback, HK SS\nAuto = url-test, HK SS\nFallback = fallback, HK SS\nMainland China",
+            "\n节点选择 = select, US home, 自动选择, Fallback, HK SS\n自动选择 = url-test, HK SS\nFallback = fallback, HK SS\nAI = select,",
         ] {
             assert!(surge.content.contains(line), "{line}\n{}", surge.content);
         }
@@ -2094,19 +2171,20 @@ mod tests {
 
         // Everything through the proxy: local networks stay direct, nothing
         // else is split off.
-        let all = Template {
-            all_proxy: true,
-            ..template.clone()
-        };
-        let parsed: serde_yaml::Value =
-            serde_yaml::from_str(&render(Format::Clash, &all, &[]).unwrap().content).unwrap();
+        let all = routing::builtin(routing::ALL_PROXY).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(
+            &super::render(Format::Clash, &template, &all, &[])
+                .unwrap()
+                .content,
+        )
+        .unwrap();
         let groups: Vec<&str> = parsed["proxy-groups"]
             .as_sequence()
             .unwrap()
             .iter()
             .map(|g| g["name"].as_str().unwrap())
             .collect();
-        assert_eq!(groups, ["节点选择"]);
+        assert_eq!(groups, ["节点选择", "自动选择"]);
         let rules: Vec<&str> = parsed["rules"]
             .as_sequence()
             .unwrap()
@@ -2122,14 +2200,17 @@ mod tests {
                 || *r == "MATCH,节点选择"),
             "{rules:?}"
         );
-        let surge = render(Format::Surge, &all, &[]).unwrap().content;
+        let surge = super::render(Format::Surge, &template, &all, &[])
+            .unwrap()
+            .content;
         assert!(
-            surge.ends_with(
-                "[Rule]\nRULE-SET,SYSTEM,DIRECT\nRULE-SET,LAN,DIRECT\nFINAL,节点选择,dns-failed\n"
-            ),
+            surge.contains("[Rule]\nRULE-SET,SYSTEM,DIRECT\nDOMAIN-SUFFIX,local,DIRECT\n")
+                && surge.ends_with(
+                    "\nIP-CIDR6,fe80::/10,DIRECT,no-resolve\nFINAL,节点选择,dns-failed\n"
+                ),
             "{surge}"
         );
-        assert!(!surge.contains("Mainland China"), "{surge}");
+        assert!(!surge.contains("GEOIP"), "{surge}");
     }
 
     #[test]
@@ -2418,7 +2499,7 @@ mod tests {
             format!("\nedge · TUIC = tuic-v5, edge.example, 446, uuid={UUID}, password=tuic-password-12345\n"),
             "\nedge · Hysteria2 = hysteria2, edge.example, 447, password=hy2-password-123456, salamander-password=obfs-password-12345, sni=relay.example\n".into(),
             "\nedge · AnyTLS = anytls, edge.example, 448, password=anytls-password-1234, sni=relay.example\n".into(),
-            "\n节点选择 = select, Auto, Fallback, edge · VMess, edge · Trojan, edge · TUIC, edge · Hysteria2, edge · AnyTLS\n".into(),
+            "\n节点选择 = select, 自动选择, Fallback, edge · VMess, edge · Trojan, edge · TUIC, edge · Hysteria2, edge · AnyTLS\n".into(),
         ] {
             assert!(surge.content.contains(&line), "{line}\n{}", surge.content);
         }

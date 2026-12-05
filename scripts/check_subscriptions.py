@@ -178,9 +178,10 @@ def main():
                     proxy = config['proxies'][0]
                     assert proxy['type'] == 'ss' and proxy['server'] == 'edge.example.com' and proxy['port'] == 9000, proxy
                     assert proxy['cipher'] == '2022-blake3-aes-256-gcm' and proxy['udp'] is True, proxy
-                    assert config['proxy-groups'][0]['proxies'][0] == proxy['name'], config
+                    # The main group offers the fastest node first, then each node.
+                    assert config['proxy-groups'][0]['proxies'] == ['自动选择', proxy['name']], config['proxy-groups'][0]
                     rules = config['rules']
-                    assert rules[0] == 'DOMAIN-SUFFIX,local,DIRECT' and rules[-2:] == ['GEOIP,CN,Mainland China', 'MATCH,节点选择'], rules
+                    assert rules[0] == 'DOMAIN-SUFFIX,local,DIRECT' and rules[-2:] == ['GEOIP,CN,国内服务', 'MATCH,节点选择'], rules
                     assert 'IP-CIDR,192.168.0.0/16,DIRECT,no-resolve' in rules and 'DOMAIN-SUFFIX,openai.com,AI' in rules, rules
                 elif format_name == 'surge':
                     text = raw.decode()
@@ -234,12 +235,46 @@ def main():
             assert status == 200
             assert own_proxies()['HK SS']['server'] == 'hk2.example.net'
 
+            # A routing template of the user's own: a link that picks it
+            # serves its custom rule first and its category's group.
+            status, template = json_request(origin, '/api/v1/subscriptions/routing', {
+                'name': 'phone', 'routing': {
+                    'categories': {'private': 'direct', 'youtube': {'proxy': 'US home'}},
+                    'rules': [{'type': 'domain', 'value': 'Example.ORG', 'target': 'direct'}]},
+            }, session)
+            assert status == 200 and template['routing']['rules'][0]['value'] == 'example.org', template
+            status, routed = json_request(origin, '/api/v1/subscriptions', {
+                'name': 'routed', 'format': 'clash', 'expires_in_days': 30, 'routing': template['id'],
+                'template': {'relay_entries': False, 'pool': [
+                    {'id': exit_proxy, 'via': {'proxy': front}}, {'id': front, 'via': 'direct'}]},
+            }, session)
+            assert status == 200 and routed['subscription']['routing'] == template['id'], routed
+            # Shadowrocket installs and uses a Clash link as its configuration, rules included.
+            assert routed['shadowrocket_config_url'] == 'shadowrocket://config/add/' + routed['url'], routed
+            assert routed['config_qr_svg'].startswith('<?xml'), routed['config_qr_svg'][:80]
+            import yaml
+            status, _, raw = request(origin, '/sub/' + routed['token'])
+            config = yaml.safe_load(raw)
+            rules = config['rules']
+            assert rules[0] == 'DOMAIN-SUFFIX,example.org,DIRECT' and 'DOMAIN-SUFFIX,youtube.com,YouTube' in rules, rules
+            assert rules[-1] == 'MATCH,节点选择' and not any(rule.startswith('GEOIP') for rule in rules), rules
+            youtube = next(group for group in config['proxy-groups'] if group['name'] == 'YouTube')
+            assert youtube['proxies'][0] == 'US home', youtube
+            status, catalog = json_request(origin, '/api/v1/subscriptions/routing', token=session)
+            assert status == 200 and catalog['default'] == 'balanced', catalog
+            uses = {item['id']: [use['name'] for use in item['used_by']] for item in catalog['templates']}
+            assert uses[template['id']] == ['routed'] and 'own' in uses['balanced'], uses
+            status, surge = json_request(origin, '/api/v1/subscriptions/routing/preview',
+                                         {'format': 'surge', 'routing': template['routing']}, session)
+            assert status == 200 and '\nDOMAIN-SUFFIX,example.org,DIRECT\n' in surge['content'], surge
+
             summary = {
                 'binary': binary.name,
                 'formats': results,
                 'preview_skipped': preview['skipped'],
                 'rotation': {'old_status': 401, 'new_status_before_delete': 200, 'after_delete': 401},
                 'pool': {'chain': 'US home through HK SS', 'pool_change_reached_link': True},
+                'routing': {'custom_rule_first': True, 'youtube_group_first': 'US home', 'default': 'balanced'},
             }
             text = json.dumps(summary, indent=2, sort_keys=True)
             print(text)

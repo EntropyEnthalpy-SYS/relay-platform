@@ -17,6 +17,7 @@ export const pageInfo = localize({
   alerts: ['监控与用量', 'ALERTS & NOTIFICATIONS', '为需要关注的运行事件设置通知通道。', 'observability', 'smtp email telegram 邮件 告警'],
   subscriptions: ['客户与服务', 'CLIENT SUBSCRIPTIONS', '将兼容规则交付给客户端，管理订阅的预览、有效期与撤销。', 'clients', 'clash mihomo sing-box subscription 客户端'],
   pool: ['客户与服务', 'NODE POOL', '管理你自己的 SS 和 SOCKS5 节点，供各订阅勾选和组成代理链。', 'clients', 'proxy pool shadowsocks socks5 chain 节点池 自有节点 代理链 前置 小火箭'],
+  routing: ['客户与服务', 'ROUTING TEMPLATES', '决定订阅里哪些网站直连、哪些走代理，内置三个模板，可复制后修改。', 'clients', 'routing rules template geoip direct proxy clash shadowrocket 分流 分流规则 模板 直连 代理 国内 小火箭'],
   dns: ['客户与服务', 'MANAGED DNS', '管理服务商与解析记录，先观察变更，再按需要应用。', 'operations', 'cloudflare 域名 解析'],
   announcements: ['客户与服务', 'ANNOUNCEMENTS', '向工作空间与租户发布有明确生效时间的消息。', 'operations', '公告 消息'],
   tickets: ['客户与服务', 'SUPPORT DESK', '将问题、回复与处理状态放在同一条记录中。', 'operations', 'support 工单 支持'],
@@ -33,7 +34,7 @@ export const pageInfo = localize({
 export const navView = view => view === 'rules' ? 'topology' : view;
 const adminViews = new Set(['dns', 'wireguard', 'federation', 'audit', 'recovery', 'logs', 'diagnostics', 'features']);
 export function canVisit(view, actor) {
-  return !!actor && Object.hasOwn(pageInfo, view) && (!adminViews.has(view) || actor.role === 'system_admin') && (!['alerts', 'templates', 'pool'].includes(view) || actor.role !== 'viewer');
+  return !!actor && Object.hasOwn(pageInfo, view) && (!adminViews.has(view) || actor.role === 'system_admin') && (!['alerts', 'templates', 'pool', 'routing'].includes(view) || actor.role !== 'viewer');
 }
 export const guideArticles = localize([
   { id: 'quickstart', title: '连接你的第一个节点', subtitle: '从一台服务器开始，建立可观测的转发路径。', icon: 'server', read: '3 分钟', target: 'nodes', steps: [

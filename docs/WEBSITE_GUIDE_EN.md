@@ -481,11 +481,13 @@ See [Egress proxy](EGRESS_PROXY.md) (Chinese) for the details.
 | Format | Contents |
 | --- | --- |
 | V2Ray (Base64) and Shadowrocket | `ss://` links for Shadowsocks rules |
-| Clash / mihomo (Clash Meta) | YAML with proxies, a `Relay` group and rules; also managed protocols |
-| sing-box | JSON outbounds; also managed protocols |
-| Surge | A complete managed profile that Surge refreshes daily, with Auto and Fallback groups and rule-based routing (Apple services and the local network go direct; mainland China has its own group, direct by default) |
+| Clash / mihomo (Clash Meta) | YAML with proxies, the groups `节点选择` (main) and `自动选择` (fastest node), one group per routing category, and the routing template's rules; also managed protocols |
+| sing-box | JSON outbounds, the same groups and the routing template's route rules; also managed protocols |
+| Surge | A complete managed profile that Surge refreshes daily, with the same groups plus Fallback, and the routing template's rules (Apple services also go direct) |
 
 A subscription can also **chain your own proxies**: add up to 8 SOCKS5 or Shadowsocks proxies, and the sing-box, Clash/mihomo and Surge formats export each as an entry the app reaches through a Relay server (app → Relay server → your proxy → website). V2Ray and Shadowrocket cannot express a chain and list these proxies as skipped.
+
+**Routing templates** (Client subscriptions → Routing templates) decide which sites the Clash, sing-box and Surge formats send directly and which through the proxy. There are three built-in templates: Balanced (recommended, and the default), Minimal, and Everything through the proxy. Copy one to change it: tick site categories such as AI, YouTube or Mainland China, send each directly, to the main group, to the fastest node or to one of your nodes, and add your own domain, keyword or IP rules. Each subscription picks a template or follows its owner's default template, and a change reaches every subscription using the template at its next update. **Preview** on that page shows what a template generates for a sample subscription.
 
 Managing links:
 

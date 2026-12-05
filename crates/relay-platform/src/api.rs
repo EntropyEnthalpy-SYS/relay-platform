@@ -11,7 +11,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -493,6 +493,22 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/subscriptions/pool",
             get(subscription_pool).post(add_pool_nodes),
+        )
+        .route(
+            "/api/v1/subscriptions/routing",
+            get(routing_catalog).post(create_routing_template),
+        )
+        .route(
+            "/api/v1/subscriptions/routing/default",
+            put(set_default_routing),
+        )
+        .route(
+            "/api/v1/subscriptions/routing/preview",
+            post(preview_routing),
+        )
+        .route(
+            "/api/v1/subscriptions/routing/{id}",
+            put(update_routing_template).delete(delete_routing_template),
         )
         .route(
             "/api/v1/subscriptions/pool/{id}",
@@ -2931,9 +2947,13 @@ struct NewSubscription {
     allow_sources: Vec<ipnet::IpNet>,
     #[serde(default)]
     note: Option<String>,
+    /// The routing template's id; omitted follows the owner's default.
+    #[serde(default)]
+    routing: Option<String>,
 }
-/// The editable settings; omitted `template` and `allow_sources` are reset
-/// to their defaults, an omitted `expires_in_days` keeps the expiry.
+/// The editable settings; omitted `template`, `allow_sources` and `routing`
+/// are reset to their defaults, an omitted `expires_in_days` keeps the
+/// expiry.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubscriptionUpdate {
@@ -2948,6 +2968,8 @@ struct SubscriptionUpdate {
     /// Omitted or blank clears the note.
     #[serde(default)]
     note: Option<String>,
+    #[serde(default)]
+    routing: Option<String>,
 }
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2979,6 +3001,7 @@ async fn create_subscription(
             Settings {
                 allow_sources: input.allow_sources,
                 note: input.note,
+                routing: input.routing,
                 ..Settings::new(&input.name, input.format, input.template)
             },
             input.expires_in_days,
@@ -2988,9 +3011,19 @@ async fn create_subscription(
     .await?;
     issued_subscription(subscription, token, base, &headers)
 }
+/// A QR code of `content`, as SVG.
+fn qr_svg(content: &str) -> Result<String, ApiError> {
+    Ok(qrcode::QrCode::new(content.as_bytes())
+        .map_err(|e| ApiError(anyhow::anyhow!("QR encoding failed: {e}")))?
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(240, 240)
+        .build())
+}
 /// A new token with the link built from it: on the configured link address,
 /// else on the address this request came to, and Shadowrocket's form of it
-/// as a QR code.
+/// as a QR code. A Clash link also gets Shadowrocket's link that installs
+/// and uses it as a configuration, rules included, and that link as a QR
+/// code for the iPhone's Camera app.
 fn issued_subscription(
     subscription: crate::subscription::SubscriptionView,
     token: String,
@@ -3004,18 +3037,19 @@ fn issued_subscription(
     };
     let url = format!("{base}/sub/{token}");
     let shadowrocket = crate::subscription::shadowrocket_link(&url, &subscription.name);
-    let qr = qrcode::QrCode::new(shadowrocket.as_bytes())
-        .map_err(|e| ApiError(anyhow::anyhow!("QR encoding failed: {e}")))?
-        .render::<qrcode::render::svg::Color>()
-        .min_dimensions(240, 240)
-        .build();
-    Ok(Json(serde_json::json!({
+    let mut issued = serde_json::json!({
         "subscription": subscription,
         "token": token,
         "url": url,
+        "qr_svg": qr_svg(&shadowrocket)?,
         "shadowrocket_url": shadowrocket,
-        "qr_svg": qr,
-    })))
+    });
+    if subscription.format == Format::Clash {
+        let config = format!("shadowrocket://config/add/{url}");
+        issued["config_qr_svg"] = qr_svg(&config)?.into();
+        issued["shadowrocket_config_url"] = config.into();
+    }
+    Ok(Json(issued))
 }
 /// `scheme://host` the client used, as the HTTPS reverse proxy forwards it.
 fn request_origin(headers: &HeaderMap) -> Option<String> {
@@ -3114,6 +3148,94 @@ async fn delete_pool_node(
     .await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoutingTemplateInput {
+    name: String,
+    routing: crate::subscription::routing::Routing,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultRouting {
+    id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoutingPreview {
+    format: Format,
+    routing: crate::subscription::routing::Routing,
+}
+async fn routing_catalog(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+) -> ApiResult<crate::subscription::routing::Catalog> {
+    Ok(Json(
+        database(state.store, move |db| db.routing_catalog(&actor)).await?,
+    ))
+}
+async fn create_routing_template(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Json(input): Json<RoutingTemplateInput>,
+) -> ApiResult<crate::subscription::routing::TemplateView> {
+    Ok(Json(
+        database(state.store, move |db| {
+            db.create_routing_template(&actor, &input.name, input.routing)
+        })
+        .await?,
+    ))
+}
+async fn update_routing_template(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Path(id): Path<String>,
+    Json(input): Json<RoutingTemplateInput>,
+) -> ApiResult<serde_json::Value> {
+    database(state.store, move |db| {
+        db.update_routing_template(&actor, &id, &input.name, input.routing)
+    })
+    .await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+async fn delete_routing_template(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Path(id): Path<String>,
+    Query(query): Query<PoolDelete>,
+) -> ApiResult<serde_json::Value> {
+    database(state.store, move |db| {
+        db.delete_routing_template(&actor, &id, query.force)
+    })
+    .await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+async fn set_default_routing(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Json(input): Json<DefaultRouting>,
+) -> ApiResult<serde_json::Value> {
+    let id = database(state.store, move |db| {
+        db.set_default_routing(&actor, &input.id)
+    })
+    .await?;
+    Ok(Json(serde_json::json!({"default": id})))
+}
+/// What a template generates before any subscription uses it: the profile
+/// of a sample subscription with a Shadowsocks front and a SOCKS5 exit.
+async fn preview_routing(
+    Json(input): Json<RoutingPreview>,
+) -> ApiResult<crate::subscription::Rendered> {
+    let routing = input.routing.normalized().map_err(|error| Rejection {
+        status: 400,
+        message: format!("{error:#}"),
+    })?;
+    Ok(Json(crate::subscription::render(
+        input.format,
+        &crate::subscription::routing::sample_template(),
+        &routing,
+        &[],
+    )?))
+}
 async fn subscription(
     State(state): State<AppState>,
     axum::Extension(actor): axum::Extension<Actor>,
@@ -3137,6 +3259,7 @@ async fn update_subscription(
                 Settings {
                     allow_sources: input.allow_sources,
                     note: input.note,
+                    routing: input.routing,
                     ..Settings::new(&input.name, input.format, input.template)
                 },
                 input.expires_in_days,

@@ -4,7 +4,7 @@ import { createGlobe, cities, cityFor } from '/assets/globe.js';
 import { serviceKind, splitEndpoint, clientEndpoint, applicationState, buildForwardingPath, shadowsocksPath, shadowsocksClientProfile, forwardingDiagram, forwardingPathDiagram, forwardingPathRoots } from '/assets/workflows.js';
 const $ = (s, root = document) => root.querySelector(s);
 const state = { token: sessionStorage.getItem('relay-session'), actor: null, view: 'overview', overviewFilter: '', nodes: [], usage: [], nodeFilter: {}, selectedNodes: new Set(), selectedNode: null, dnsZone: null, config: null, features: {}, busy: false };
-const titles = localize({ overview: '运行总览', nodes: '节点管理', rules: '转发规则 · 按服务器', topology: '转发规则', health: '目标健康', usage: '流量账本', subscriptions: '客户端订阅', pool: '节点池', dns: 'DNS 管理', wireguard: 'WireGuard 组网', federation: '跨面板共享', announcements: '公告', commerce: '钱包与订单', tickets: '工单', templates: '规则模板', firewall: '防火墙规则集', budgets: '共享额度', users: '用户与权限', account: '账户安全', logs: '实时日志', diagnostics: '诊断报告', audit: '操作审计', alerts: '告警通知', recovery: '恢复保护', features: '可选功能', capabilities: '功能进度', guide: '使用指南' });
+const titles = localize({ overview: '运行总览', nodes: '节点管理', rules: '转发规则 · 按服务器', topology: '转发规则', health: '目标健康', usage: '流量账本', subscriptions: '客户端订阅', pool: '节点池', routing: '分流模板', dns: 'DNS 管理', wireguard: 'WireGuard 组网', federation: '跨面板共享', announcements: '公告', commerce: '钱包与订单', tickets: '工单', templates: '规则模板', firewall: '防火墙规则集', budgets: '共享额度', users: '用户与权限', account: '账户安全', logs: '实时日志', diagnostics: '诊断报告', audit: '操作审计', alerts: '告警通知', recovery: '恢复保护', features: '可选功能', capabilities: '功能进度', guide: '使用指南' });
 const roleNames = localize({ system_admin: '系统管理员', tenant_admin: '租户管理员', viewer: '只读用户' });
 const canWrite = () => state.actor?.role !== 'viewer';
 const scopeNames = localize({ read: '读取全部可见数据', 'nodes:write': '节点与配置写入', 'budgets:write': '共享额度写入', 'users:write': '用户与租户写入' });
@@ -509,7 +509,7 @@ new MutationObserver(toneCards).observe($('#content'), { childList: true, subtre
 async function renderGuide() { consoleUI.renderGuide($('#content')); }
 async function refresh() {
   if (!state.actor || state.busy) return; const requestedActor = state.actor, requestedView = state.view, requestedNode = state.selectedNode, requestedHash = location.hash, requestedLanguage = getLanguage(), requestedOverviewLayout = overviewLayout; state.busy = true; $('#refresh').disabled = true;
-  try { await ({ overview: renderOverview, nodes: renderNodes, rules: renderRules, usage: renderUsage, subscriptions: renderSubscriptions, pool: renderPool, dns: renderDns, wireguard: renderWireguard, federation: renderFederation, announcements: renderAnnouncements, commerce: renderCommerce, tickets: renderTickets, templates: renderTemplates, firewall: renderFirewall, budgets: renderBudgets, users: renderUsers, account: renderAccount, audit: renderAudit, logs: renderLogs, diagnostics: renderDiagnostics, alerts: renderAlerts, recovery: renderRecovery, features: renderFeatures, topology: renderTopology, health: renderHealth, capabilities: renderCapabilities, guide: renderGuide })[state.view](); $('#refreshed').textContent = msg`更新于 ${new Date().toLocaleTimeString(getLanguage(), { hour12: false })}`; }
+  try { await ({ overview: renderOverview, nodes: renderNodes, rules: renderRules, usage: renderUsage, subscriptions: renderSubscriptions, pool: renderPool, routing: renderRouting, dns: renderDns, wireguard: renderWireguard, federation: renderFederation, announcements: renderAnnouncements, commerce: renderCommerce, tickets: renderTickets, templates: renderTemplates, firewall: renderFirewall, budgets: renderBudgets, users: renderUsers, account: renderAccount, audit: renderAudit, logs: renderLogs, diagnostics: renderDiagnostics, alerts: renderAlerts, recovery: renderRecovery, features: renderFeatures, topology: renderTopology, health: renderHealth, capabilities: renderCapabilities, guide: renderGuide })[state.view](); $('#refreshed').textContent = msg`更新于 ${new Date().toLocaleTimeString(getLanguage(), { hour12: false })}`; }
   catch (error) { if (state.actor === requestedActor && state.actor && state.view === requestedView && location.hash === requestedHash && $('#content .loading-state')) $('#content').replaceChildren(empty(translate('页面暂时无法加载'), error.message, button(translate('重新加载'), () => { $('#notification').classList.add('hidden'); return refresh(); }, 'primary'))); throw error; }
   finally { state.busy = false; $('#refresh').disabled = false; if (state.actor && (state.actor !== requestedActor || getLanguage() !== requestedLanguage || state.view !== requestedView || location.hash !== requestedHash || (state.view === 'overview' && requestedOverviewLayout !== overviewLayout) || (['rules', 'health'].includes(requestedView) && requestedNode !== state.selectedNode))) queueMicrotask(() => refresh().catch(e => notify(e.message, true))); }
 }
@@ -3148,12 +3148,13 @@ async function ddnsRecord(record) {
 async function renderSubscriptions() {
   const actor = state.actor;
   // Owners are named from the user list, which only account managers read.
-  const [subscriptions, users, settings, pool] = await Promise.all([api('/subscriptions'), api('/users').catch(() => []), api('/subscriptions/settings').catch(() => ({})), api('/subscriptions/pool').catch(() => [])]);
+  const [subscriptions, users, settings, pool, catalog] = await Promise.all([api('/subscriptions'), api('/users').catch(() => []), api('/subscriptions/settings').catch(() => ({})), api('/subscriptions/pool').catch(() => []), api('/subscriptions/routing').catch(() => ({ templates: [] }))]);
   if (state.view !== 'subscriptions' || !actor || state.actor !== actor) return;
   const owners = new Map(users.map(u => [u.id, u])), pooled = new Map(pool.map(node => [node.id, node.name]));
+  const routes = new Map(catalog.templates.flatMap(t => t.used_by.map(use => [use.id, routingTemplateName(t)])));
   const head = el('div', undefined, 'row-actions');
   if (actor.role === 'system_admin') head.append(button(translate('订阅域名'), () => subscriptionLinkBase(settings.link_base)));
-  if (canWrite()) head.append(button(translate('节点池'), () => navigate('pool')), button(translate('＋ 新建订阅'), () => subscriptionForm(), 'primary'));
+  if (canWrite()) head.append(button(translate('节点池'), () => navigate('pool')), button(translate('分流模板'), () => navigate('routing')), button(translate('＋ 新建订阅'), () => subscriptionForm(), 'primary'));
   const p = panel(translate('客户端订阅'), translate('每个订阅从「节点池」里勾选要下发的 SS 和 SOCKS5 节点，也可以选择加上面板中转节点。链接只包含客户端连接参数，不包含控制器会话或节点凭据；创建后可编辑，链接不变；轮换时可让旧链接在宽限期内继续有效。'), head);
   p.append(el('p', settings.link_base ? msg`新链接使用的地址：${settings.link_base}` : translate('还没有设置订阅域名：新链接使用面板自己的地址，拿到链接的人能看到它。系统管理员可在“订阅域名”中设置专用域名。'), 'fine'));
   if (!subscriptions.length) p.append(empty(translate('还没有订阅链接'), translate('先在「节点池」里录入节点，再新建订阅、勾选要下发的节点。')));
@@ -3173,6 +3174,7 @@ async function renderSubscriptions() {
     // A pick whose front left the subscription is not served until it is chosen again.
     if (picks.some(pick => pick.via.proxy && !picks.some(front => front.id === pick.via.proxy))) name.append(el('div', translate('有节点的前置已删除，点「编辑」重新选择连接方式'), 'subline warning'));
     if (item.template.relay_entries !== false) name.append(el('div', translate('含面板中转节点'), 'subline'));
+    if (['clash', 'sing_box', 'surge'].includes(item.format) && routes.has(item.id)) name.append(el('div', msg`分流模板：${routes.get(item.id)}`, 'subline'));
     const expiry = el('div'); expiry.append(item.expires_at_ms ? timestamp(item.expires_at_ms) : translate('不过期'));
     if (item.previous_token_expires_at_ms > Date.now()) expiry.append(el('div', msg`轮换前的旧链接有效至 ${timestamp(item.previous_token_expires_at_ms)}`, 'subline'));
     const used = el('div'); used.append(item.last_used_ms ? timestamp(item.last_used_ms) : translate('尚未使用'));
@@ -3392,7 +3394,7 @@ function subscriptionSources(text) {
 async function subscriptionForm(item) {
   const editing = !!item, template = item?.template;
   const users = editing || state.actor.role === 'viewer' ? [] : await api('/users').catch(() => []);
-  const pool = await api('/subscriptions/pool').catch(() => []);
+  const [pool, catalog] = await Promise.all([api('/subscriptions/pool').catch(() => []), api('/subscriptions/routing')]);
   const form = el('form'), grid = el('div', undefined, 'form-grid');
   field(grid, 'name', translate('名称（例如使用者：张三 iPhone）'), item?.name || '').maxLength = 120;
   field(grid, 'note', translate('备注（可选，只在面板中显示）'), item?.note || '', 'text', false).maxLength = 200;
@@ -3405,13 +3407,20 @@ async function subscriptionForm(item) {
   const prefix = field(grid, 'prefix', translate('客户端显示名称前缀（可选）'), template?.name_prefix || '', 'text', false); prefix.maxLength = 64;
   const host = field(grid, 'host', translate('替换所有节点地址（可选，NAT / 域名场景）'), template?.host || '', 'text', false); host.maxLength = 253;
   const tags = field(grid, 'tags', translate('只包含这些节点标签（逗号分隔，留空全部）'), (template?.node_tags || []).join(', '), 'text', false);
-  select(grid, 'routing', translate('分流规则（Clash 与 Surge 格式）'), [['rules', translate('规则分流（推荐）')], ['all', translate('全部走代理')]], template?.all_proxy ? 'all' : 'rules');
+  // A link from before templates that sent everything to the proxy routes
+  // with 全部走代理; a template the actor cannot see stays picked.
+  // Without a pick a link follows its owner's default, which is the actor's
+  // own only on the actor's links.
+  const picked = item?.routing || (template?.all_proxy ? 'all_proxy' : ''), fallback = catalog.templates.find(t => t.id === catalog.default);
+  const ownDefault = msg`默认模板（你的默认：${fallback ? routingTemplateName(fallback) : catalog.default}）`, ownerDefault = translate('默认模板（跟随所有者的默认模板）');
+  const routing = select(grid, 'routing', translate('分流模板（Clash、sing-box、Surge 格式）'), [['', item && item.owner_id !== state.actor.id ? ownerDefault : ownDefault], ...catalog.templates.map(t => [t.id, routingTemplateName(t)]), ...(picked && !catalog.templates.some(t => t.id === picked) ? [[picked, translate('你看不到的模板（保存时保留）')]] : [])], picked);
   select(grid, 'udp', translate('在客户端启用 UDP'), [['yes', translate('启用')], ['no', translate('不启用')]], !template || template.udp ? 'yes' : 'no');
   const days = editing ? field(grid, 'days', translate('有效天数（从现在起 1–3650，留空保持当前到期时间）'), '', 'number', false) : field(grid, 'days', translate('有效天数（1–3650）'), 365, 'number'); days.min = 1; days.max = 3650;
   textarea(grid, 'allow_sources', translate('只允许这些来源拉取（IP 或 CIDR，每行一个，留空不限）'), (item?.allow_sources || []).join('\n'));
   if (!editing && state.actor.role !== 'viewer' && users.length > 1) {
     const owner = select(grid, 'user_id', translate('订阅所有者'), [['', translate('当前账号')], ...users.map(u => [u.id, `${u.username} · ${roleNames[u.role]}`])], '');
     owner.required = false;
+    owner.addEventListener('change', () => { routing.options[0].textContent = owner.value && owner.value !== state.actor.id ? ownerDefault : ownDefault; });
   }
   const relayChosen = () => relay.value === 'yes';
   const picker = poolPicker(pool, template?.pool || [], relayChosen);
@@ -3422,7 +3431,7 @@ async function subscriptionForm(item) {
     picker.refresh(); written?.refresh();
   };
   relay.addEventListener('change', showRelay); showRelay();
-  form.append(grid, picker.box, ...(written ? [written.box] : []), el('p', translate('规则分流：局域网和中国大陆网站直连（可在客户端改成走代理），ChatGPT、Claude、Gemini 等 AI 网站单独成组，其余走代理。全部走代理：只有局域网直连。'), 'fine'), relayNote, el('p', translate('来源限制按客户端实际地址判断（经本机反向代理时取 X-Forwarded-For 的最后一项）。其他来源拉取时得到与无效链接相同的响应。'), 'fine'));
+  form.append(grid, picker.box, ...(written ? [written.box] : []), el('p', translate('分流模板决定哪些网站直连、哪些走代理，在左侧菜单「分流模板」里查看、复制和修改。小火箭和 V2Ray 格式只含节点，不带分流规则；要在小火箭里用这些规则，请选 Clash 格式，创建后按提示在小火箭的「配置」页导入。'), 'fine'), relayNote, el('p', translate('来源限制按客户端实际地址判断（经本机反向代理时取 X-Forwarded-For 的最后一项）。其他来源拉取时得到与无效链接相同的响应。'), 'fine'));
   submit(form, editing ? translate('保存修改') : translate('创建订阅'), async data => {
     const relayIncluded = data.get('relay_entries') === 'yes', picks = picker.read(relayIncluded), chained = written ? written.read(relayIncluded) : [], note = String(data.get('note') || '').trim();
     if (!relayIncluded && !picks.length && !chained.length) throw new Error(translate('至少勾选一个节点，或把「面板中转节点」改为包含'));
@@ -3437,11 +3446,12 @@ async function subscriptionForm(item) {
         udp: data.get('udp') === 'yes',
         ...(chained.length ? { upstreams: chained } : {}),
         ...(picks.length ? { pool: picks } : {}),
-        ...(data.get('relay_entries') === 'no' ? { relay_entries: false } : {}),
-        ...(data.get('routing') === 'all' ? { all_proxy: true } : {})
+        ...(data.get('relay_entries') === 'no' ? { relay_entries: false } : {})
       },
       allow_sources: subscriptionSources(data.get('allow_sources')),
-      ...(note ? { note } : {})
+      ...(note ? { note } : {}),
+      // The server keeps `all_proxy` in step with the template for older versions.
+      ...(data.get('routing') ? { routing: String(data.get('routing')) } : {})
     };
     const expiresInDays = number(data, 'days');
     if (editing) {
@@ -3468,6 +3478,15 @@ function showSubscriptionToken(name, result, graceUntil) {
     const qr = el('img', undefined, 'qr-code large');
     qr.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(result.qr_svg)}`; qr.alt = translate('小火箭订阅二维码');
     body.append(el('h3', translate('小火箭（Shadowrocket）扫码添加')), qr, el('p', translate('在 iPhone 上打开小火箭，点首页左上角的扫码图标，扫描这个二维码并确认添加。'), 'fine'));
+  }
+  // Shadowrocket installs a Clash link as its configuration, rules included,
+  // from its own link scheme, which the iPhone's Camera app opens.
+  if (result.config_qr_svg) {
+    const qr = el('img', undefined, 'qr-code large'), steps = el('ol', undefined, 'fine'), open = el('a', translate('在小火箭中导入配置'), 'subtle');
+    qr.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(result.config_qr_svg)}`; qr.alt = translate('小火箭配置二维码');
+    open.href = result.shadowrocket_config_url;
+    for (const step of [translate('用 iPhone 自带的「相机」扫这个二维码（不是小火箭里的扫码），点弹出的提示在小火箭中打开。'), translate('小火箭会下载这份配置；如果它询问，选择使用这份配置。'), translate('回到小火箭首页，确认「全局路由」是「配置」，再打开连接开关。')]) steps.append(el('li', step));
+    body.append(el('h3', translate('小火箭：连同分流规则一起导入')), el('p', translate('上面的首页扫码只添加节点，分流用小火箭自己的规则。要用本订阅的分流模板：'), 'fine'), qr, steps, el('p', translate('在 iPhone 上打开本页时，直接点下面的按钮。也可以手动导入：小火箭「配置」页 → 右上角 ＋ → 粘贴上面的订阅链接 → 下载 → 点刚下载的配置 → 使用配置。'), 'fine'), open);
   }
   body.append(el('p', translate('Clash Verge：在装有 Clash Verge 的电脑上点“导入 Clash Verge”；或复制链接，在 Clash Verge 的“订阅”页粘贴后点“导入”。'), 'fine'));
   // Clash Verge reads everything after `url=` as the link, so the name goes first.
@@ -3586,6 +3605,156 @@ async function deletePoolNode(item) {
   await api(`/subscriptions/pool/${item.id}${uses ? '?force=true' : ''}`, { method: 'DELETE' });
   notify(translate('节点已从节点池删除。'));
   await renderPool();
+}
+
+// Routing templates: which sites the Clash, sing-box and Surge profiles of
+// a subscription send direct and which through a proxy. Built-ins cannot be
+// changed, only copied; a subscription that picks none uses the default.
+const routingTargets = localize({ direct: '直连', main: '节点选择', auto: '自动选择' });
+const routingMatches = localize({ domain: '域名', keyword: '域名关键字', ip_cidr: 'IP 或网段' });
+function routingTemplateName(template) { return template.builtin ? translate(template.name) : template.name; }
+function routingTargetName(target) { return typeof target === 'string' ? routingTargets[target] || target : msg`节点「${target.proxy}」`; }
+// A target select: the groups every profile has, then the pool's proxies.
+function routingTargetSelect(pool, target, label) {
+  const input = el('select'), value = typeof target === 'string' ? target : `proxy:${target.proxy}`;
+  const names = [...new Set([...pool.map(node => node.name), ...(value.startsWith('proxy:') ? [value.slice(6)] : [])])];
+  for (const [id, text] of [...Object.entries(routingTargets), ...names.map(name => [`proxy:${name}`, msg`节点「${name}」`])]) { const option = el('option', text); option.value = id; input.append(option); }
+  input.value = value; input.setAttribute('aria-label', label);
+  return input;
+}
+function routingTarget(value) { return value.startsWith('proxy:') ? { proxy: value.slice(6) } : value; }
+// One line per target, in the categories' order.
+function routingSummary(routing, categories) {
+  const targets = new Map();
+  for (const category of categories) {
+    const target = routing.categories?.[category.id];
+    if (target === undefined) continue;
+    const name = routingTargetName(target);
+    targets.set(name, [...(targets.get(name) || []), translate(category.name)]);
+  }
+  const box = el('div');
+  for (const [target, names] of targets) box.append(el('div', msg`${target}：${names.join(getLanguage() === 'en' ? ', ' : '、')}`));
+  if (routing.rules?.length) box.append(el('div', msg`另有 ${routing.rules.length} 条自定义规则`, 'subline'));
+  box.append(el('div', translate('其余网站：节点选择'), 'subline'));
+  return box;
+}
+async function renderRouting() {
+  const actor = state.actor;
+  const [catalog, pool] = await Promise.all([api('/subscriptions/routing'), api('/subscriptions/pool').catch(() => [])]);
+  if (state.view !== 'routing' || !actor || state.actor !== actor) return;
+  const head = el('div', undefined, 'row-actions');
+  if (canWrite()) head.append(button(translate('＋ 新建模板'), () => routingForm(catalog, pool, catalog.templates[0], 'new'), 'primary'));
+  const p = panel(translate('分流模板'), translate('分流模板决定订阅里哪些网站直连、哪些走代理。Clash（Clash Verge、小火箭「配置」页）、sing-box 和 Surge 格式使用同一套规则；小火箭订阅和 V2Ray 格式只含节点。内置模板不能修改，可以复制后再改。没有单独选择模板的订阅使用默认模板。修改后，用它的订阅在客户端下次更新时生效。'), head);
+  p.append(table([translate('名称'), translate('规则'), translate('用在这些订阅'), translate('操作')], catalog.templates.map(template => {
+    const name = el('div'); name.append(el('strong', routingTemplateName(template)));
+    if (template.builtin) name.append(' ', badge(translate('内置')));
+    if (template.id === catalog.default) name.append(' ', badge(translate('默认'), 'green'));
+    const used = el('div');
+    if (!template.used_by.length && !template.other_uses) used.append(el('span', translate('未使用'), 'muted'));
+    for (const use of template.used_by) used.append(el('div', use.name));
+    if (template.other_uses) used.append(el('div', msg`另有 ${template.other_uses} 个你看不到的订阅`, 'subline'));
+    const actions = el('div');
+    actions.append(button(translate('预览'), () => previewRouting(routingTemplateName(template), template.routing), 'table-action'));
+    if (canWrite()) {
+      actions.append(button(translate('复制'), () => routingForm(catalog, pool, template), 'table-action'));
+      if (template.id !== catalog.default) actions.append(button(translate('设为默认'), () => setDefaultRouting(template), 'table-action'));
+      if (!template.builtin) actions.append(button(translate('编辑'), () => routingForm(catalog, pool, template, 'edit'), 'table-action'), button(translate('删除'), () => deleteRouting(template), 'table-action danger'));
+    }
+    return [name, routingSummary(template.routing, catalog.categories), used, actions];
+  })));
+  if (state.view === 'routing') $('#content').replaceChildren(p);
+}
+// What a template generates for a sample subscription: a Shadowsocks front
+// and a SOCKS5 exit that rides it. `read` returns the rules to preview.
+function routingPreview(read) {
+  const box = el('div', undefined, 'routing-preview'), bar = el('div', undefined, 'row-actions');
+  const format = el('select'); format.setAttribute('aria-label', translate('预览格式'));
+  for (const [id, text] of [['clash', 'Clash / mihomo'], ['sing_box', 'sing-box'], ['surge', 'Surge']]) { const option = el('option', text); option.value = id; format.append(option); }
+  const notes = el('div'), out = el('pre', undefined, 'subscription-preview');
+  const show = async () => {
+    const preview = await api('/subscriptions/routing/preview', { method: 'POST', body: { format: format.value, routing: read() } });
+    // The sample has only its own two nodes, so these are rules sent to another node.
+    notes.replaceChildren(...preview.skipped.map(s => el('p', msg`「${translate(s.rule_name)}」指定的节点不在示例订阅里，预览中改用「节点选择」。`, 'fine warning')));
+    out.textContent = preview.content;
+  };
+  format.addEventListener('change', () => show().catch(e => notify(e.message, true)));
+  bar.append(format, button(translate('生成预览'), show));
+  box.append(el('p', translate('预览用示例节点生成：「示例 SS」作为前置，「示例 SOCKS5」经它连接。指定了其他节点的规则在示例中改用「节点选择」。'), 'fine'), bar, notes, out);
+  return { box, show };
+}
+function previewRouting(name, routing) {
+  const preview = routingPreview(() => routing);
+  modal(msg`预览 · ${name}`, preview.box);
+  return preview.show();
+}
+// `mode` is new or copy, which start from `source`'s rules, or edit, which
+// changes `source` itself for every subscription that routes with it.
+function routingForm(catalog, pool, source, mode = 'copy') {
+  const form = el('form'), grid = el('div', undefined, 'form-grid'), routing = source.routing, editing = mode === 'edit';
+  const name = field(grid, 'name', translate('模板名称'), editing ? source.name : mode === 'copy' ? msg`${routingTemplateName(source)} 副本` : ''); name.maxLength = 64;
+  if (mode === 'new') name.placeholder = translate('例如：家里电脑');
+  const categories = el('fieldset', undefined, 'upstream-editor');
+  categories.append(el('legend', translate('网站分类')), el('p', translate('勾选的分类按右侧的去向处理，前面的分类优先。没勾选的分类和其余网站都走「节点选择」。直连：不经过代理；节点选择：客户端里当前选中的节点或代理链；自动选择：客户端测速后选最快的节点。'), 'fine'));
+  const rows = catalog.categories.map(category => {
+    const row = el('div', undefined, 'routing-category'), label = el('label', undefined, 'inline-check'), check = el('input'), text = el('div');
+    const current = routing.categories?.[category.id], title = translate(category.name);
+    check.type = 'checkbox'; check.name = `category-${category.id}`; check.checked = current !== undefined;
+    text.append(el('strong', title), el('div', msg`${category.examples.join(', ')}${category.china_addresses ? translate('、中国大陆 IP') : ''} 等 ${category.rules} 条`, 'subline mono'));
+    label.append(check, text);
+    const target = routingTargetSelect(pool, current ?? (['private', 'china'].includes(category.id) ? 'direct' : 'main'), msg`「${title}」的去向`); target.name = `category-target-${category.id}`;
+    const sync = () => { target.disabled = !check.checked; };
+    check.addEventListener('change', sync); sync();
+    row.append(label, target); categories.append(row);
+    return { id: category.id, check, target };
+  });
+  const custom = el('fieldset', undefined, 'upstream-editor'), list = el('div'), rules = [];
+  let added = 0;
+  custom.append(el('legend', translate('自定义规则')), el('p', translate('自定义规则排在所有分类之前，从上到下第一条匹配的生效。域名规则同时匹配它的子域名；IP 规则只匹配直接连 IP 的连接。'), 'fine'), list);
+  const addRule = (rule = { type: 'domain', value: '', target: 'direct' }) => {
+    const row = el('div', undefined, 'routing-rule'), kind = el('select'), value = el('input'), n = ++added;
+    for (const [id, text] of Object.entries(routingMatches)) { const option = el('option', text); option.value = id; kind.append(option); }
+    kind.name = `rule-type-${n}`; kind.value = rule.type; kind.setAttribute('aria-label', translate('匹配方式'));
+    value.name = `rule-value-${n}`; value.value = rule.value; value.placeholder = 'example.com'; value.maxLength = 253; value.setAttribute('aria-label', translate('匹配内容'));
+    const entry = { kind, value, target: routingTargetSelect(pool, rule.target, translate('去向')) }; entry.target.name = `rule-target-${n}`;
+    row.append(kind, value, entry.target, button(translate('移除'), () => { row.remove(); rules.splice(rules.indexOf(entry), 1); }, 'table-action danger'));
+    rules.push(entry); list.append(row);
+  };
+  (routing.rules || []).forEach(rule => addRule(rule));
+  custom.append(button(translate('＋ 添加规则'), () => addRule()));
+  const read = () => ({
+    categories: Object.fromEntries(rows.filter(row => row.check.checked).map(row => [row.id, routingTarget(row.target.value)])),
+    rules: rules.filter(rule => rule.value.value.trim()).map(rule => ({ type: rule.kind.value, value: rule.value.value.trim(), target: routingTarget(rule.target.value) }))
+  });
+  const preview = el('details'), sample = routingPreview(read);
+  preview.append(el('summary', translate('预览生成内容')), sample.box);
+  preview.addEventListener('toggle', () => { if (preview.open) sample.show().catch(e => notify(e.message, true)); });
+  form.append(grid, categories, custom, preview);
+  const users = editing ? source.used_by.length + source.other_uses : 0;
+  if (users) form.append(el('p', msg`保存后，用这个模板的 ${users} 个订阅在客户端下次更新时使用新规则，订阅链接不变。`, 'fine'));
+  submit(form, editing ? translate('保存修改') : translate('创建模板'), async data => {
+    const body = { name: String(data.get('name')).trim(), routing: read() };
+    if (editing) await api(`/subscriptions/routing/${source.id}`, { method: 'PUT', body });
+    else await api('/subscriptions/routing', { method: 'POST', body });
+    $('#dialog').close(); notify(editing ? translate('分流模板已更新。') : translate('分流模板已创建：在订阅的「分流模板」里选择它，或把它设为默认。'));
+    await renderRouting();
+  });
+  modal(editing ? msg`编辑分流模板 · ${source.name}` : translate('新建分流模板'), form);
+}
+async function setDefaultRouting(template) {
+  await api('/subscriptions/routing/default', { method: 'PUT', body: { id: template.id } });
+  notify(msg`「${routingTemplateName(template)}」已设为默认模板：没有单独选择模板的订阅在客户端下次更新时使用它。`);
+  await renderRouting();
+}
+// Subscriptions that route with a deleted template follow their owner's
+// default; accounts that had it as default return to the balanced built-in.
+async function deleteRouting(template) {
+  const uses = template.used_by.length + template.other_uses;
+  const names = [...template.used_by.map(use => use.name), ...(template.other_uses ? [msg`另外 ${template.other_uses} 个你看不到的订阅`] : [])].join('、');
+  const question = uses ? msg`「${template.name}」正被 ${uses} 个订阅使用：${names}。删除后它们改用默认模板；把它设为默认的账号改回「均衡规则（推荐）」。确定删除？` : msg`删除分流模板「${template.name}」？`;
+  if (!await confirmAction(question)) return;
+  await api(`/subscriptions/routing/${template.id}?force=true`, { method: 'DELETE' });
+  notify(translate('分流模板已删除。'));
+  await renderRouting();
 }
 
 async function renderUsage() {

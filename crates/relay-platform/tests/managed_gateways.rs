@@ -684,6 +684,9 @@ async fn client_from(
             host: Some("127.0.0.1".into()),
             ..Default::default()
         },
+        // No routing rules: the fixture's targets are on loopback, which
+        // templates send direct.
+        &relay_platform::subscription::routing::Routing::default(),
         &[relay_platform::subscription::Candidate {
             node_name: "test".into(),
             node_tags: vec![],
@@ -699,7 +702,31 @@ async fn client_from(
     if let Some(source) = source {
         document["outbounds"][0]["inet4_bind_address"] = source.into();
     }
+    without_speed_tests(&mut document);
     run_sing_box(executable, root, document).await
+}
+/// Drops a rendered Clash or sing-box profile's speed-test group, which
+/// fetches a test page through every node, so the client sends only the
+/// test's own traffic and the agent's byte counts stay exact.
+fn without_speed_tests(document: &mut serde_json::Value) {
+    let (list, name, members, kind) = if document.get("proxy-groups").is_some() {
+        ("proxy-groups", "name", "proxies", "url-test")
+    } else {
+        ("outbounds", "tag", "outbounds", "urltest")
+    };
+    let groups = document[list].as_array_mut().unwrap();
+    let dropped: Vec<_> = groups
+        .iter()
+        .filter(|g| g["type"] == kind)
+        .map(|g| g[name].clone())
+        .collect();
+    assert!(!dropped.is_empty(), "no {kind} group to drop");
+    groups.retain(|g| g["type"] != kind);
+    for group in groups {
+        if let Some(members) = group.get_mut(members).and_then(|m| m.as_array_mut()) {
+            members.retain(|m| !dropped.contains(m));
+        }
+    }
 }
 /// Runs sing-box on a rendered profile with a local SOCKS listener in front
 /// of the profile's route.
@@ -735,6 +762,16 @@ async fn run_sing_box(
     panic!("protocol client never listened");
 }
 async fn request(proxy: SocketAddr, target: SocketAddr, message: &[u8]) -> anyhow::Result<Vec<u8>> {
+    request_to(proxy, &target.ip().to_string(), target.port(), message).await
+}
+/// A SOCKS5 CONNECT to `host`, an address or a domain the client resolves
+/// or hands to its proxy, then one echo of `message`.
+async fn request_to(
+    proxy: SocketAddr,
+    host: &str,
+    port: u16,
+    message: &[u8],
+) -> anyhow::Result<Vec<u8>> {
     timeout(Duration::from_secs(6), async {
         let mut stream = TcpStream::connect(proxy).await?;
         stream.write_all(&[5, 1, 0]).await?;
@@ -744,13 +781,22 @@ async fn request(proxy: SocketAddr, target: SocketAddr, message: &[u8]) -> anyho
             .await
             .context("SOCKS greeting")?;
         anyhow::ensure!(selected == [5, 0], "SOCKS greeting rejected");
-        let ip = match target.ip() {
-            std::net::IpAddr::V4(ip) => ip.octets(),
-            _ => unreachable!(),
-        };
-        let mut request = vec![5, 1, 0, 1];
-        request.extend(ip);
-        request.extend(target.port().to_be_bytes());
+        let mut request = vec![5, 1, 0];
+        match host.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V4(ip)) => {
+                request.push(1);
+                request.extend(ip.octets());
+            }
+            Ok(std::net::IpAddr::V6(ip)) => {
+                request.push(4);
+                request.extend(ip.octets());
+            }
+            Err(_) => {
+                request.extend([3, host.len() as u8]);
+                request.extend(host.as_bytes());
+            }
+        }
+        request.extend(port.to_be_bytes());
         stream.write_all(&request).await?;
         let mut reply = [0; 10];
         stream
@@ -860,6 +906,7 @@ async fn mihomo_client(
             host: Some("127.0.0.1".into()),
             ..Default::default()
         },
+        &subscription::routing::Routing::default(),
         &[Candidate {
             node_name: "test".into(),
             node_tags: vec![],
@@ -885,6 +932,7 @@ async fn mihomo_client(
         document["proxies"][0]["fingerprint"] =
             format!("{:x}", Sha256::digest(cert.as_ref())).into();
     }
+    without_speed_tests(&mut document);
     run_mihomo(executable, root, document).await
 }
 /// Runs mihomo on a rendered Clash profile with a local SOCKS listener that
@@ -894,20 +942,8 @@ async fn run_mihomo(
     root: &Path,
     mut document: serde_json::Value,
 ) -> (tokio::process::Child, SocketAddr) {
-    let listen = free_address();
-    document["socks-port"] = listen.port().into();
-    document["allow-lan"] = false.into();
-    document["bind-address"] = "127.0.0.1".into();
-    document["log-level"] = "warning".into();
-    document["mode"] = "rule".into();
-    document["dns"] = json!({"enable":false});
-    // mihomo binds its SOCKS listener while tunnel.Status is still Suspend/Inner
-    // (hub/executor.ApplyConfig), silently closing requests until OnRunning.
-    // Probe a fixture-only DIRECT echo route, not the protocol under test, so
-    // readiness retries cannot hide an authentication or protocol failure.
     // The profile sends loopback destinations direct; the fixture's echo
     // targets are on loopback, so only the readiness port stays direct here.
-    let readiness = tcp_echo().await;
     // The profile's last rule is MATCH to its main group.
     let main = document["rules"]
         .as_array()
@@ -915,12 +951,43 @@ async fn run_mihomo(
         .last()
         .unwrap()
         .clone();
-    document["rules"] = json!([
-        format!("DST-PORT,{},DIRECT", readiness.address.port()),
-        main
-    ]);
+    document["rules"] = json!([main]);
+    start_mihomo(executable, root, document, &[]).await
+}
+/// Starts mihomo on `document` with a local SOCKS listener, keeping the
+/// profile's rules after a fixture-only readiness rule. `files` go into
+/// mihomo's home directory, as Clash Verge copies its GeoIP database there.
+async fn start_mihomo(
+    executable: &Path,
+    root: &Path,
+    mut document: serde_json::Value,
+    files: &[(&str, &Path)],
+) -> (tokio::process::Child, SocketAddr) {
+    let listen = free_address();
+    document["socks-port"] = listen.port().into();
+    document["allow-lan"] = false.into();
+    document["bind-address"] = "127.0.0.1".into();
+    document["log-level"] = "warning".into();
+    document["mode"] = "rule".into();
+    if document.get("dns").is_none() {
+        document["dns"] = json!({"enable":false});
+    }
+    // mihomo binds its SOCKS listener while tunnel.Status is still Suspend/Inner
+    // (hub/executor.ApplyConfig), silently closing requests until OnRunning.
+    // Probe a fixture-only DIRECT echo route, not the protocol under test, so
+    // readiness retries cannot hide an authentication or protocol failure.
+    let readiness = tcp_echo().await;
+    let mut rules = vec![json!(format!(
+        "DST-PORT,{},DIRECT",
+        readiness.address.port()
+    ))];
+    rules.extend(document["rules"].as_array().unwrap().iter().cloned());
+    document["rules"] = rules.into();
     let directory = root.join(format!("mihomo-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&directory).unwrap();
+    for (name, source) in files {
+        std::fs::copy(source, directory.join(name)).unwrap();
+    }
     let path = directory.join("config.json");
     relay_platform::store::write_secret(&path, &serde_json::to_vec(&document).unwrap()).unwrap();
     let mut process = Command::new(executable)
@@ -1136,8 +1203,10 @@ async fn subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_f
         assert!(skipped.is_empty(), "{skipped:?}");
         template
     };
+    // No routing rules: the echo is on loopback, which templates send direct.
+    let routing = subscription::routing::Routing::default();
     let clash = |template: &Template| {
-        let rendered = subscription::render(Format::Clash, template, &[]).unwrap();
+        let rendered = subscription::render(Format::Clash, template, &routing, &[]).unwrap();
         let yaml: serde_yaml::Value = serde_yaml::from_str(&rendered.content).unwrap();
         serde_json::to_value(yaml).unwrap()
     };
@@ -1155,7 +1224,7 @@ async fn subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_f
     );
     process.kill().await.unwrap();
 
-    let rendered = subscription::render(Format::SingBox, &chained, &[]).unwrap();
+    let rendered = subscription::render(Format::SingBox, &chained, &routing, &[]).unwrap();
     let document = serde_json::from_str(&rendered.content).unwrap();
     let (mut process, local) = run_sing_box(&sing_box, temp.path(), document).await;
     assert_eq!(
@@ -1188,6 +1257,226 @@ async fn subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_f
     // The front also carried each client's SOCKS5 handshake with the exit.
     let (up, down) = bytes("front");
     assert!(up > both && down > both, "front {up}/{down}");
+}
+
+/// A SOCKS5 server without authentication that answers every CONNECT
+/// itself, echoing, and records where each one came from and what it asked
+/// for: `domain:port` as the client sent it, or `address:port`.
+async fn recording_socks5() -> (
+    SocketAddr,
+    std::sync::Arc<std::sync::Mutex<Vec<(std::net::IpAddr, String)>>>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let record = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, peer)) = listener.accept().await {
+            let record = record.clone();
+            tokio::spawn(async move {
+                let mut head = [0; 2];
+                stream.read_exact(&mut head).await?;
+                let mut methods = vec![0; head[1] as usize];
+                stream.read_exact(&mut methods).await?;
+                stream.write_all(&[5, 0]).await?;
+                let mut request = [0; 4];
+                stream.read_exact(&mut request).await?;
+                let host = match request[3] {
+                    1 => {
+                        let mut ip = [0; 4];
+                        stream.read_exact(&mut ip).await?;
+                        std::net::Ipv4Addr::from(ip).to_string()
+                    }
+                    4 => {
+                        let mut ip = [0; 16];
+                        stream.read_exact(&mut ip).await?;
+                        format!("[{}]", std::net::Ipv6Addr::from(ip))
+                    }
+                    _ => {
+                        let mut length = [0; 1];
+                        stream.read_exact(&mut length).await?;
+                        let mut name = vec![0; length[0] as usize];
+                        stream.read_exact(&mut name).await?;
+                        String::from_utf8_lossy(&name).into_owned()
+                    }
+                };
+                let mut port = [0; 2];
+                stream.read_exact(&mut port).await?;
+                record
+                    .lock()
+                    .unwrap()
+                    .push((peer.ip(), format!("{host}:{}", u16::from_be_bytes(port))));
+                stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+                let (mut read, mut write) = stream.split();
+                tokio::io::copy(&mut read, &mut write).await?;
+                std::io::Result::Ok(())
+            });
+        }
+    });
+    (address, seen)
+}
+
+/// A DNS server that answers every A query with 127.0.0.1 and every other
+/// query with no records. Clients ask it only when they dial a site
+/// directly: unlike a hosts entry in mihomo, it does not give a domain an
+/// address before the rules see the domain.
+async fn loopback_dns() -> SocketAddr {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 1500];
+        while let Ok((n, peer)) = socket.recv_from(&mut buf).await {
+            let mut end = 12;
+            while end < n && buf[end] != 0 {
+                end += buf[end] as usize + 1;
+            }
+            if end + 5 > n {
+                continue;
+            }
+            let a = buf[end + 1..end + 3] == [0, 1];
+            // The header and question, as a response with one answer or none.
+            let mut reply = buf[..end + 5].to_vec();
+            reply[2] |= 0x80;
+            reply[3] = 0x80;
+            reply[6..12].copy_from_slice(&[0, a as u8, 0, 0, 0, 0]);
+            if a {
+                reply.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 127, 0, 0, 1]);
+            }
+            let _ = socket.send_to(&reply, peer).await;
+        }
+    });
+    address
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires mihomo and sing-box clients and a GeoIP database for mihomo; set RELAY_TEST_MIHOMO, RELAY_TEST_PROTOCOL_ENGINE and RELAY_TEST_MIHOMO_GEOIP"]
+async fn routing_templates_send_test_sites_direct_or_through_the_chain_in_real_clients() {
+    use relay_platform::{
+        shadowsocks::{self, Method},
+        subscription::{self, Format, Template, Upstream, UpstreamKind, Via, routing},
+    };
+    let mihomo = PathBuf::from(std::env::var_os("RELAY_TEST_MIHOMO").unwrap());
+    let sing_box = PathBuf::from(std::env::var_os("RELAY_TEST_PROTOCOL_ENGINE").unwrap());
+    // Clash Verge copies its bundled GeoIP database into mihomo's home
+    // directory before the core starts, so GEOIP,CN loads without a download.
+    let geoip = PathBuf::from(
+        std::env::var_os("RELAY_TEST_MIHOMO_GEOIP").expect("a geoip.metadb or Country.mmdb"),
+    );
+    // The user's front, played by a native Shadowsocks rule whose outbound
+    // leaves from 127.0.0.2; the exit records what reaches it and from where.
+    let mut front = rule("127.0.0.1:9".parse().unwrap(), Protocol::Tcp);
+    front.id = "front".into();
+    front.targets.clear();
+    front.inbound_shadowsocks = Some(shadowsocks::ServerConfig {
+        method: Method::Aes256Gcm,
+        password: "front-password".into(),
+        allow_private_destinations: true,
+        udp_over_tcp: false,
+    });
+    front.outbound_bind = Some(OutboundBind {
+        ip: Some("127.0.0.2".parse().unwrap()),
+        interface: None,
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let db = Store::open(&temp.path().join("agent.db")).unwrap();
+    let engine = Engine::new(db.clone());
+    engine.apply(config(front.clone())).await.unwrap();
+    let (exit, seen) = recording_socks5().await;
+    let template = Template {
+        upstreams: vec![
+            Upstream {
+                name: "Front".into(),
+                kind: UpstreamKind::Shadowsocks,
+                server: "127.0.0.1".into(),
+                port: front.listen.port(),
+                username: None,
+                password: Some("front-password".into()),
+                method: Some(Method::Aes256Gcm),
+                via: Via::Direct,
+                expires_at_ms: None,
+            },
+            Upstream {
+                name: "Exit".into(),
+                kind: UpstreamKind::Socks5,
+                server: "127.0.0.1".into(),
+                port: exit.port(),
+                username: None,
+                password: None,
+                method: None,
+                via: Via::Proxy("Front".into()),
+                expires_at_ms: None,
+            },
+        ],
+        relay_entries: false,
+        ..Default::default()
+    };
+    // Sites the client dials itself resolve to this echo, which keeps the
+    // test off the network.
+    let echo = tcp_echo().await;
+    let port = echo.address.port();
+    let dns = loopback_dns().await;
+    for (id, _, routing) in routing::builtins() {
+        let proxied_china = id == routing::ALL_PROXY;
+        let expected = [
+            ("baidu.com", proxied_china),
+            ("www.qq.com", proxied_china),
+            ("google.com", true),
+            ("www.youtube.com", true),
+            ("chatgpt.com", true),
+            ("telegram.org", true),
+            // Telegram's apps connect to its addresses.
+            ("91.108.4.10", true),
+            ("127.0.0.1", false),
+        ];
+        for client in ["mihomo", "sing-box"] {
+            let (mut process, local) = if client == "mihomo" {
+                let rendered =
+                    subscription::render(Format::Clash, &template, &routing, &[]).unwrap();
+                let yaml: serde_yaml::Value = serde_yaml::from_str(&rendered.content).unwrap();
+                let mut document = serde_json::to_value(yaml).unwrap();
+                document["dns"] =
+                    json!({"enable":true,"ipv6":false,"nameserver":[format!("udp://{dns}")]});
+                let name = geoip.file_name().unwrap().to_str().unwrap();
+                start_mihomo(&mihomo, temp.path(), document, &[(name, &geoip)]).await
+            } else {
+                let rendered =
+                    subscription::render(Format::SingBox, &template, &routing, &[]).unwrap();
+                let mut document: serde_json::Value =
+                    serde_json::from_str(&rendered.content).unwrap();
+                document["dns"] = json!({"servers":[{"type":"udp","tag":"local","server":"127.0.0.1","server_port":dns.port()}]});
+                run_sing_box(&sing_box, temp.path(), document).await
+            };
+            for (site, proxied) in expected {
+                seen.lock().unwrap().clear();
+                let message = format!("{client} {id} {site}");
+                let reply = request_to(local, site, port, message.as_bytes())
+                    .await
+                    .unwrap_or_else(|e| panic!("{message}: {e:#}"));
+                assert_eq!(reply, message.as_bytes());
+                let target = format!("{site}:{port}");
+                let at_exit: Vec<_> = seen
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, asked)| *asked == target)
+                    .cloned()
+                    .collect();
+                if proxied {
+                    // Through the front, which leaves from 127.0.0.2, with
+                    // the domain intact for the exit to resolve.
+                    assert_eq!(
+                        at_exit,
+                        [("127.0.0.2".parse().unwrap(), target.clone())],
+                        "{message}"
+                    );
+                } else {
+                    assert!(at_exit.is_empty(), "{message} went through the proxy");
+                }
+            }
+            process.kill().await.unwrap();
+        }
+    }
+    engine.shutdown().await.unwrap();
 }
 
 /// A TCP echo that counts the connections it accepted.

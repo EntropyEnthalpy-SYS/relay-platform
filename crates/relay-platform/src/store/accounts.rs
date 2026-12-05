@@ -532,6 +532,7 @@ impl Store {
             );
         }
         accounts::end_credentials(&tx, &target.id)?;
+        super::subscriptions::drop_user_routing(&tx, &target.id)?;
         tx.execute(
             "DELETE FROM metadata WHERE key IN (?1,?2,?3,?4,?5)",
             params![

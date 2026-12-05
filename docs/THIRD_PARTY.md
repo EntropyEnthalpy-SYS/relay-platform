@@ -414,3 +414,34 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
+
+## Subscription routing data (0.153.0)
+
+The routing templates' category lists in `crates/relay-platform/src/subscription/routing.rs` are Relay's own lists. They draw on these sources:
+
+- [miaomiaowu](https://github.com/iluobei/miaomiaowu) by iluobei, revision `c60e03b`, MIT License (stated in its README): the category names and the idea of built-in presets follow its rule templates. No code was copied from it.
+- [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community), MIT License, Copyright (c) 2018-2019 V2Ray: the domain lists were checked against it.
+- Mainland China address ranges for sing-box profiles (`crates/relay-platform/src/subscription/china_ips.txt`): APNIC's delegation file [`delegated-apnic-latest`](https://ftp.apnic.net/stats/apnic/delegated-apnic-latest), serial 20261206, merged by `scripts/update_china_ips.py`. APNIC makes the file freely available for download and use.
+- Telegram's server address ranges: [core.telegram.org/resources/cidr.txt](https://core.telegram.org/resources/cidr.txt), fetched 2026-12-05.
+
+The MIT License of miaomiaowu and domain-list-community:
+
+```text
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

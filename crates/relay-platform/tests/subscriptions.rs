@@ -1006,6 +1006,233 @@ fn pool_proxies_are_picked_by_reference_and_deleted_only_when_confirmed() {
 }
 
 #[test]
+fn routing_templates_are_picked_defaulted_and_deleted_only_when_confirmed() {
+    use subscription::{
+        Format, Settings, Template,
+        routing::{self, Category, CustomRule, Match, Routing, Target},
+    };
+    let (temp, store, admin) = controller();
+    publish(&store, &admin, vec![ss_rule()]);
+    let carol = store
+        .create_user(&admin, "default", "carol", PASSWORD, Role::Viewer)
+        .unwrap();
+    let dave = store
+        .create_user(&admin, "default", "dave", PASSWORD, Role::TenantAdmin)
+        .unwrap();
+    let other_tenant = store.create_tenant(&admin, "other").unwrap();
+    let outsider = store
+        .create_user(
+            &admin,
+            &other_tenant,
+            "outsider",
+            PASSWORD,
+            Role::TenantAdmin,
+        )
+        .unwrap();
+    // The profile a link serves now.
+    let profile = |token: &str| -> serde_yaml::Value {
+        let served = store.render_public_subscription(token, anywhere()).unwrap();
+        serde_yaml::from_str(&served.content).unwrap()
+    };
+    let has = |profile: &serde_yaml::Value, line: &str| {
+        profile["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|rule| rule.as_str() == Some(line))
+    };
+    let with = |name: &str, routing: &str| Settings {
+        routing: Some(routing.into()),
+        ..settings(name, Format::Clash)
+    };
+    let youtube = "DOMAIN-SUFFIX,youtube.com,YouTube";
+    let china = "GEOIP,CN,国内服务";
+
+    // Without a pick a link follows its owner's default: the balanced
+    // built-in until they set another.
+    let (plain, plain_token) = store
+        .create_subscription(&admin, None, settings("plain", Format::Clash), 30)
+        .unwrap();
+    assert_eq!(plain.routing, None);
+    assert_eq!(
+        store.routing_catalog(&admin).unwrap().default,
+        routing::BALANCED
+    );
+    let served = profile(&plain_token);
+    assert!(has(&served, youtube) && has(&served, china));
+
+    // A user's own template, stored as clients read it.
+    let custom = Routing {
+        categories: [
+            (Category::Private, Target::Direct),
+            (Category::Ai, Target::Proxy("edge · Tokyo".into())),
+        ]
+        .into(),
+        rules: vec![CustomRule {
+            kind: Match::Domain,
+            value: " *.Example.COM ".into(),
+            target: Target::Direct,
+        }],
+    };
+    assert_eq!(
+        rejection(
+            store
+                .create_routing_template(&carol, "mine", custom.clone())
+                .unwrap_err()
+        ),
+        403
+    );
+    let mine = store
+        .create_routing_template(&admin, "仅 AI", custom.clone())
+        .unwrap();
+    assert_eq!(mine.routing.rules[0].value, "example.com");
+    assert_eq!(
+        rejection(
+            store
+                .create_routing_template(&admin, "仅 AI", Routing::default())
+                .unwrap_err()
+        ),
+        400,
+        "one owner's names are unique"
+    );
+
+    // A new default changes every link without a pick on its next fetch.
+    store.set_default_routing(&admin, &mine.id).unwrap();
+    let served = profile(&plain_token);
+    assert!(has(&served, "DOMAIN-SUFFIX,example.com,DIRECT"));
+    assert!(has(&served, "DOMAIN-SUFFIX,chatgpt.com,AI"));
+    assert!(!has(&served, youtube) && !has(&served, china));
+    let ai = served["proxy-groups"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|group| group["name"] == "AI")
+        .unwrap();
+    assert_eq!(ai["proxies"][0], "edge · Tokyo");
+
+    // A pick wins over the default. Another tenant's template is neither
+    // listed nor pickable.
+    let (_, picked_token) = store
+        .create_subscription(&admin, None, with("picked", routing::MINIMAL), 30)
+        .unwrap();
+    let served = profile(&picked_token);
+    assert!(!has(&served, youtube) && has(&served, china));
+    assert!(
+        store
+            .routing_catalog(&outsider)
+            .unwrap()
+            .templates
+            .iter()
+            .all(|template| template.id != mine.id)
+    );
+    assert_eq!(
+        rejection(
+            store
+                .create_subscription(&outsider, None, with("x", &mine.id), 30)
+                .unwrap_err()
+        ),
+        400
+    );
+
+    // Links that sent everything to the proxy before templates route with
+    // 全部走代理, and `all_proxy` stays true exactly while it is picked, so
+    // an older version still routes them the same way.
+    let everything = Template {
+        all_proxy: true,
+        ..Default::default()
+    };
+    let (legacy, legacy_token) = store
+        .create_subscription(
+            &admin,
+            None,
+            Settings::new("legacy", Format::Clash, everything.clone()),
+            30,
+        )
+        .unwrap();
+    assert_eq!(legacy.routing.as_deref(), Some(routing::ALL_PROXY));
+    assert!(legacy.template.all_proxy);
+    // As written before templates: the flag without a pick.
+    rusqlite::Connection::open(temp.path().join("controller.db"))
+        .unwrap()
+        .execute(
+            "UPDATE metadata SET value=json_remove(value,'$.routing') WHERE key=?1",
+            [format!("subscription:{}", legacy.id)],
+        )
+        .unwrap();
+    assert_eq!(
+        store.subscription(&admin, &legacy.id).unwrap().routing,
+        None
+    );
+    let served = profile(&legacy_token);
+    assert!(!has(&served, china) && !has(&served, "DOMAIN-SUFFIX,chatgpt.com,AI"));
+    let catalog = store.routing_catalog(&admin).unwrap();
+    let users = |id: &str| -> Vec<String> {
+        let template = catalog.templates.iter().find(|t| t.id == id).unwrap();
+        template.used_by.iter().map(|u| u.name.clone()).collect()
+    };
+    assert_eq!(users(routing::ALL_PROXY), ["legacy"]);
+    assert_eq!(users(routing::MINIMAL), ["picked"]);
+    assert_eq!(users(&mine.id), ["plain"]);
+    let edited = store
+        .update_subscription(
+            &admin,
+            &legacy.id,
+            Settings {
+                routing: Some(routing::BALANCED.into()),
+                ..Settings::new("legacy", Format::Clash, everything)
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(edited.routing.as_deref(), Some(routing::BALANCED));
+    assert!(!edited.template.all_proxy);
+    assert!(has(&profile(&legacy_token), china));
+
+    // A template in use is deleted only when confirmed; its links and
+    // owners then follow the balanced default.
+    let (pins, pins_token) = store
+        .create_subscription(&admin, None, with("pins", &mine.id), 30)
+        .unwrap();
+    let (status, message) = refusal(
+        store
+            .delete_routing_template(&admin, &mine.id, false)
+            .unwrap_err(),
+    );
+    assert_eq!(status, 409);
+    assert!(
+        message.contains("“pins”") && message.contains("default"),
+        "{message}"
+    );
+    assert!(has(
+        &profile(&pins_token),
+        "DOMAIN-SUFFIX,example.com,DIRECT"
+    ));
+    store
+        .delete_routing_template(&admin, &mine.id, true)
+        .unwrap();
+    assert_eq!(store.subscription(&admin, &pins.id).unwrap().routing, None);
+    let catalog = store.routing_catalog(&admin).unwrap();
+    assert_eq!(catalog.default, routing::BALANCED);
+    assert!(catalog.templates.iter().all(|t| t.id != mine.id));
+    assert!(has(&profile(&pins_token), youtube));
+    assert!(has(&profile(&plain_token), youtube));
+
+    // A deleted account's templates go with it.
+    let daves = store
+        .create_routing_template(&dave, "dave's", custom)
+        .unwrap();
+    store.delete_user(&admin, &dave.id).unwrap();
+    assert!(
+        store
+            .routing_catalog(&admin)
+            .unwrap()
+            .templates
+            .iter()
+            .all(|t| t.id != daves.id)
+    );
+}
+
+#[test]
 fn fetches_from_other_sources_look_like_an_unknown_token() {
     use subscription::{Format, Settings};
     let (_temp, store, admin) = controller();

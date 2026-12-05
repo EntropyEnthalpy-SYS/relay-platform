@@ -87,6 +87,14 @@ async function subscriptionDialogs() {
     { id: 'p-ss', name: 'HK SS', type: 'shadowsocks', server: 'hk.example', port: 8388, method: 'aes-256-gcm', password: 'pw', used_by: [], other_uses: 0 },
     { id: 'p-office', name: 'Office', type: 'socks5', server: 'office.example', port: 1080, used_by: [], other_uses: 0 },
     { id: 'p-socks', name: 'US home', type: 'socks5', server: '198.51.100.20', port: 1080, username: 'u', password: 'p', used_by: [], other_uses: 0 }];
+  // The routing templates every form offers: built-ins first, then the user's own.
+  const catalog = { default: 'balanced', categories: [
+    { id: 'private', name: '私有网络', rules: 15, examples: ['local'], china_addresses: false },
+    { id: 'ai', name: 'AI', rules: 40, examples: ['openai.com'], china_addresses: false },
+    { id: 'china', name: '国内服务', rules: 300, examples: ['cn'], china_addresses: true }], templates: [
+    { id: 'balanced', name: '均衡规则（推荐）', builtin: true, routing: { categories: { private: 'direct', ai: 'main', china: 'direct' } }, used_by: [], other_uses: 0 },
+    { id: 'all_proxy', name: '全部走代理', builtin: true, routing: { categories: { private: 'direct' } }, used_by: [], other_uses: 0 },
+    { id: 'mine', name: 'Mine', builtin: false, routing: { categories: { private: 'direct', ai: { proxy: 'Gone' } }, rules: [{ type: 'domain', value: 'example.com', target: { proxy: 'HK SS' } }] }, used_by: [{ id: 's1', name: 'phone' }], other_uses: 2 }] };
   const calls = []; let handler, form;
   const context = {
     state: { actor: { id: 'admin', role: 'system_admin' } }, Date, roleNames: {}, shadowsocksMethods: [['aes-256-gcm', 'aes-256-gcm']],
@@ -96,12 +104,12 @@ async function subscriptionDialogs() {
     select(parent, name, text, options, value) { return context.field(parent, name, text, value ?? options[0][0], 'select'); },
     textarea(parent, name, text, value = '') { return context.field(parent, name, text, value, 'textarea', false); },
     submit(value, _label, callback) { form = value; handler = callback; }, modal() {}, notify() {}, $: () => ({ close() {} }),
-    api: async (path, options) => { calls.push([path, options]); return path === '/users' ? [] : path === '/subscriptions/pool' ? pool : { token: 'rsub_new', subscription: { name: 'phone', previous_token_expires_at_ms: null } }; },
+    api: async (path, options) => { calls.push([path, options]); return path === '/users' ? [] : path === '/subscriptions/pool' ? pool : path === '/subscriptions/routing' ? catalog : { token: 'rsub_new', subscription: { name: 'phone', previous_token_expires_at_ms: null } }; },
     renderSubscriptions: async () => {}, showSubscriptionToken() {}, timestamp: String, subscriptionFormats: { clash: 'Clash', sing_box: 'sing-box' },
     number: (data, key) => data.get(key) === '' || data.get(key) === null ? null : Number(data.get(key)),
   };
   vm.createContext(context);
-  vm.runInContext(['parseUpstreamLink', 'endOfDay', 'dayOf', 'upstreamFields', 'viaOptions', 'upstreamEditor', 'proxyAddress', 'proxyKind', 'poolPicker', 'subscriptionSources', 'subscriptionForm', 'rotateSubscription'].map(definition).join('\n') + '\nthis.edit = subscriptionForm; this.rotate = rotateSubscription;', context);
+  vm.runInContext(['parseUpstreamLink', 'endOfDay', 'dayOf', 'upstreamFields', 'viaOptions', 'upstreamEditor', 'proxyAddress', 'proxyKind', 'poolPicker', 'subscriptionSources', 'routingTemplateName', 'subscriptionForm', 'rotateSubscription'].map(definition).join('\n') + '\nthis.edit = subscriptionForm; this.rotate = rotateSubscription;', context);
   const send = async (changes = {}) => { const values = new Map(form.inputs().map(i => [i.name, i.value])); for (const [k, v] of Object.entries(changes)) values.set(k, v); await handler({ get: k => values.has(k) ? values.get(k) : null }); return calls.at(-1); };
   const item = { id: 's1', name: 'phone', format: 'clash', allow_sources: ['203.0.113.0/24'], template: { name_prefix: 'Relay ', host: 'edge.example', node_tags: ['prod', 'hk'], udp: false, upstreams: [{ name: 'Home', type: 'socks5', server: 'home.example', port: 1080, username: 'a', password: 'b' }] } };
   await context.edit(item);
@@ -121,17 +129,20 @@ async function subscriptionDialogs() {
     { name: 'Office', type: 'socks5', server: 'office.example', port: 1080, via: 'direct' }] } };
   await context.edit(own);
   [, options] = await send();
-  assert.deepEqual(JSON.parse(JSON.stringify(options.body)), { name: 'Alice', note: 'iPhone · yearly', format: 'clash', template: own.template, allow_sources: [] });
+  // A link from before templates that sent everything to the proxy keeps
+  // doing so as 全部走代理; the server keeps the flag in step.
+  const { all_proxy, ...ownTemplate } = own.template;
+  assert.deepEqual(JSON.parse(JSON.stringify(options.body)), { name: 'Alice', note: 'iPhone · yearly', format: 'clash', template: ownTemplate, allow_sources: [], routing: 'all_proxy' });
   // The exit follows its front through a rename; a changed date ends with that day.
   const inputs = () => new Map(form.inputs().map(i => [i.name, i]));
   inputs().get('upstream-name-2').value = 'HK SS 2';
   inputs().get('upstream-expires-1').value = '2027-03-04';
-  [, options] = await send({ note: ' ', relay_entries: 'yes', routing: 'rules' });
+  [, options] = await send({ note: ' ', relay_entries: 'yes', routing: '' });
   const [exit, front] = options.body.template.upstreams;
   assert.deepEqual({ ...exit.via }, { proxy: 'HK SS 2' }); assert.equal(front.name, 'HK SS 2');
   assert.equal(exit.expires_at_ms, new Date(2027, 2, 5).getTime(), 'a date ends at the next local midnight');
   assert.equal(front.expires_at_ms, midday, 'an unchanged date keeps its stored time');
-  assert.ok(!('note' in options.body) && !('relay_entries' in options.body.template) && !('all_proxy' in options.body.template), 'defaults are left out');
+  assert.ok(!('note' in options.body) && !('relay_entries' in options.body.template) && !('all_proxy' in options.body.template) && !('routing' in options.body), 'defaults are left out');
   // Going through the relay nodes needs them in the subscription.
   inputs().get('upstream-via-3').value = 'relay';
   [, options] = await send({ relay_entries: 'yes' });
@@ -150,6 +161,10 @@ async function subscriptionDialogs() {
   assert.ok(!inputs().has('upstream-name-1'));
   [, options] = await send();
   assert.deepEqual(JSON.parse(JSON.stringify(options.body)), { name: 'Bob', format: 'clash', template: picked.template, allow_sources: [] });
+  // A template this administrator cannot see stays picked.
+  await context.edit({ ...picked, routing: 'hidden' });
+  assert.equal((await send())[1].body.routing, 'hidden');
+  await context.edit(picked);
   // Taking out the front leaves the exit to be chosen again, never direct.
   inputs().get('pick-p-ss').checked = false; inputs().get('pick-p-ss').fire('change');
   await assert.rejects(send(), /US home/);
@@ -211,16 +226,46 @@ async function subscriptionDialogs() {
   assert.ok(asked.includes('使用：Bob、另外 1 个') && asked.includes('US home'), asked);
   await context.deletePool({ id: 'p-office', name: 'Office', used_by: [], other_uses: 0 });
   assert.equal(calls.at(-1)[0], '/subscriptions/pool/p-office');
+
+  // Routing templates: a copy starts from its source's rules, keeps a proxy
+  // the pool no longer has, sends ticked categories only and drops blank
+  // rules; an edit changes the template in place.
+  const routingConstants = ['routingTargets', 'routingMatches'].map(name => source.match(new RegExp(`^const ${name} = .*;$`, 'm'))[0]).join('\n');
+  Object.assign(context, { localize: value => value, renderRouting: async () => {} });
+  vm.runInContext(routingConstants + '\n' + ['routingTargetName', 'routingTargetSelect', 'routingTarget', 'routingPreview', 'routingForm', 'deleteRouting'].map(definition).join('\n') + '\nthis.routingForm = routingForm; this.deleteRouting = deleteRouting;', context);
+  const mine = catalog.templates[2];
+  context.routingForm(catalog, pool, mine, 'copy');
+  assert.equal(inputs().get('name').value, 'Mine 副本');
+  assert.equal(inputs().get('category-target-ai').value, 'proxy:Gone');
+  assert.equal(inputs().get('category-target-china').value, 'direct', 'mainland China starts direct');
+  inputs().get('category-china').checked = true;
+  inputs().get('rule-value-1').value = ' ';
+  [path, options] = await send();
+  assert.equal(path, '/subscriptions/routing'); assert.equal(options.method, 'POST');
+  assert.deepEqual(JSON.parse(JSON.stringify(options.body)), { name: 'Mine 副本', routing: { categories: { private: 'direct', ai: { proxy: 'Gone' }, china: 'direct' }, rules: [] } });
+  context.routingForm(catalog, pool, mine, 'edit');
+  inputs().get('category-target-private').value = 'proxy:HK SS';
+  [path, options] = await send();
+  assert.equal(path, '/subscriptions/routing/mine'); assert.equal(options.method, 'PUT');
+  assert.deepEqual(JSON.parse(JSON.stringify(options.body)), { name: 'Mine', routing: { categories: { private: { proxy: 'HK SS' }, ai: { proxy: 'Gone' } }, rules: [{ type: 'domain', value: 'example.com', target: { proxy: 'HK SS' } }] } });
+  // A new template starts from the balanced built-in under a name of its own.
+  context.routingForm(catalog, pool, catalog.templates[0], 'new');
+  assert.equal(inputs().get('name').value, '');
+  assert.equal(inputs().get('category-ai').checked, true);
+  // A template in use is deleted after a confirmation that names its users.
+  await context.deleteRouting(mine);
+  assert.equal(calls.at(-1)[0], '/subscriptions/routing/mine?force=true');
+  assert.ok(asked.includes('使用：phone、另外 2 个'), asked);
 }
 
 (async () => {
   await subscriptionDialogs();
-  const pages = [['renderOverview', 'overview'], ['renderNodes', 'nodes'], ['renderTemplates', 'templates'], ['renderSubscriptions', 'subscriptions'], ['renderPool', 'pool'], ['renderUsage', 'usage'], ['renderUsers', 'users'], ['renderAccount', 'account'], ['renderAudit', 'audit'], ['renderAlerts', 'alerts'], ['renderCapabilities', 'capabilities'], ['renderFeatures', 'features'], ['renderBudgets', 'budgets'], ['renderRecovery', 'recovery'], ['renderTopology', 'topology'], ['renderRules', 'rules'], ['renderHealth', 'health'], ['renderTickets', 'tickets'], ['renderCommerce', 'commerce'], ['renderAnnouncements', 'announcements'], ['renderDns', 'dns'], ['renderFirewall', 'firewall']];
+  const pages = [['renderOverview', 'overview'], ['renderNodes', 'nodes'], ['renderTemplates', 'templates'], ['renderSubscriptions', 'subscriptions'], ['renderPool', 'pool'], ['renderRouting', 'routing'], ['renderUsage', 'usage'], ['renderUsers', 'users'], ['renderAccount', 'account'], ['renderAudit', 'audit'], ['renderAlerts', 'alerts'], ['renderCapabilities', 'capabilities'], ['renderFeatures', 'features'], ['renderBudgets', 'budgets'], ['renderRecovery', 'recovery'], ['renderTopology', 'topology'], ['renderRules', 'rules'], ['renderHealth', 'health'], ['renderTickets', 'tickets'], ['renderCommerce', 'commerce'], ['renderAnnouncements', 'announcements'], ['renderDns', 'dns'], ['renderFirewall', 'firewall']];
   for (const [name, view] of pages) {
     for (const transition of ['navigation', 'logout', 'account change']) await lateResponse(name, view, transition);
   }
   await expiredResponse(false); await expiredResponse(true); await expiredResponse(false, '/auth/login');
   console.log(`UI runtime passed: unknown/zero telemetry, byte conservation, repeated timestamps, counter reset and ${pages.length * 3} delayed-response cases across all ${pages.length} API-backed pages`);
   console.log('Authentication runtime passed: current-session expiry, old-session expiry and failed sign-in');
-  console.log('Subscription dialogs passed: in-place edit keeps settings and expiry, source lists, create defaults and rotation grace');
+  console.log('Subscription dialogs passed: in-place edit keeps settings and expiry, source lists, create defaults, rotation grace, routing template picks and the template editor');
 })().catch(error => { console.error(error); process.exitCode = 1; });
