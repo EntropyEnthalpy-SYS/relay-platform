@@ -8,6 +8,7 @@ use crate::subscription::{
 };
 use std::net::IpAddr;
 
+const LINK_BASE_KEY: &str = "subscription_link_base";
 fn record_key(id: &str) -> String {
     format!("subscription:{id}")
 }
@@ -33,6 +34,12 @@ fn validate_settings(settings: &Settings) -> Result<()> {
         return reject(400, format!("{error:#}"));
     }
     Ok(())
+}
+/// A blank note is no note.
+fn note(value: Option<String>) -> Option<String> {
+    value
+        .map(|note| note.trim().to_owned())
+        .filter(|note| !note.is_empty())
 }
 fn expiry(days: u32) -> Result<i64> {
     subscription::expiry(now_ms(), days).or_else(|error| reject(400, format!("{error:#}")))
@@ -134,6 +141,7 @@ impl Store {
             allow_sources: settings.allow_sources,
             previous_token_hash: None,
             previous_token_expires_at_ms: None,
+            note: note(settings.note),
         };
         write_record(&tx, &record)?;
         tx.execute(
@@ -204,6 +212,7 @@ impl Store {
         record.format = settings.format;
         record.template = settings.template;
         record.allow_sources = settings.allow_sources;
+        record.note = note(settings.note);
         if let Some(expiry) = expires_at_ms {
             record.expires_at_ms = Some(expiry);
         }
@@ -269,6 +278,47 @@ impl Store {
         )?;
         tx.commit()?;
         Ok((SubscriptionView::from(&record), value))
+    }
+
+    /// The address links are shown with, when one is set; see
+    /// [`subscription::link_base`].
+    pub fn subscription_link_base(&self) -> Result<Option<String>> {
+        self.metadata(LINK_BASE_KEY)
+    }
+    /// Sets or, with `None` or blank, clears the link address. Only system
+    /// administrators change it, since every user's links carry it.
+    pub fn set_subscription_link_base(
+        &self,
+        actor: &Actor,
+        value: Option<&str>,
+    ) -> Result<Option<String>> {
+        if actor.role != Role::SystemAdmin {
+            return reject(403, "system administrator required");
+        }
+        let value = value
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| {
+                subscription::link_base(value).or_else(|error| reject(400, format!("{error:#}")))
+            })
+            .transpose()?;
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        match &value {
+            Some(base) => tx.execute(
+                "INSERT INTO metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![LINK_BASE_KEY, base],
+            )?,
+            None => tx.execute("DELETE FROM metadata WHERE key=?1", [LINK_BASE_KEY])?,
+        };
+        audit(
+            &tx,
+            &actor.id,
+            "subscription.link_base",
+            LINK_BASE_KEY,
+            &serde_json::json!({ "link_base": value }).to_string(),
+        )?;
+        tx.commit()?;
+        Ok(value)
     }
 
     pub fn delete_subscription(&self, actor: &Actor, id: &str) -> Result<()> {
@@ -368,7 +418,7 @@ impl Store {
         if rendered.entries.is_empty() {
             return reject(
                 409,
-                "subscription has no compatible enabled Shadowsocks entries; see the preview for skipped rules",
+                "subscription has no entries this client format can use; see the preview for skipped rules and proxies",
             );
         }
         if record
@@ -381,6 +431,7 @@ impl Store {
             write_record(&tx, &updated)?;
         }
         rendered.usage = usage(&tx, &record.owner_id)?;
+        rendered.title = Some(record.name.clone());
         tx.commit()?;
         Ok(rendered)
     }

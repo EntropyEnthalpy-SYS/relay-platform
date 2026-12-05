@@ -81,7 +81,50 @@ fn password_change_reset_disable_and_delete_revoke_the_right_credentials() {
         rejection(store.delete_user(&admin, &admin.id).unwrap_err()),
         400
     );
+
+    // A note tells accounts apart; only their managers write it.
+    let note = |store: &Store| {
+        store
+            .users(&admin)
+            .unwrap()
+            .into_iter()
+            .find(|user| user.user.id == alice.id)
+            .unwrap()
+            .note
+    };
+    store
+        .set_user_note(&admin, &alice.id, Some("  Alice's iPhone · 客户 A  "))
+        .unwrap();
+    assert_eq!(note(&store).as_deref(), Some("Alice's iPhone · 客户 A"));
+    let (_, alice_actor) = store.login("alice", NEW).unwrap();
+    assert_eq!(
+        rejection(
+            store
+                .set_user_note(&alice_actor, &alice.id, Some("admin"))
+                .unwrap_err()
+        ),
+        403
+    );
+    for bad in ["two\nlines", &"x".repeat(201)] {
+        assert_eq!(
+            rejection(
+                store
+                    .set_user_note(&admin, &alice.id, Some(bad))
+                    .unwrap_err()
+            ),
+            400
+        );
+    }
+    store.set_user_note(&admin, &alice.id, Some(" ")).unwrap();
+    assert_eq!(note(&store), None, "a blank note clears it");
+    store
+        .set_user_note(&admin, &alice.id, Some("leaves with the account"))
+        .unwrap();
     store.delete_user(&admin, &alice.id).unwrap();
+    assert_eq!(
+        store.metadata(&format!("user_note:{}", alice.id)).unwrap(),
+        None
+    );
     assert_eq!(rejection(store.login("alice", NEW).unwrap_err()), 401);
     assert!(
         store

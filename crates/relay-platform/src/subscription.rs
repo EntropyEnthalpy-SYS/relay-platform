@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
 pub const TOKEN_PREFIX: &str = "rsub_";
-pub const MAX_SUBSCRIPTIONS: usize = 20;
+pub const MAX_SUBSCRIPTIONS: usize = 1000;
 pub const MAX_EXPIRY_DAYS: u32 = 3650;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,10 +33,18 @@ pub struct Template {
     pub node_tags: Vec<String>,
     /// Advertise UDP support in generated clients.
     pub udp: bool,
-    /// The user's own proxies. Clients reach each one through this
-    /// subscription's relay entries: client → relay node → upstream → site.
+    /// The user's own proxies; each one's `via` says how clients reach it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub upstreams: Vec<Upstream>,
+    /// Whether the owner's relay rules become entries. Without them the
+    /// subscription carries only the user's own proxies, as when each
+    /// person the panel serves has a subscription of their own nodes.
+    #[serde(skip_serializing_if = "is_true")]
+    pub relay_entries: bool,
+    /// Send every destination except local networks to the main group,
+    /// instead of the routing rules (mainland China direct, an AI group).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub all_proxy: bool,
 }
 impl Default for Template {
     fn default() -> Self {
@@ -46,8 +54,13 @@ impl Default for Template {
             node_tags: vec![],
             udp: true,
             upstreams: vec![],
+            relay_entries: true,
+            all_proxy: false,
         }
     }
+}
+fn is_true(value: &bool) -> bool {
+    *value
 }
 pub const MAX_UPSTREAMS: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +211,48 @@ pub(crate) fn normalize_host(raw: &str) -> Result<String> {
     ensure!(hostname(bare), "subscription host is not a valid hostname");
     Ok(bare.to_ascii_lowercase())
 }
+/// The address in front of `/sub/<token>` in the links the panel shows, for
+/// a domain kept for subscriptions: `https://` or `http://`, a host and an
+/// optional port, no path. Returned without a trailing slash.
+pub fn link_base(value: &str) -> Result<String> {
+    let value = value.trim().trim_end_matches('/');
+    let (scheme, authority) = value
+        .split_once("://")
+        .map(|(scheme, rest)| (scheme.to_ascii_lowercase(), rest))
+        .filter(|(scheme, _)| scheme == "https" || scheme == "http")
+        .context("a subscription link address starts with https:// or http://")?;
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if host.ends_with(']') || !host.contains(':') => (host, Some(port)),
+        _ => (authority, None),
+    };
+    let host = normalize_host(host)
+        .context("a subscription link address names a host and an optional port, no path")?;
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    Ok(match port {
+        None => format!("{scheme}://{host}"),
+        Some(port) => {
+            let port = port
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port != 0)
+                .context("the port of a subscription link address must be 1..65535")?;
+            format!("{scheme}://{host}:{port}")
+        }
+    })
+}
+/// What Shadowrocket's QR scanner adds as a subscription: the link in
+/// standard base64 after `sub://`, and the name it shows after `#`.
+pub fn shadowrocket_link(url: &str, name: &str) -> String {
+    format!(
+        "sub://{}#{}",
+        general_purpose::STANDARD.encode(url),
+        percent(name)
+    )
+}
 impl Template {
     pub fn validate(&self) -> Result<()> {
         if self.name_prefix.len() > 64 || self.name_prefix.chars().any(char::is_control) {
@@ -279,7 +334,10 @@ pub struct Settings {
     pub template: Template,
     /// Networks that may fetch the public link; empty allows every source.
     pub allow_sources: Vec<IpNet>,
+    /// One line for whoever manages the link, such as who it is for.
+    pub note: Option<String>,
 }
+pub const MAX_NOTE_CHARS: usize = 200;
 impl Settings {
     pub fn new(name: &str, format: Format, template: Template) -> Self {
         Self {
@@ -287,6 +345,7 @@ impl Settings {
             format,
             template,
             allow_sources: vec![],
+            note: None,
         }
     }
     pub fn validate(&self) -> Result<()> {
@@ -294,6 +353,12 @@ impl Settings {
         ensure!(
             self.allow_sources.len() <= MAX_ALLOW_SOURCES,
             "a subscription takes at most {MAX_ALLOW_SOURCES} allowed source networks"
+        );
+        ensure!(
+            self.note.as_deref().is_none_or(|note| {
+                note.chars().count() <= MAX_NOTE_CHARS && !note.chars().any(char::is_control)
+            }),
+            "a subscription note is one line of at most {MAX_NOTE_CHARS} characters"
         );
         Ok(())
     }
@@ -321,6 +386,8 @@ pub struct Subscription {
     pub previous_token_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_token_expires_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 impl Subscription {
     pub fn permits_source(&self, source: IpAddr) -> bool {
@@ -355,6 +422,7 @@ pub struct SubscriptionView {
     pub allow_sources: Vec<IpNet>,
     /// While set and in the future, the link before the last rotation still works.
     pub previous_token_expires_at_ms: Option<i64>,
+    pub note: Option<String>,
 }
 impl From<&Subscription> for SubscriptionView {
     fn from(value: &Subscription) -> Self {
@@ -373,6 +441,7 @@ impl From<&Subscription> for SubscriptionView {
                 .previous_token_hash
                 .as_ref()
                 .and(value.previous_token_expires_at_ms),
+            note: value.note.clone(),
         }
     }
 }
@@ -527,6 +596,10 @@ pub struct Rendered {
     /// Filled for public fetches; see [`Usage`].
     #[serde(skip)]
     pub usage: Usage,
+    /// The subscription's name, for public fetches: clients such as Clash
+    /// Verge name the imported profile after it.
+    #[serde(skip)]
+    pub title: Option<String>,
 }
 impl Rendered {
     /// Surge keeps a profile updated only while its first line names the URL
@@ -608,7 +681,7 @@ fn unique_names(entries: &mut [Entry]) {
         *seen += 1;
     }
 }
-fn clash(entries: &[Entry]) -> Result<String> {
+fn clash(entries: &[Entry], all_proxy: bool) -> Result<String> {
     use serde_yaml::{Mapping, Value};
     let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
     let groups = Groups::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
@@ -658,11 +731,15 @@ fn clash(entries: &[Entry]) -> Result<String> {
         .map(String::as_str)
         .chain([groups.main.as_str(), groups.via.as_str()])
         .collect();
-    let ai = free_name("AI", &taken);
-    let china = free_name(
-        "Mainland China",
-        &[taken.as_slice(), &[ai.as_str()]].concat(),
-    );
+    // The routing rules' groups, unless everything goes to the main group.
+    let split = (!all_proxy).then(|| {
+        let ai = free_name("AI", &taken);
+        let china = free_name(
+            "Mainland China",
+            &[taken.as_slice(), &[ai.as_str()]].concat(),
+        );
+        (ai, china)
+    });
     let group = |name: &str, members: Vec<&str>| {
         let mut group = Mapping::new();
         group.insert(Value::from("name"), Value::from(name));
@@ -677,19 +754,24 @@ fn clash(entries: &[Entry]) -> Result<String> {
     if lists.via_relay {
         proxy_groups.push(group(&groups.via, lists.relay));
     }
-    // AI services follow the main choice until the user picks a node for them.
-    proxy_groups.push(group(
-        &ai,
-        [&[groups.main.as_str()], lists.main.as_slice()].concat(),
-    ));
-    proxy_groups.push(group(&china, vec!["DIRECT", &groups.main]));
+    if let Some((ai, china)) = &split {
+        // AI services follow the main choice until the user picks a node for them.
+        proxy_groups.push(group(
+            ai,
+            [&[groups.main.as_str()], lists.main.as_slice()].concat(),
+        ));
+        proxy_groups.push(group(china, vec!["DIRECT", &groups.main]));
+    }
     let mut root = Mapping::new();
     root.insert(Value::from("proxies"), Value::Sequence(proxies));
     root.insert(Value::from("proxy-groups"), Value::Sequence(proxy_groups));
+    let split = split
+        .as_ref()
+        .map(|(ai, china)| (ai.as_str(), china.as_str()));
     root.insert(
         Value::from("rules"),
         Value::Sequence(
-            clash_rules(&groups.main, &ai, &china)
+            clash_rules(&groups.main, split)
                 .into_iter()
                 .map(Value::from)
                 .collect(),
@@ -774,30 +856,33 @@ const CHINA_DOMAINS: &[&str] = &[
 ];
 /// Rules for the Clash/mihomo profile, in rule types Shadowrocket also reads
 /// (no GEOSITE, no remote rule sets, so nothing needs downloading): local
-/// networks stay direct, AI services use their group, mainland China uses
-/// a group that defaults to direct, and the rest ends at the main group.
-fn clash_rules(main: &str, ai: &str, china: &str) -> Vec<String> {
+/// networks stay direct; with the `(ai, china)` groups, AI services use
+/// theirs and mainland China one that defaults to direct; the rest ends at
+/// the main group.
+fn clash_rules(main: &str, split: Option<(&str, &str)>) -> Vec<String> {
     let mut rules = vec!["DOMAIN-SUFFIX,local,DIRECT".to_owned()];
     rules.extend(
         PRIVATE_NETWORKS
             .iter()
             .map(|network| format!("{network},DIRECT,no-resolve")),
     );
-    rules.extend(
-        AI_DOMAINS
-            .iter()
-            .map(|domain| format!("DOMAIN-SUFFIX,{domain},{ai}")),
-    );
-    rules.extend(
-        CHINA_DOMAINS
-            .iter()
-            .map(|domain| format!("DOMAIN-SUFFIX,{domain},{china}")),
-    );
-    rules.push(format!("GEOIP,CN,{china}"));
+    if let Some((ai, china)) = split {
+        rules.extend(
+            AI_DOMAINS
+                .iter()
+                .map(|domain| format!("DOMAIN-SUFFIX,{domain},{ai}")),
+        );
+        rules.extend(
+            CHINA_DOMAINS
+                .iter()
+                .map(|domain| format!("DOMAIN-SUFFIX,{domain},{china}")),
+        );
+        rules.push(format!("GEOIP,CN,{china}"));
+    }
     rules.push(format!("MATCH,{main}"));
     rules
 }
-fn surge(entries: &[Entry]) -> Result<String> {
+fn surge(entries: &[Entry], all_proxy: bool) -> Result<String> {
     let mut names = Vec::with_capacity(entries.len());
     let mut counts = std::collections::HashMap::<String, usize>::new();
     for entry in entries {
@@ -880,6 +965,13 @@ fn surge(entries: &[Entry]) -> Result<String> {
             lists.relay.join(", ")
         ));
     }
+    if all_proxy {
+        out.push_str(&format!(
+            "[Rule]\nRULE-SET,SYSTEM,DIRECT\nRULE-SET,LAN,DIRECT\nFINAL,{},dns-failed\n",
+            groups.main
+        ));
+        return Ok(out);
+    }
     out.push_str(&format!(
         "{china} = select, DIRECT, {main}\n[Rule]\nRULE-SET,SYSTEM,DIRECT\nRULE-SET,LAN,DIRECT\n\
          DOMAIN-SUFFIX,cn,{china}\nGEOIP,CN,{china}\nFINAL,{main},dns-failed\n",
@@ -893,6 +985,11 @@ fn surge(entries: &[Entry]) -> Result<String> {
 /// silently disappearing from a preview.
 pub fn render(format: Format, template: &Template, candidates: &[Candidate]) -> Result<Rendered> {
     template.validate()?;
+    let candidates = if template.relay_entries {
+        candidates
+    } else {
+        &[]
+    };
     let mut entries = vec![];
     let mut skipped = vec![];
     for candidate in candidates {
@@ -1213,8 +1310,8 @@ pub fn render(format: Format, template: &Template, candidates: &[Candidate]) -> 
                 )?
             }
         }
-        Format::Clash => clash(&entries)?,
-        Format::Surge => surge(&entries)?,
+        Format::Clash => clash(&entries, template.all_proxy)?,
+        Format::Surge => surge(&entries, template.all_proxy)?,
         Format::V2ray => {
             let lines = entries.iter().map(uri).collect::<Result<Vec<_>>>()?;
             general_purpose::STANDARD.encode(lines.join("\n"))
@@ -1232,6 +1329,7 @@ pub fn render(format: Format, template: &Template, candidates: &[Candidate]) -> 
         skipped,
         format,
         usage: Usage::default(),
+        title: None,
     })
 }
 fn method_name(method: crate::shadowsocks::Method) -> String {
@@ -1377,10 +1475,8 @@ mod tests {
     fn renders_each_format_and_keeps_skipped_rules_visible() {
         let template = Template {
             name_prefix: "Relay ".into(),
-            host: None,
             node_tags: vec!["prod".into()],
-            udp: true,
-            upstreams: vec![],
+            ..Default::default()
         };
         let mut candidates = candidates();
         let mut plain = rule();
@@ -1479,6 +1575,31 @@ mod tests {
         let rendered = render(Format::V2ray, &Template::default(), &candidate).unwrap();
         assert!(rendered.entries.is_empty());
         assert!(rendered.skipped[0].reason.contains("wildcard"));
+
+        // A link address is a scheme, a host and a port at most.
+        for (input, expected) in [
+            ("HTTPS://Sub.Example.com/", "https://sub.example.com"),
+            ("http://203.0.113.5:8080", "http://203.0.113.5:8080"),
+            ("https://[2001:db8::1]:8443", "https://[2001:db8::1]:8443"),
+            ("https://[2001:db8::1]", "https://[2001:db8::1]"),
+        ] {
+            assert_eq!(link_base(input).unwrap(), expected, "{input}");
+        }
+        for input in [
+            "sub.example.com",
+            "ftp://sub.example.com",
+            "https://sub.example.com/path",
+            "https://user@sub.example.com",
+            "https://sub.example.com:0",
+            "https://sub.example.com:70000",
+            "https://",
+        ] {
+            assert!(link_base(input).is_err(), "{input}");
+        }
+        assert_eq!(
+            shadowrocket_link("https://sub.example.com/sub/rsub_1", "张三 iPhone"),
+            "sub://aHR0cHM6Ly9zdWIuZXhhbXBsZS5jb20vc3ViL3JzdWJfMQ==#%E5%BC%A0%E4%B8%89%20iPhone"
+        );
     }
 
     #[test]
@@ -1787,6 +1908,73 @@ mod tests {
             links.content.starts_with("ss://")
                 && links.content.ends_with("@hk.example.net:8388#HK%20SS")
         );
+
+        // A subscription of only the user's own nodes leaves the owner's
+        // relay rules out; a proxy that needs them is skipped and says why.
+        let mut upstreams = front_and_exit();
+        upstreams.push(Upstream {
+            name: "Office".into(),
+            via: Via::Relay,
+            ..upstreams[0].clone()
+        });
+        let own_only = Template {
+            upstreams,
+            relay_entries: false,
+            ..Default::default()
+        };
+        let rendered = render(Format::Clash, &own_only, &candidates()).unwrap();
+        let names: Vec<&str> = rendered.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["HK SS", "US home"]);
+        assert_eq!(rendered.skipped.len(), 1);
+        assert_eq!(rendered.skipped[0].rule_name, "Office");
+        assert!(rendered.skipped[0].reason.contains("relay"));
+        assert_eq!(
+            render(Format::Clash, &Template::default(), &candidates())
+                .unwrap()
+                .entries
+                .len(),
+            1,
+            "relay entries stay in by default"
+        );
+
+        // Everything through the proxy: local networks stay direct, nothing
+        // else is split off.
+        let all = Template {
+            all_proxy: true,
+            ..template.clone()
+        };
+        let parsed: serde_yaml::Value =
+            serde_yaml::from_str(&render(Format::Clash, &all, &[]).unwrap().content).unwrap();
+        let groups: Vec<&str> = parsed["proxy-groups"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|g| g["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(groups, ["Relay"]);
+        let rules: Vec<&str> = parsed["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|r| r.as_str().unwrap())
+            .collect();
+        assert_eq!(rules.first(), Some(&"DOMAIN-SUFFIX,local,DIRECT"));
+        assert!(rules.contains(&"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"));
+        assert_eq!(rules.last(), Some(&"MATCH,Relay"));
+        assert!(
+            rules.iter().all(|r| r.ends_with(",DIRECT")
+                || r.ends_with(",no-resolve")
+                || *r == "MATCH,Relay"),
+            "{rules:?}"
+        );
+        let surge = render(Format::Surge, &all, &[]).unwrap().content;
+        assert!(
+            surge.ends_with(
+                "[Rule]\nRULE-SET,SYSTEM,DIRECT\nRULE-SET,LAN,DIRECT\nFINAL,Relay,dns-failed\n"
+            ),
+            "{surge}"
+        );
+        assert!(!surge.contains("Mainland China"), "{surge}");
     }
 
     #[test]

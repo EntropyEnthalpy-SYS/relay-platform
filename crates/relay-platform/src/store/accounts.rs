@@ -138,7 +138,10 @@ pub struct UserSummary {
     /// Upload and download bytes/second across every node, if limited.
     pub upload_bytes_per_sec: Option<u64>,
     pub download_bytes_per_sec: Option<u64>,
+    /// What administrators wrote to tell accounts apart, such as who uses it.
+    pub note: Option<String>,
 }
+pub const MAX_USER_NOTE: usize = 200;
 
 impl Store {
     /// Re-checks the caller's password for sensitive account changes, outside the store lock.
@@ -242,7 +245,7 @@ impl Store {
     }
     pub fn users(&self, actor: &Actor) -> Result<Vec<UserSummary>> {
         let conn = self.0.lock().unwrap();
-        let mut q = conn.prepare("SELECT u.id,u.tenant_id,u.username,u.role,u.disabled,COALESCE(json_extract(m.value,'$.enabled'),0),CAST(r.value AS INTEGER),CAST(up.value AS INTEGER),CAST(down.value AS INTEGER) FROM users u LEFT JOIN metadata m ON m.key='user_mfa:'||u.id LEFT JOIN metadata r ON r.key='user_rate:'||u.id LEFT JOIN metadata up ON up.key='user_rate_upload:'||u.id LEFT JOIN metadata down ON down.key='user_rate_download:'||u.id WHERE (?1='system_admin' OR u.tenant_id=?2) ORDER BY u.username")?;
+        let mut q = conn.prepare("SELECT u.id,u.tenant_id,u.username,u.role,u.disabled,COALESCE(json_extract(m.value,'$.enabled'),0),CAST(r.value AS INTEGER),CAST(up.value AS INTEGER),CAST(down.value AS INTEGER),n.value FROM users u LEFT JOIN metadata m ON m.key='user_mfa:'||u.id LEFT JOIN metadata r ON r.key='user_rate:'||u.id LEFT JOIN metadata up ON up.key='user_rate_upload:'||u.id LEFT JOIN metadata down ON down.key='user_rate_download:'||u.id LEFT JOIN metadata n ON n.key='user_note:'||u.id WHERE (?1='system_admin' OR u.tenant_id=?2) ORDER BY u.username")?;
         Ok(
             q.query_map(params![actor.role.as_str(), actor.tenant_id], |r| {
                 Ok(UserSummary {
@@ -252,6 +255,7 @@ impl Store {
                     rate_bytes_per_sec: r.get(6)?,
                     upload_bytes_per_sec: r.get(7)?,
                     download_bytes_per_sec: r.get(8)?,
+                    note: r.get(9)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?,
@@ -435,6 +439,34 @@ impl Store {
         Ok(disabled)
     }
 
+    /// Sets or, with `None` or blank, clears an account's note. The note is
+    /// one line for administrators; it grants nothing.
+    pub fn set_user_note(&self, actor: &Actor, user_id: &str, note: Option<&str>) -> Result<()> {
+        let note = note.map(str::trim).filter(|note| !note.is_empty());
+        if note.is_some_and(|note| {
+            note.chars().count() > MAX_USER_NOTE || note.chars().any(char::is_control)
+        }) {
+            return reject(
+                400,
+                format!("a user note is one line of at most {MAX_USER_NOTE} characters"),
+            );
+        }
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        let target = accounts::require_user_manager(&tx, actor, user_id)?;
+        let key = format!("user_note:{}", target.id);
+        match note {
+            Some(note) => tx.execute(
+                "INSERT INTO metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![key, note],
+            )?,
+            None => tx.execute("DELETE FROM metadata WHERE key=?1", [&key])?,
+        };
+        audit(&tx, &actor.id, "user.note", &target.id, "{}")?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Deletes an account only after its owned rules and subscriptions are
     /// removed; this avoids silently orphaning tenant resources. Sessions,
     /// API tokens, MFA material and rate metadata are removed atomically.
@@ -491,12 +523,13 @@ impl Store {
         }
         accounts::end_credentials(&tx, &target.id)?;
         tx.execute(
-            "DELETE FROM metadata WHERE key IN (?1,?2,?3,?4)",
+            "DELETE FROM metadata WHERE key IN (?1,?2,?3,?4,?5)",
             params![
                 format!("user_mfa:{}", target.id),
                 format!("user_rate:{}", target.id),
                 format!("user_rate_upload:{}", target.id),
-                format!("user_rate_download:{}", target.id)
+                format!("user_rate_download:{}", target.id),
+                format!("user_note:{}", target.id)
             ],
         )?;
         tx.execute("DELETE FROM users WHERE id=?1", [&target.id])?;

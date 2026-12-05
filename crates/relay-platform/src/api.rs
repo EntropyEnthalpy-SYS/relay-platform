@@ -467,6 +467,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/users/{user}/disabled",
             axum::routing::put(set_user_disabled),
         )
+        .route(
+            "/api/v1/users/{user}/note",
+            axum::routing::put(set_user_note),
+        )
         .route("/api/v1/users/{user}", delete(delete_user))
         .route(
             "/api/v1/users/{user}/rate",
@@ -481,6 +485,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/subscriptions",
             get(subscriptions).post(create_subscription),
+        )
+        .route(
+            "/api/v1/subscriptions/settings",
+            get(subscription_settings).put(set_subscription_settings),
         )
         .route(
             "/api/v1/subscriptions/{id}",
@@ -1798,6 +1806,23 @@ async fn set_user_disabled(
     .await?;
     Ok(Json(serde_json::json!({"disabled": disabled})))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UserNote {
+    note: Option<String>,
+}
+async fn set_user_note(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Path(user): Path<String>,
+    Json(input): Json<UserNote>,
+) -> ApiResult<serde_json::Value> {
+    database(state.store, move |db| {
+        db.set_user_note(&actor, &user, input.note.as_deref())
+    })
+    .await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
 async fn delete_user(
     State(state): State<AppState>,
     axum::Extension(actor): axum::Extension<Actor>,
@@ -2896,6 +2921,8 @@ struct NewSubscription {
     user_id: Option<String>,
     #[serde(default)]
     allow_sources: Vec<ipnet::IpNet>,
+    #[serde(default)]
+    note: Option<String>,
 }
 /// The editable settings; omitted `template` and `allow_sources` are reset
 /// to their defaults, an omitted `expires_in_days` keeps the expiry.
@@ -2910,6 +2937,9 @@ struct SubscriptionUpdate {
     expires_in_days: Option<u32>,
     #[serde(default)]
     allow_sources: Vec<ipnet::IpNet>,
+    /// Omitted or blank clears the note.
+    #[serde(default)]
+    note: Option<String>,
 }
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2931,23 +2961,93 @@ async fn subscriptions(
 async fn create_subscription(
     State(state): State<AppState>,
     axum::Extension(actor): axum::Extension<Actor>,
+    headers: HeaderMap,
     Json(input): Json<NewSubscription>,
 ) -> ApiResult<serde_json::Value> {
-    let (subscription, token) = database(state.store, move |db| {
-        db.create_subscription(
+    let (subscription, token, base) = database(state.store, move |db| {
+        let (subscription, token) = db.create_subscription(
             &actor,
             input.user_id.as_deref(),
             Settings {
                 allow_sources: input.allow_sources,
+                note: input.note,
                 ..Settings::new(&input.name, input.format, input.template)
             },
             input.expires_in_days,
-        )
+        )?;
+        Ok((subscription, token, db.subscription_link_base()?))
     })
     .await?;
-    Ok(Json(
-        serde_json::json!({"subscription": subscription, "token": token}),
-    ))
+    issued_subscription(subscription, token, base, &headers)
+}
+/// A new token with the link built from it: on the configured link address,
+/// else on the address this request came to, and Shadowrocket's form of it
+/// as a QR code.
+fn issued_subscription(
+    subscription: crate::subscription::SubscriptionView,
+    token: String,
+    base: Option<String>,
+    headers: &HeaderMap,
+) -> ApiResult<serde_json::Value> {
+    let Some(base) = base.or_else(|| request_origin(headers)) else {
+        return Ok(Json(
+            serde_json::json!({"subscription": subscription, "token": token}),
+        ));
+    };
+    let url = format!("{base}/sub/{token}");
+    let shadowrocket = crate::subscription::shadowrocket_link(&url, &subscription.name);
+    let qr = qrcode::QrCode::new(shadowrocket.as_bytes())
+        .map_err(|e| ApiError(anyhow::anyhow!("QR encoding failed: {e}")))?
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(240, 240)
+        .build();
+    Ok(Json(serde_json::json!({
+        "subscription": subscription,
+        "token": token,
+        "url": url,
+        "shadowrocket_url": shadowrocket,
+        "qr_svg": qr,
+    })))
+}
+/// `scheme://host` the client used, as the HTTPS reverse proxy forwards it.
+fn request_origin(headers: &HeaderMap) -> Option<String> {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .filter(|host| {
+            !host.is_empty()
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+        })?;
+    let scheme = match headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+    {
+        Some("https") => "https",
+        _ => "http",
+    };
+    Some(format!("{scheme}://{host}"))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubscriptionSettings {
+    link_base: Option<String>,
+}
+async fn subscription_settings(State(state): State<AppState>) -> ApiResult<serde_json::Value> {
+    let base = database(state.store, |db| db.subscription_link_base()).await?;
+    Ok(Json(serde_json::json!({ "link_base": base })))
+}
+async fn set_subscription_settings(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Json(input): Json<SubscriptionSettings>,
+) -> ApiResult<serde_json::Value> {
+    let base = database(state.store, move |db| {
+        db.set_subscription_link_base(&actor, input.link_base.as_deref())
+    })
+    .await?;
+    Ok(Json(serde_json::json!({ "link_base": base })))
 }
 async fn subscription(
     State(state): State<AppState>,
@@ -2971,6 +3071,7 @@ async fn update_subscription(
                 &id,
                 Settings {
                     allow_sources: input.allow_sources,
+                    note: input.note,
                     ..Settings::new(&input.name, input.format, input.template)
                 },
                 input.expires_in_days,
@@ -2985,6 +3086,7 @@ async fn rotate_subscription(
     State(state): State<AppState>,
     axum::Extension(actor): axum::Extension<Actor>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> ApiResult<serde_json::Value> {
     let input: Rotation = if body.iter().all(u8::is_ascii_whitespace) {
@@ -2995,13 +3097,12 @@ async fn rotate_subscription(
             message: format!("invalid rotation request: {error}"),
         })?
     };
-    let (subscription, token) = database(state.store, move |db| {
-        db.rotate_subscription(&actor, &id, input.grace_minutes)
+    let (subscription, token, base) = database(state.store, move |db| {
+        let (subscription, token) = db.rotate_subscription(&actor, &id, input.grace_minutes)?;
+        Ok((subscription, token, db.subscription_link_base()?))
     })
     .await?;
-    Ok(Json(
-        serde_json::json!({"subscription": subscription, "token": token}),
-    ))
+    issued_subscription(subscription, token, base, &headers)
 }
 async fn delete_subscription(
     State(state): State<AppState>,
@@ -3033,26 +3134,8 @@ async fn public_subscription(
         }
         .into());
     }
-    // The address the client used, as the HTTPS reverse proxy forwards it. The
-    // response only reaches someone who already holds the token.
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .filter(|host| {
-            !host.is_empty()
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
-        })
-        .map(str::to_owned);
-    let scheme = match headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-    {
-        Some("https") => "https",
-        _ => "http",
-    };
-    let url = host.map(|host| format!("{scheme}://{host}/sub/{token}"));
+    // The response only reaches someone who already holds the token.
+    let url = request_origin(&headers).map(|origin| format!("{origin}/sub/{token}"));
     let source = client_address(peer, &headers);
     let mut rendered = database(state.store, move |db| {
         db.render_public_subscription(&token, source)
@@ -3082,6 +3165,22 @@ async fn public_subscription(
             .headers_mut()
             .insert("subscription-userinfo", value);
     }
+    // Clash Verge names the imported profile after the file name and
+    // refreshes it at this interval, in hours.
+    if let Some(title) = &rendered.title {
+        let disposition = format!(
+            "attachment; filename*=UTF-8''{}",
+            crate::subscription::percent(title)
+        );
+        if let Ok(value) = HeaderValue::from_str(&disposition) {
+            response
+                .headers_mut()
+                .insert(header::CONTENT_DISPOSITION, value);
+        }
+    }
+    response
+        .headers_mut()
+        .insert("profile-update-interval", HeaderValue::from_static("24"));
     Ok(response)
 }
 

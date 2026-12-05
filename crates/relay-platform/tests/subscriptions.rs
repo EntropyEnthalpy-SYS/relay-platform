@@ -121,6 +121,16 @@ async fn subscriptions_are_scoped_rotated_and_rendered_without_a_session() {
         ),
         403
     );
+    // Every user's links carry the link address, so only system
+    // administrators set it.
+    assert_eq!(
+        rejection(
+            store
+                .set_subscription_link_base(&tenant_admin, Some("https://sub.example.com"))
+                .unwrap_err()
+        ),
+        403
+    );
     assert_eq!(
         rejection(
             store
@@ -294,7 +304,8 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
             "name": "phone",
             "format": "clash",
             "template": {"name_prefix": "Relay "},
-            "expires_in_days": 30
+            "expires_in_days": 30,
+            "note": "  Alice · 年付  "
         }))
         .send()
         .await
@@ -304,6 +315,20 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
         .unwrap();
     let token = created["token"].as_str().unwrap().to_owned();
     let id = created["subscription"]["id"].as_str().unwrap().to_owned();
+    // The new link comes back whole, on the address the panel was reached
+    // at, with Shadowrocket's form of it for the QR code.
+    let shadowrocket = |url: &str, name: &str| {
+        use base64::Engine as _;
+        format!(
+            "sub://{}#{name}",
+            base64::engine::general_purpose::STANDARD.encode(url)
+        )
+    };
+    let url = format!("{origin}/sub/{token}");
+    assert_eq!(created["url"], url.as_str());
+    assert_eq!(created["shadowrocket_url"], shadowrocket(&url, "phone"));
+    assert!(created["qr_svg"].as_str().unwrap().contains("<svg"));
+    assert_eq!(created["subscription"]["note"], "Alice · 年付");
     let response = client
         .get(format!("{origin}/sub/{token}"))
         .send()
@@ -314,6 +339,12 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
         response.headers()["content-type"],
         "text/yaml; charset=utf-8"
     );
+    // Clash Verge names the profile after the subscription.
+    assert_eq!(
+        response.headers()["content-disposition"],
+        "attachment; filename*=UTF-8''phone"
+    );
+    assert_eq!(response.headers()["profile-update-interval"], "24");
     let body = response.text().await.unwrap();
     let yaml: serde_yaml::Value = serde_yaml::from_str(&body).unwrap();
     assert_eq!(yaml["proxies"][0]["server"], "edge.example.com");
@@ -373,6 +404,53 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
         "a host that cannot be written into the line leaves the profile unmanaged"
     );
 
+    // A domain kept for subscriptions replaces that address in new links.
+    let link_base = |body: Value, bearer: &str| {
+        client
+            .put(format!("{origin}/api/v1/subscriptions/settings"))
+            .bearer_auth(bearer)
+            .json(&body)
+            .send()
+    };
+    assert_eq!(
+        link_base(json!({"link_base": "https://sub.example.com"}), &read_token)
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    for invalid in [
+        "sub.example.com",
+        "https://sub.example.com/sub",
+        "ftp://sub.example.com",
+    ] {
+        assert_eq!(
+            link_base(json!({ "link_base": invalid }), &session)
+                .await
+                .unwrap()
+                .status(),
+            400,
+            "{invalid}"
+        );
+    }
+    let saved: Value = link_base(json!({"link_base": "HTTPS://Sub.Example.com/"}), &session)
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved["link_base"], "https://sub.example.com");
+    let read: Value = client
+        .get(format!("{origin}/api/v1/subscriptions/settings"))
+        .bearer_auth(&read_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read["link_base"], "https://sub.example.com");
+
     let rotated: Value = client
         .post(format!("{origin}/api/v1/subscriptions/{id}/rotate"))
         .bearer_auth(&session)
@@ -384,6 +462,16 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
         .unwrap();
     let fresh = rotated["token"].as_str().unwrap().to_owned();
     assert_ne!(fresh, token);
+    let url = format!("https://sub.example.com/sub/{fresh}");
+    assert_eq!(rotated["url"], url.as_str());
+    assert_eq!(rotated["shadowrocket_url"], shadowrocket(&url, "phone"));
+    let cleared: Value = link_base(json!({"link_base": null}), &session)
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cleared["link_base"], Value::Null);
     assert_eq!(
         client
             .get(format!("{origin}/sub/{token}"))
