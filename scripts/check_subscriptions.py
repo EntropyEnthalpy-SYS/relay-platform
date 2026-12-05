@@ -179,7 +179,9 @@ def main():
                     assert proxy['type'] == 'ss' and proxy['server'] == 'edge.example.com' and proxy['port'] == 9000, proxy
                     assert proxy['cipher'] == '2022-blake3-aes-256-gcm' and proxy['udp'] is True, proxy
                     assert config['proxy-groups'][0]['proxies'][0] == proxy['name'], config
-                    assert config['rules'] == ['MATCH,Relay'], config
+                    rules = config['rules']
+                    assert rules[0] == 'DOMAIN-SUFFIX,local,DIRECT' and rules[-2:] == ['GEOIP,CN,Mainland China', 'MATCH,Relay'], rules
+                    assert 'IP-CIDR,192.168.0.0/16,DIRECT,no-resolve' in rules and 'DOMAIN-SUFFIX,openai.com,AI' in rules, rules
                 elif format_name == 'surge':
                     text = raw.decode()
                     assert '[Proxy]' in text and 'edge.example.com, 9000' in text, text[:300]

@@ -871,11 +871,13 @@ async fn mihomo_client(
     // (hub/executor.ApplyConfig), silently closing requests until OnRunning.
     // Probe a fixture-only DIRECT echo route, not the protocol under test, so
     // readiness retries cannot hide an authentication or protocol failure.
+    // The profile sends loopback destinations direct; the fixture's echo
+    // targets are on loopback, so only the readiness port stays direct here.
     let readiness = tcp_echo().await;
-    document["rules"].as_array_mut().unwrap().insert(
-        0,
-        format!("DST-PORT,{},DIRECT", readiness.address.port()).into(),
-    );
+    document["rules"] = json!([
+        format!("DST-PORT,{},DIRECT", readiness.address.port()),
+        "MATCH,Relay"
+    ]);
     // Some QUIC clients initialize before mihomo loads its custom CA list.
     // Pin our owned certificate instead; verification stays enabled.
     if matches!(

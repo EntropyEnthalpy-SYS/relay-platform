@@ -56,10 +56,30 @@ pub enum UpstreamKind {
     Socks5,
     Shadowsocks,
 }
-/// A proxy the user already has, exported as a client entry that dials it
-/// through the relay entries (mihomo `dialer-proxy`, sing-box `detour`,
-/// Surge `underlying-proxy`). The relay nodes only see an ordinary
-/// connection to `server:port`.
+/// How a client reaches an upstream's server.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Via {
+    /// Through this subscription's relay entries (the `Relay entry` group),
+    /// as every upstream did before `via` existed.
+    #[default]
+    Relay,
+    /// Straight from the client, like any other node. Other upstreams can
+    /// ride it.
+    Direct,
+    /// Through another upstream of the same subscription, by name: client →
+    /// that upstream → this one → site.
+    Proxy(String),
+}
+impl Via {
+    fn is_relay(&self) -> bool {
+        *self == Self::Relay
+    }
+}
+/// A proxy the user already has, exported as a client entry. The client
+/// builds any chain itself (mihomo and Shadowrocket `dialer-proxy`, sing-box
+/// `detour`, Surge `underlying-proxy`); relay nodes on the way only see an
+/// ordinary connection to `server:port`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Upstream {
@@ -75,12 +95,33 @@ pub struct Upstream {
     /// Shadowsocks only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<crate::shadowsocks::Method>,
+    #[serde(default, skip_serializing_if = "Via::is_relay")]
+    pub via: Via,
+    /// From then on the proxy is left out of the subscription, for example
+    /// when a rented address ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<i64>,
 }
 impl Upstream {
     fn validate(&self) -> Result<()> {
         ensure!(
             label(&self.name, 64),
             "upstream proxy names must be 1..64 bytes without surrounding whitespace or control characters"
+        );
+        // Clients reserve these policy names; a proxy named like one breaks the profile.
+        ensure!(
+            ![
+                "DIRECT",
+                "REJECT",
+                "REJECT-DROP",
+                "PASS",
+                "COMPATIBLE",
+                "GLOBAL"
+            ]
+            .iter()
+            .any(|reserved| reserved.eq_ignore_ascii_case(&self.name)),
+            "upstream proxy name “{}” is reserved by proxy clients",
+            self.name
         );
         normalize_host(&self.server)?;
         ensure!(self.port != 0, "upstream proxy port must be 1..65535");
@@ -185,7 +226,44 @@ impl Template {
                 "upstream proxy names must be unique"
             );
         }
+        for upstream in &self.upstreams {
+            let mut current = upstream;
+            let mut hops = 0;
+            while let Via::Proxy(front) = &current.via {
+                let Some(next) = self.upstreams.iter().find(|u| &u.name == front) else {
+                    bail!(
+                        "upstream proxy “{}” dials through “{front}”, which is not one of this subscription's proxies",
+                        current.name
+                    );
+                };
+                hops += 1;
+                ensure!(
+                    hops <= self.upstreams.len() && next.name != upstream.name,
+                    "upstream proxy “{}” dials through itself in a loop",
+                    upstream.name
+                );
+                current = next;
+            }
+        }
         Ok(())
+    }
+    /// How many proxies a client passes before reaching `upstream`'s own
+    /// server, counting only this template's proxies. Validated templates
+    /// have no loops.
+    fn depth(&self, upstream: &Upstream) -> usize {
+        let mut current = upstream;
+        let mut depth = 0;
+        while let Via::Proxy(front) = &current.via {
+            let Some(next) = self.upstreams.iter().find(|u| &u.name == front) else {
+                break;
+            };
+            if depth > self.upstreams.len() {
+                break;
+            }
+            depth += 1;
+            current = next;
+        }
+        depth
     }
 }
 
@@ -345,9 +423,15 @@ pub struct Entry {
     pub method: String,
     pub password: String,
     pub udp: bool,
-    /// An upstream proxy that clients reach through the relay entries.
+    /// An upstream proxy that clients reach through another entry or the
+    /// relay entries.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub chained: bool,
+    /// The entry a chained proxy dials through; absent for the relay entries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    #[serde(skip)]
+    front: Option<Front>,
     #[serde(skip)]
     udp_over_tcp: bool,
     #[serde(skip)]
@@ -357,6 +441,14 @@ pub struct Entry {
     /// A managed gateway, rendered as a Surge line or a share link.
     #[serde(skip)]
     gateway: Option<crate::gateway::Config>,
+}
+/// What a chained upstream dials through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Front {
+    /// The `Relay entry` group.
+    Relay,
+    /// Another entry, by index; renderers use that entry's name in their format.
+    Entry(usize),
 }
 /// Client configs share one namespace for proxies and groups.
 fn free_name(base: &str, taken: &[&str]) -> String {
@@ -379,19 +471,44 @@ impl Groups {
         Self { main, via }
     }
 }
-fn selection<'a>(entries: &'a [Entry], names: &'a [String]) -> (Vec<&'a str>, Vec<&'a str>) {
-    let chained = entries.iter().zip(names).filter(|(e, _)| e.chained);
-    let front: Vec<&str> = entries
-        .iter()
-        .zip(names)
-        .filter(|(e, _)| !e.chained)
-        .map(|(_, n)| n.as_str())
-        .collect();
-    let main = chained
-        .map(|(_, n)| n.as_str())
-        .chain(front.iter().copied())
-        .collect();
-    (main, front)
+/// Entry names by role, in the order clients list them.
+struct Selection<'a> {
+    /// Proxies that ride another entry first, so the user's chains stay
+    /// the default, then the user's own direct proxies, then relay entries.
+    main: Vec<&'a str>,
+    /// Entries the client dials itself: the user's direct proxies, then
+    /// relay entries.
+    dialed: Vec<&'a str>,
+    relay: Vec<&'a str>,
+    /// Whether any proxy rides the `Relay entry` group.
+    via_relay: bool,
+}
+fn selection<'a>(entries: &'a [Entry], names: &'a [String]) -> Selection<'a> {
+    let pick = |keep: fn(&Entry) -> bool| -> Vec<&'a str> {
+        entries
+            .iter()
+            .zip(names)
+            .filter(|(e, _)| keep(e))
+            .map(|(_, n)| n.as_str())
+            .collect()
+    };
+    let chained = pick(|e| e.front.is_some());
+    let own = pick(|e| e.upstream.is_some() && e.front.is_none());
+    let relay = pick(|e| e.upstream.is_none());
+    Selection {
+        main: [chained.as_slice(), &own, &relay].concat(),
+        dialed: [own.as_slice(), &relay].concat(),
+        relay,
+        via_relay: entries.iter().any(|e| e.front == Some(Front::Relay)),
+    }
+}
+/// The name a chained entry's dial field takes in a format whose entry
+/// names are `names`.
+fn front_name<'a>(entry: &Entry, names: &'a [String], groups: &'a Groups) -> Option<&'a str> {
+    match entry.front? {
+        Front::Relay => Some(&groups.via),
+        Front::Entry(index) => Some(&names[index]),
+    }
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Skipped {
@@ -529,12 +646,23 @@ fn clash(entries: &[Entry]) -> Result<String> {
             proxy.insert(Value::from("udp-over-tcp"), Value::from(true));
             proxy.insert(Value::from("udp-over-tcp-version"), Value::from(2));
         }
-        if entry.chained {
-            proxy.insert(Value::from("dialer-proxy"), Value::from(groups.via.clone()));
+        // mihomo and Shadowrocket both read this from a Clash profile.
+        if let Some(front) = front_name(entry, &names, &groups) {
+            proxy.insert(Value::from("dialer-proxy"), Value::from(front));
         }
         proxies.push(Value::Mapping(proxy));
     }
-    let (main, front) = selection(entries, &names);
+    let lists = selection(entries, &names);
+    let taken: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .chain([groups.main.as_str(), groups.via.as_str()])
+        .collect();
+    let ai = free_name("AI", &taken);
+    let china = free_name(
+        "Mainland China",
+        &[taken.as_slice(), &[ai.as_str()]].concat(),
+    );
     let group = |name: &str, members: Vec<&str>| {
         let mut group = Mapping::new();
         group.insert(Value::from("name"), Value::from(name));
@@ -545,18 +673,129 @@ fn clash(entries: &[Entry]) -> Result<String> {
         );
         Value::Mapping(group)
     };
-    let mut proxy_groups = vec![group(&groups.main, main)];
-    if entries.iter().any(|e| e.chained) {
-        proxy_groups.push(group(&groups.via, front));
+    let mut proxy_groups = vec![group(&groups.main, lists.main.clone())];
+    if lists.via_relay {
+        proxy_groups.push(group(&groups.via, lists.relay));
     }
+    // AI services follow the main choice until the user picks a node for them.
+    proxy_groups.push(group(
+        &ai,
+        [&[groups.main.as_str()], lists.main.as_slice()].concat(),
+    ));
+    proxy_groups.push(group(&china, vec!["DIRECT", &groups.main]));
     let mut root = Mapping::new();
     root.insert(Value::from("proxies"), Value::Sequence(proxies));
     root.insert(Value::from("proxy-groups"), Value::Sequence(proxy_groups));
     root.insert(
         Value::from("rules"),
-        Value::Sequence(vec![Value::from(format!("MATCH,{}", groups.main))]),
+        Value::Sequence(
+            clash_rules(&groups.main, &ai, &china)
+                .into_iter()
+                .map(Value::from)
+                .collect(),
+        ),
     );
     Ok(serde_yaml::to_string(&Value::Mapping(root))?)
+}
+const PRIVATE_NETWORKS: &[&str] = &[
+    "IP-CIDR,127.0.0.0/8",
+    "IP-CIDR,10.0.0.0/8",
+    "IP-CIDR,172.16.0.0/12",
+    "IP-CIDR,192.168.0.0/16",
+    "IP-CIDR,100.64.0.0/10",
+    "IP-CIDR,169.254.0.0/16",
+    "IP-CIDR6,::1/128",
+    "IP-CIDR6,fc00::/7",
+    "IP-CIDR6,fe80::/10",
+];
+/// Chat assistants and their sign-in and file domains, so they can use a
+/// node of their own, such as a residential exit.
+const AI_DOMAINS: &[&str] = &[
+    "openai.com",
+    "chatgpt.com",
+    "oaistatic.com",
+    "oaiusercontent.com",
+    "sora.com",
+    "anthropic.com",
+    "claude.ai",
+    "claude.com",
+    "claudeusercontent.com",
+    "gemini.google.com",
+    "aistudio.google.com",
+    "generativelanguage.googleapis.com",
+    "notebooklm.google.com",
+    "perplexity.ai",
+    "x.ai",
+    "grok.com",
+    "copilot.microsoft.com",
+    "poe.com",
+];
+/// Large mainland sites outside `.cn`, matched before `GEOIP,CN` so they
+/// need no DNS lookup on the device.
+const CHINA_DOMAINS: &[&str] = &[
+    "cn",
+    "baidu.com",
+    "bdstatic.com",
+    "qq.com",
+    "tencent.com",
+    "wechat.com",
+    "taobao.com",
+    "tmall.com",
+    "alipay.com",
+    "alicdn.com",
+    "aliyun.com",
+    "jd.com",
+    "360buyimg.com",
+    "bilibili.com",
+    "hdslb.com",
+    "weibo.com",
+    "163.com",
+    "126.com",
+    "netease.com",
+    "zhihu.com",
+    "zhimg.com",
+    "douyin.com",
+    "douyinpic.com",
+    "toutiao.com",
+    "xiaohongshu.com",
+    "xhscdn.com",
+    "meituan.com",
+    "pinduoduo.com",
+    "kuaishou.com",
+    "iqiyi.com",
+    "youku.com",
+    "mi.com",
+    "xiaomi.com",
+    "csdn.net",
+    "ctrip.com",
+    "amap.com",
+    "douban.com",
+    "sohu.com",
+];
+/// Rules for the Clash/mihomo profile, in rule types Shadowrocket also reads
+/// (no GEOSITE, no remote rule sets, so nothing needs downloading): local
+/// networks stay direct, AI services use their group, mainland China uses
+/// a group that defaults to direct, and the rest ends at the main group.
+fn clash_rules(main: &str, ai: &str, china: &str) -> Vec<String> {
+    let mut rules = vec!["DOMAIN-SUFFIX,local,DIRECT".to_owned()];
+    rules.extend(
+        PRIVATE_NETWORKS
+            .iter()
+            .map(|network| format!("{network},DIRECT,no-resolve")),
+    );
+    rules.extend(
+        AI_DOMAINS
+            .iter()
+            .map(|domain| format!("DOMAIN-SUFFIX,{domain},{ai}")),
+    );
+    rules.extend(
+        CHINA_DOMAINS
+            .iter()
+            .map(|domain| format!("DOMAIN-SUFFIX,{domain},{china}")),
+    );
+    rules.push(format!("GEOIP,CN,{china}"));
+    rules.push(format!("MATCH,{main}"));
+    rules
 }
 fn surge(entries: &[Entry]) -> Result<String> {
     let mut names = Vec::with_capacity(entries.len());
@@ -618,24 +857,28 @@ fn surge(entries: &[Entry]) -> Result<String> {
             ),
         };
         out.push_str(&format!("{name} = {protocol}, udp-relay={}", entry.udp));
-        if entry.chained {
-            out.push_str(&format!(", underlying-proxy={}", groups.via));
+        if let Some(front) = front_name(entry, &names, &groups) {
+            out.push_str(&format!(", underlying-proxy={front}"));
         }
         out.push('\n');
     }
-    let (main, front) = selection(entries, &names);
+    let lists = selection(entries, &names);
     // The user's chained proxies come first, so they stay the default; without
-    // them the default is the fastest relay entry.
-    let chained = &main[..main.len() - front.len()];
-    let front = front.join(", ");
+    // them the default is the fastest entry the client dials itself.
+    let chained = &lists.main[..lists.main.len() - lists.dialed.len()];
+    let dialed = lists.dialed.join(", ");
     let choices = [chained, &[auto.as_str(), fallback.as_str()]].concat();
     out.push_str(&format!(
-        "[Proxy Group]\n{} = select, {}, {front}\n{auto} = url-test, {front}\n{fallback} = fallback, {front}\n",
+        "[Proxy Group]\n{} = select, {}, {dialed}\n{auto} = url-test, {dialed}\n{fallback} = fallback, {dialed}\n",
         groups.main,
         choices.join(", ")
     ));
-    if !chained.is_empty() {
-        out.push_str(&format!("{} = select, {front}\n", groups.via));
+    if lists.via_relay {
+        out.push_str(&format!(
+            "{} = select, {}\n",
+            groups.via,
+            lists.relay.join(", ")
+        ));
     }
     out.push_str(&format!(
         "{china} = select, DIRECT, {main}\n[Rule]\nRULE-SET,SYSTEM,DIRECT\nRULE-SET,LAN,DIRECT\n\
@@ -737,6 +980,8 @@ pub fn render(format: Format, template: &Template, candidates: &[Candidate]) -> 
                 udp_over_tcp: false,
                 outbound,
                 chained: false,
+                via: None,
+                front: None,
                 upstream: None,
                 gateway: Some(gateway.clone()),
             });
@@ -835,39 +1080,66 @@ pub fn render(format: Format, template: &Template, candidates: &[Candidate]) -> 
                 udp_over_tcp: template.udp && shadowsocks.udp_over_tcp,
                 outbound: None,
                 chained: false,
+                via: None,
+                front: None,
                 upstream: None,
                 gateway: None,
             });
         }
     }
     let relay_entries = entries.len();
-    for upstream in &template.upstreams {
+    let now = now_ms();
+    // Fronts before the proxies that ride them, so each proxy knows whether
+    // its front made it in. A proxy whose front is left out is left out too,
+    // never dialed directly instead.
+    let mut order: Vec<&Upstream> = template.upstreams.iter().collect();
+    order.sort_by_key(|upstream| template.depth(upstream));
+    let mut placed = std::collections::HashMap::<&str, usize>::new();
+    for upstream in order {
         let skip = |reason: &str| Skipped {
             rule_id: format!("upstream:{}", upstream.name),
             rule_name: upstream.name.clone(),
             reason: reason.into(),
         };
-        if !matches!(format, Format::SingBox | Format::Clash | Format::Surge) {
-            skipped.push(skip(
-                "this format cannot express a proxy chain; use sing_box, Clash/mihomo or Surge",
-            ));
-            continue;
-        }
-        if relay_entries == 0 {
-            skipped.push(skip("no relay node entry to connect through"));
-            continue;
-        }
-        if format == Format::Surge
+        let front = match &upstream.via {
+            Via::Direct => None,
+            Via::Relay => Some(Front::Relay),
+            Via::Proxy(name) => match placed.get(name.as_str()) {
+                Some(&index) => Some(Front::Entry(index)),
+                None => {
+                    skipped.push(skip(&format!(
+                        "dials through “{name}”, which is left out of this subscription"
+                    )));
+                    continue;
+                }
+            },
+        };
+        let lists_links = matches!(format, Format::V2ray | Format::Shadowrocket);
+        let reason = if upstream.expires_at_ms.is_some_and(|end| end <= now) {
+            Some("this proxy has expired")
+        } else if front.is_some() && lists_links {
+            Some(
+                "this format cannot express a proxy chain; use Clash/mihomo (Clash Verge and Shadowrocket both read it), sing_box or Surge",
+            )
+        } else if upstream.kind == UpstreamKind::Socks5 && lists_links {
+            Some("this format lists Shadowsocks links only; use Clash/mihomo, sing_box or Surge")
+        } else if front == Some(Front::Relay) && relay_entries == 0 {
+            Some("no relay node entry to connect through")
+        } else if format == Format::Surge
             && [&upstream.username, &upstream.password]
                 .into_iter()
                 .flatten()
                 .any(|value| value.contains(','))
         {
-            skipped.push(skip(
-                "Surge cannot represent a comma in the upstream username or password",
-            ));
+            Some("Surge cannot represent a comma in the upstream username or password")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            skipped.push(skip(reason));
             continue;
         }
+        placed.insert(&upstream.name, entries.len());
         entries.push(Entry {
             name: upstream.name.clone(),
             host: normalize_host(&upstream.server)?,
@@ -878,7 +1150,9 @@ pub fn render(format: Format, template: &Template, candidates: &[Candidate]) -> 
                 .unwrap_or_else(|| "socks5".into()),
             password: upstream.password.clone().unwrap_or_default(),
             udp: template.udp,
-            chained: true,
+            chained: front.is_some(),
+            via: None,
+            front,
             udp_over_tcp: false,
             outbound: None,
             upstream: Some(upstream.clone()),
@@ -886,6 +1160,11 @@ pub fn render(format: Format, template: &Template, candidates: &[Candidate]) -> 
         });
     }
     unique_names(&mut entries);
+    for index in 0..entries.len() {
+        if let Some(Front::Entry(front)) = entries[index].front {
+            entries[index].via = Some(entries[front].name.clone());
+        }
+    }
     let content_type = match format {
         Format::Clash => "text/yaml; charset=utf-8",
         Format::SingBox => "application/json; charset=utf-8",
@@ -911,8 +1190,8 @@ pub fn render(format: Format, template: &Template, candidates: &[Candidate]) -> 
                 if !entry.udp { value["network"] = "tcp".into(); }
                 else if entry.udp_over_tcp { value["udp_over_tcp"] = serde_json::json!({"enabled":true,"version":2}); }
                 // A detour replaces every other dial field, udp_fragment included.
-                else if !entry.chained { value["udp_fragment"] = true.into(); }
-                if entry.chained { value["detour"] = groups.via.clone().into(); }
+                else if entry.front.is_none() { value["udp_fragment"] = true.into(); }
+                if let Some(front) = front_name(entry, &names, &groups) { value["detour"] = front.into(); }
                 value
             })).collect();
             if entries.is_empty() {
@@ -920,13 +1199,13 @@ pub fn render(format: Format, template: &Template, candidates: &[Candidate]) -> 
                     &serde_json::json!({"outbounds":[],"route":{"rules":[{"action":"reject"}]}}),
                 )?
             } else {
-                let (main, front) = selection(&entries, &names);
+                let lists = selection(&entries, &names);
                 outbounds.push(
-                    serde_json::json!({"type":"selector","tag":groups.main,"outbounds":main}),
+                    serde_json::json!({"type":"selector","tag":groups.main,"outbounds":lists.main}),
                 );
-                if entries.iter().any(|e| e.chained) {
+                if lists.via_relay {
                     outbounds.push(
-                        serde_json::json!({"type":"selector","tag":groups.via,"outbounds":front}),
+                        serde_json::json!({"type":"selector","tag":groups.via,"outbounds":lists.relay}),
                     );
                 }
                 serde_json::to_string_pretty(
@@ -1237,6 +1516,8 @@ mod tests {
                 username: Some("alice".into()),
                 password: Some("s3cret".into()),
                 method: None,
+                via: Via::Relay,
+                expires_at_ms: None,
             },
             // Named like the default group, so the groups have to move aside.
             Upstream {
@@ -1247,6 +1528,8 @@ mod tests {
                 username: None,
                 password: Some("pw".into()),
                 method: Some(crate::shadowsocks::Method::Aes256Gcm),
+                via: Via::Relay,
+                expires_at_ms: None,
             },
         ]
     }
@@ -1288,7 +1571,8 @@ mod tests {
                 .map(|v| v.as_str().unwrap().to_owned())
                 .collect()
         };
-        let main = parsed["rules"][0]
+        let rules = parsed["rules"].as_sequence().unwrap();
+        let main = rules[rules.len() - 1]
             .as_str()
             .unwrap()
             .strip_prefix("MATCH,")
@@ -1355,6 +1639,254 @@ mod tests {
                 .iter()
                 .all(|s| s.reason.contains("no relay node entry"))
         );
+    }
+
+    /// The user's own Shadowsocks server as the front and a SOCKS5 exit that
+    /// clients reach through it: client → front → exit → site.
+    fn front_and_exit() -> Vec<Upstream> {
+        vec![
+            // Listed first, so the default has to come from the chain, not the order.
+            Upstream {
+                name: "US home".into(),
+                kind: UpstreamKind::Socks5,
+                server: "198.51.100.20".into(),
+                port: 1080,
+                username: Some("user".into()),
+                password: Some("socks-pass".into()),
+                method: None,
+                via: Via::Proxy("HK SS".into()),
+                expires_at_ms: None,
+            },
+            Upstream {
+                name: "HK SS".into(),
+                kind: UpstreamKind::Shadowsocks,
+                server: "hk.example.net".into(),
+                port: 8388,
+                username: None,
+                password: Some("ss-pass".into()),
+                method: Some(crate::shadowsocks::Method::Aes256Gcm),
+                via: Via::Direct,
+                expires_at_ms: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn own_proxies_chain_through_each_other_without_relay_entries() {
+        let template = Template {
+            upstreams: front_and_exit(),
+            ..Default::default()
+        };
+        let clash = render(Format::Clash, &template, &[]).unwrap();
+        assert!(clash.skipped.is_empty(), "{:?}", clash.skipped);
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&clash.content).unwrap();
+        let proxy = |name: &str| {
+            parsed["proxies"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .find(|p| p["name"] == name)
+                .unwrap()
+                .clone()
+        };
+        let (exit, front) = (proxy("US home"), proxy("HK SS"));
+        assert_eq!(
+            (&exit["type"], &exit["server"], &exit["port"]),
+            (&"socks5".into(), &"198.51.100.20".into(), &1080.into())
+        );
+        assert_eq!(exit["dialer-proxy"], "HK SS");
+        assert!(
+            front.get("dialer-proxy").is_none(),
+            "the front is dialed directly"
+        );
+        assert_eq!(
+            (&front["type"], &front["cipher"]),
+            (&"ss".into(), &"aes-256-gcm".into())
+        );
+        let groups = parsed["proxy-groups"].as_sequence().unwrap();
+        let members = |name: &str| -> Vec<&str> {
+            groups
+                .iter()
+                .find(|g| g["name"] == name)
+                .unwrap_or_else(|| panic!("no group {name}"))["proxies"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect()
+        };
+        assert_eq!(
+            members("Relay"),
+            ["US home", "HK SS"],
+            "the chain is the default"
+        );
+        assert_eq!(members("AI"), ["Relay", "US home", "HK SS"]);
+        assert_eq!(members("Mainland China"), ["DIRECT", "Relay"]);
+        assert!(
+            groups.iter().all(|g| g["name"] != "Relay entry"),
+            "no proxy rides the relay entries"
+        );
+        let rules: Vec<&str> = parsed["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|r| r.as_str().unwrap())
+            .collect();
+        assert!(rules.contains(&"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"));
+        assert!(rules.contains(&"DOMAIN-SUFFIX,chatgpt.com,AI"));
+        let china = rules
+            .iter()
+            .position(|r| *r == "GEOIP,CN,Mainland China")
+            .unwrap();
+        assert!(
+            rules
+                .iter()
+                .position(|r| *r == "DOMAIN-SUFFIX,cn,Mainland China")
+                .unwrap()
+                < china
+        );
+        assert_eq!(rules.last(), Some(&"MATCH,Relay"));
+        assert_eq!(
+            clash
+                .entries
+                .iter()
+                .find(|e| e.chained)
+                .unwrap()
+                .via
+                .as_deref(),
+            Some("HK SS")
+        );
+
+        let sing = render(Format::SingBox, &template, &[]).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&sing.content).unwrap();
+        let outbounds = json["outbounds"].as_array().unwrap();
+        let tagged = |tag: &str| outbounds.iter().find(|o| o["tag"] == tag).unwrap();
+        assert_eq!(tagged("US home")["detour"], "HK SS");
+        assert!(tagged("HK SS").get("detour").is_none());
+        assert_eq!(tagged("HK SS")["udp_fragment"], true);
+
+        let surge = render(Format::Surge, &template, &[]).unwrap();
+        for line in [
+            "\nUS home = socks5, 198.51.100.20, 1080, user, socks-pass, udp-relay=true, underlying-proxy=HK SS\n",
+            "\nHK SS = ss, hk.example.net, 8388, encrypt-method=aes-256-gcm, password=ss-pass, udp-relay=true\n",
+            "\nRelay = select, US home, Auto, Fallback, HK SS\nAuto = url-test, HK SS\nFallback = fallback, HK SS\nMainland China",
+        ] {
+            assert!(surge.content.contains(line), "{line}\n{}", surge.content);
+        }
+
+        // Share-link lists keep the front as a node of its own and say why the exit is missing.
+        for format in [Format::V2ray, Format::Shadowrocket] {
+            let rendered = render(format, &template, &[]).unwrap();
+            assert_eq!(rendered.entries.len(), 1);
+            assert_eq!(rendered.entries[0].name, "HK SS");
+            assert_eq!(rendered.skipped.len(), 1);
+            assert!(rendered.skipped[0].reason.contains("proxy chain"));
+        }
+        let links = render(Format::Shadowrocket, &template, &[]).unwrap();
+        assert!(
+            links.content.starts_with("ss://")
+                && links.content.ends_with("@hk.example.net:8388#HK%20SS")
+        );
+    }
+
+    #[test]
+    fn a_chain_follows_its_front_through_renames_and_drops_with_it() {
+        // The front is named like a relay entry, so it is renamed; the exit
+        // has to name the renamed entry, not the relay entry.
+        let mut upstreams = front_and_exit();
+        upstreams[1].name = "edge · Tokyo".into();
+        upstreams[0].via = Via::Proxy("edge · Tokyo".into());
+        let template = Template {
+            upstreams,
+            ..Default::default()
+        };
+        let clash = render(Format::Clash, &template, &candidates()).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&clash.content).unwrap();
+        let proxies = parsed["proxies"].as_sequence().unwrap();
+        let exit = proxies.iter().find(|p| p["name"] == "US home").unwrap();
+        assert_eq!(exit["dialer-proxy"], "edge · Tokyo #2");
+        assert!(proxies.iter().any(|p| p["name"] == "edge · Tokyo #2"
+            && p["type"] == "ss"
+            && p["server"] == "hk.example.net"));
+
+        // An expired front takes its riders with it instead of exposing them.
+        let mut expired = template.clone();
+        expired.upstreams[1].expires_at_ms = Some(1);
+        let rendered = render(Format::Clash, &expired, &candidates()).unwrap();
+        assert_eq!(rendered.entries.len(), 1, "only the relay entry is left");
+        let reasons: Vec<(&str, &str)> = rendered
+            .skipped
+            .iter()
+            .map(|s| (s.rule_name.as_str(), s.reason.as_str()))
+            .collect();
+        assert_eq!(reasons.len(), 2, "{reasons:?}");
+        assert_eq!(reasons[0], ("edge · Tokyo", "this proxy has expired"));
+        assert!(reasons[1].0 == "US home" && reasons[1].1.contains("left out"));
+        let mut later = template.clone();
+        later.upstreams[1].expires_at_ms = Some(now_ms() + 86_400_000);
+        assert_eq!(
+            render(Format::Clash, &later, &candidates())
+                .unwrap()
+                .entries
+                .len(),
+            3
+        );
+
+        // Surge cannot carry a comma in a credential: the front drops there, so does the exit.
+        let mut comma = template;
+        comma.upstreams[1].password = Some("pa,ss".into());
+        let surge = render(Format::Surge, &comma, &candidates()).unwrap();
+        assert_eq!(surge.skipped.len(), 2);
+        assert!(!surge.content.contains("US home"));
+        assert_eq!(
+            render(Format::Clash, &comma, &candidates())
+                .unwrap()
+                .skipped
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn chain_settings_are_validated_and_stored_compactly() {
+        let parsed: Template = serde_json::from_value(serde_json::json!({"upstreams": [
+            {"name": "Exit", "type": "socks5", "server": "198.51.100.20", "port": 1080, "via": {"proxy": "Front"}},
+            {"name": "Front", "type": "shadowsocks", "server": "hk.example.net", "port": 8388,
+             "method": "aes-256-gcm", "password": "pw", "via": "direct", "expires_at_ms": 1798761600000i64},
+            {"name": "Legacy", "type": "socks5", "server": "203.0.113.1", "port": 1080},
+        ]}))
+        .unwrap();
+        parsed.validate().unwrap();
+        assert_eq!(parsed.upstreams[0].via, Via::Proxy("Front".into()));
+        assert_eq!(
+            parsed.upstreams[2].via,
+            Via::Relay,
+            "records without via keep riding the relay"
+        );
+        let stored = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(
+            stored["upstreams"][0]["via"],
+            serde_json::json!({"proxy": "Front"})
+        );
+        assert_eq!(stored["upstreams"][1]["via"], "direct");
+        assert!(stored["upstreams"][2].get("via").is_none());
+        assert!(stored["upstreams"][2].get("expires_at_ms").is_none());
+
+        let invalid = |change: fn(&mut Vec<Upstream>)| {
+            let mut upstreams = front_and_exit();
+            change(&mut upstreams);
+            Template {
+                upstreams,
+                ..Default::default()
+            }
+            .validate()
+            .map_err(|error| format!("{error:#}"))
+            .unwrap_err()
+        };
+        assert!(invalid(|u| u[0].via = Via::Proxy("Nowhere".into())).contains("not one of"));
+        assert!(invalid(|u| u[1].via = Via::Proxy("HK SS".into())).contains("loop"));
+        assert!(invalid(|u| u[1].via = Via::Proxy("US home".into())).contains("loop"));
+        assert!(invalid(|u| u[1].name = "direct".into()).contains("reserved"));
     }
 
     #[test]
