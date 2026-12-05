@@ -512,6 +512,16 @@ impl Store {
             );
         }
         if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key GLOB 'subscription_pool:*' AND json_extract(value,'$.owner_id')=?1)",
+            [&target.id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return reject(
+                409,
+                "delete this user's pool proxies before deleting the account",
+            );
+        }
+        if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM metadata WHERE key GLOB 'federation_grant:*' AND json_extract(value,'$.user_id')=?1)",
             [&target.id],
             |r| r.get::<_, bool>(0),

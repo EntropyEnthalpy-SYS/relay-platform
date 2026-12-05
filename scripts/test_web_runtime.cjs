@@ -74,27 +74,34 @@ for (const link of ['http://h:1', 'socks5://h', 'socks5://h:70000', 'ss://YWVzLT
 // The subscription form edits a link in place and rotation can keep the old link for a grace period.
 async function subscriptionDialogs() {
   class Node {
-    constructor(tag, text = '') { Object.assign(this, { tag, textContent: text, children: [], value: '', classList: { toggle() {} }, firstChild: { nodeValue: text } }); }
+    constructor(tag, text = '') { Object.assign(this, { tag, textContent: text, children: [], value: '', listeners: {}, classList: { toggle() {} }, firstChild: { nodeValue: text } }); }
     append(...items) { for (const item of items) if (item && typeof item === 'object') { item.parentElement = this; this.children.push(item); } }
     replaceChildren(...items) { this.children = []; this.append(...items); }
-    addEventListener() {} remove() {} closest() { return this.parentElement || this; }
+    addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
+    fire(type) { for (const listener of this.listeners[type] || []) listener(); }
+    setAttribute() {} remove() {} closest() { return this.parentElement || this; }
     inputs() { return this.children.flatMap(c => [...(c.name ? [c] : []), ...c.inputs()]); }
   }
+  // The pool lists a front, an exit and a spare exit, in the server's name order.
+  const pool = [
+    { id: 'p-ss', name: 'HK SS', type: 'shadowsocks', server: 'hk.example', port: 8388, method: 'aes-256-gcm', password: 'pw', used_by: [], other_uses: 0 },
+    { id: 'p-office', name: 'Office', type: 'socks5', server: 'office.example', port: 1080, used_by: [], other_uses: 0 },
+    { id: 'p-socks', name: 'US home', type: 'socks5', server: '198.51.100.20', port: 1080, username: 'u', password: 'p', used_by: [], other_uses: 0 }];
   const calls = []; let handler, form;
   const context = {
-    state: { actor: { id: 'admin', role: 'system_admin' } }, Date, roleNames: {}, MAX_UPSTREAMS: 8, shadowsocksMethods: [['aes-256-gcm', 'aes-256-gcm']],
+    state: { actor: { id: 'admin', role: 'system_admin' } }, Date, roleNames: {}, shadowsocksMethods: [['aes-256-gcm', 'aes-256-gcm']],
     translate: text => text, msg: (parts, ...values) => parts.reduce((out, part, i) => out + values[i - 1] + part),
     el: (tag, text) => new Node(tag, text), button: text => new Node('button', text),
     field(parent, name, text, value = '', type = 'text', required = true) { const label = new Node('label', text), input = new Node('input'); Object.assign(input, { name, type, required, value: String(value ?? '') }); label.append(input); parent.append(label); return input; },
     select(parent, name, text, options, value) { return context.field(parent, name, text, value ?? options[0][0], 'select'); },
     textarea(parent, name, text, value = '') { return context.field(parent, name, text, value, 'textarea', false); },
     submit(value, _label, callback) { form = value; handler = callback; }, modal() {}, notify() {}, $: () => ({ close() {} }),
-    api: async (path, options) => { calls.push([path, options]); return path === '/users' ? [] : { token: 'rsub_new', subscription: { name: 'phone', previous_token_expires_at_ms: null } }; },
+    api: async (path, options) => { calls.push([path, options]); return path === '/users' ? [] : path === '/subscriptions/pool' ? pool : { token: 'rsub_new', subscription: { name: 'phone', previous_token_expires_at_ms: null } }; },
     renderSubscriptions: async () => {}, showSubscriptionToken() {}, timestamp: String, subscriptionFormats: { clash: 'Clash', sing_box: 'sing-box' },
     number: (data, key) => data.get(key) === '' || data.get(key) === null ? null : Number(data.get(key)),
   };
   vm.createContext(context);
-  vm.runInContext(['parseUpstreamLink', 'endOfDay', 'dayOf', 'upstreamEditor', 'subscriptionSources', 'subscriptionForm', 'rotateSubscription'].map(definition).join('\n') + '\nthis.edit = subscriptionForm; this.rotate = rotateSubscription;', context);
+  vm.runInContext(['parseUpstreamLink', 'endOfDay', 'dayOf', 'upstreamFields', 'viaOptions', 'upstreamEditor', 'proxyAddress', 'proxyKind', 'poolPicker', 'subscriptionSources', 'subscriptionForm', 'rotateSubscription'].map(definition).join('\n') + '\nthis.edit = subscriptionForm; this.rotate = rotateSubscription;', context);
   const send = async (changes = {}) => { const values = new Map(form.inputs().map(i => [i.name, i.value])); for (const [k, v] of Object.entries(changes)) values.set(k, v); await handler({ get: k => values.has(k) ? values.get(k) : null }); return calls.at(-1); };
   const item = { id: 's1', name: 'phone', format: 'clash', allow_sources: ['203.0.113.0/24'], template: { name_prefix: 'Relay ', host: 'edge.example', node_tags: ['prod', 'hk'], udp: false, upstreams: [{ name: 'Home', type: 'socks5', server: 'home.example', port: 1080, username: 'a', password: 'b' }] } };
   await context.edit(item);
@@ -135,10 +142,43 @@ async function subscriptionDialogs() {
   inputs().get('upstream-via-1').value = '';
   await assert.rejects(send(), /US home/);
 
-  // A new link carries only the nodes entered in it, under no product name.
+  // Stored picks keep their order and choices, including a proxy another
+  // administrator picked that this one cannot see.
+  const picked = { id: 's3', name: 'Bob', format: 'clash', allow_sources: [], template: { name_prefix: '', host: null, node_tags: [], udp: true, relay_entries: false, pool: [
+    { id: 'p-socks', via: { proxy: 'p-ss' } }, { id: 'hidden', via: 'direct' }, { id: 'p-ss', via: 'direct' }] } };
+  await context.edit(picked);
+  assert.ok(!inputs().has('upstream-name-1'));
+  [, options] = await send();
+  assert.deepEqual(JSON.parse(JSON.stringify(options.body)), { name: 'Bob', format: 'clash', template: picked.template, allow_sources: [] });
+  // Taking out the front leaves the exit to be chosen again, never direct.
+  inputs().get('pick-p-ss').checked = false; inputs().get('pick-p-ss').fire('change');
+  await assert.rejects(send(), /US home/);
+
+  // A new link carries only the pool proxies ticked in it, under no product name.
   await context.edit();
   assert.equal(inputs().get('relay_entries').value, 'no'); assert.equal(inputs().get('prefix').value, '');
-  await assert.rejects(send({ name: 'tablet' }), /至少添加一个节点/);
+  assert.ok(!inputs().has('upstream-name-1'), 'new links do not write proxies in');
+  await assert.rejects(send({ name: 'tablet' }), /至少勾选一个节点/);
+  const tick = (id, on = true) => { inputs().get(`pick-${id}`).checked = on; inputs().get(`pick-${id}`).fire('change'); };
+  // A SOCKS5 exit ticked before its front starts direct, then rides the first ticked Shadowsocks proxy.
+  tick('p-socks');
+  assert.deepEqual(JSON.parse(JSON.stringify((await send({ name: 'tablet' }))[1].body.template.pool)), [{ id: 'p-socks', via: 'direct' }]);
+  tick('p-ss'); tick('p-office');
+  [, options] = await send({ name: 'tablet' });
+  assert.deepEqual(JSON.parse(JSON.stringify(options.body.template.pool)), [
+    { id: 'p-ss', via: 'direct' }, { id: 'p-office', via: { proxy: 'p-ss' } }, { id: 'p-socks', via: { proxy: 'p-ss' } }], 'picks follow the pool order');
+  assert.ok(!('upstreams' in options.body.template));
+  // A way in chosen by hand stays, and a front taken out leaves its rider to be chosen again.
+  inputs().get('pick-via-p-office').value = 'direct'; inputs().get('pick-via-p-office').fire('change');
+  tick('p-ss', false); tick('p-ss');
+  [, options] = await send({ name: 'tablet' });
+  assert.deepEqual(JSON.parse(JSON.stringify(options.body.template.pool)).find(pick => pick.id === 'p-office'), { id: 'p-office', via: 'direct' });
+  inputs().get('pick-via-p-socks').value = 'pick:p-office'; inputs().get('pick-via-p-socks').fire('change');
+  tick('p-office', false);
+  await assert.rejects(send({ name: 'tablet' }), /US home/);
+  inputs().get('pick-via-p-socks').value = 'relay';
+  await assert.rejects(send({ name: 'tablet' }), /面板中转节点/);
+  tick('p-socks', false);
   [path, options] = await send({ name: 'tablet', relay_entries: 'yes' });
   assert.equal(path, '/subscriptions'); assert.equal(options.method, 'POST');
   assert.equal(options.body.template.name_prefix, '');
@@ -149,11 +189,33 @@ async function subscriptionDialogs() {
   assert.equal(path, '/subscriptions/s1/rotate'); assert.deepEqual({ ...options.body }, { grace_minutes: 15 });
   [, options] = await send({ grace_minutes: '' });
   assert.deepEqual({ ...options.body }, { grace_minutes: 0 });
+
+  // The pool: an edit sends the proxy without a way in, a pasted list goes
+  // in whole with names the pool has numbered, and one bad line stops it.
+  let asked;
+  Object.assign(context, { renderPool: async () => {}, confirmAction: async question => { asked = question; return true; } });
+  vm.runInContext(['poolNodeForm', 'importPoolNodes', 'deletePoolNode'].map(definition).join('\n') + '\nthis.poolForm = poolNodeForm; this.importPool = importPoolNodes; this.deletePool = deletePoolNode;', context);
+  context.poolForm(pool[2]);
+  [path, options] = await send();
+  assert.equal(path, '/subscriptions/pool/p-socks'); assert.equal(options.method, 'PUT');
+  assert.deepEqual({ ...options.body }, { name: 'US home', type: 'socks5', server: '198.51.100.20', port: 1080, username: 'u', password: 'p' });
+  const pasted = links.socks5Link({ username: 'a', password: 'b' }, 'hk2.example', 1080, 'HK SS');
+  context.importPool(pool);
+  await assert.rejects(send({ links: `${pasted}\nhttp://h:1` }), /第 2 行/);
+  [path, options] = await send({ links: `${pasted}\n\n${pasted}` });
+  assert.equal(path, '/subscriptions/pool'); assert.equal(options.method, 'POST');
+  assert.deepEqual([...options.body.nodes.map(node => node.name)], ['HK SS 2', 'HK SS 3']);
+  // A proxy in use is deleted only after a confirmation that names its users.
+  await context.deletePool({ id: 'p-ss', name: 'HK SS', used_by: [{ id: 's3', name: 'Bob', riders: ['US home'] }], other_uses: 1 });
+  assert.equal(calls.at(-1)[0], '/subscriptions/pool/p-ss?force=true');
+  assert.ok(asked.includes('使用：Bob、另外 1 个') && asked.includes('US home'), asked);
+  await context.deletePool({ id: 'p-office', name: 'Office', used_by: [], other_uses: 0 });
+  assert.equal(calls.at(-1)[0], '/subscriptions/pool/p-office');
 }
 
 (async () => {
   await subscriptionDialogs();
-  const pages = [['renderOverview', 'overview'], ['renderNodes', 'nodes'], ['renderTemplates', 'templates'], ['renderSubscriptions', 'subscriptions'], ['renderUsage', 'usage'], ['renderUsers', 'users'], ['renderAccount', 'account'], ['renderAudit', 'audit'], ['renderAlerts', 'alerts'], ['renderCapabilities', 'capabilities'], ['renderFeatures', 'features'], ['renderBudgets', 'budgets'], ['renderRecovery', 'recovery'], ['renderTopology', 'topology'], ['renderRules', 'rules'], ['renderHealth', 'health'], ['renderTickets', 'tickets'], ['renderCommerce', 'commerce'], ['renderAnnouncements', 'announcements'], ['renderDns', 'dns'], ['renderFirewall', 'firewall']];
+  const pages = [['renderOverview', 'overview'], ['renderNodes', 'nodes'], ['renderTemplates', 'templates'], ['renderSubscriptions', 'subscriptions'], ['renderPool', 'pool'], ['renderUsage', 'usage'], ['renderUsers', 'users'], ['renderAccount', 'account'], ['renderAudit', 'audit'], ['renderAlerts', 'alerts'], ['renderCapabilities', 'capabilities'], ['renderFeatures', 'features'], ['renderBudgets', 'budgets'], ['renderRecovery', 'recovery'], ['renderTopology', 'topology'], ['renderRules', 'rules'], ['renderHealth', 'health'], ['renderTickets', 'tickets'], ['renderCommerce', 'commerce'], ['renderAnnouncements', 'announcements'], ['renderDns', 'dns'], ['renderFirewall', 'firewall']];
   for (const [name, view] of pages) {
     for (const transition of ['navigation', 'logout', 'account change']) await lateResponse(name, view, transition);
   }

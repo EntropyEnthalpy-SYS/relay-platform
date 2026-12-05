@@ -204,11 +204,42 @@ def main():
                 assert response.status == 200
             assert request(origin, '/sub/' + new)[0] == 401
 
+            # Own proxies go into the pool once; a link picks them, and a
+            # change in the pool reaches it on the next fetch.
+            front_proxy = {'name': 'HK SS', 'type': 'shadowsocks', 'server': 'hk.example.net', 'port': 8388,
+                           'method': 'aes-256-gcm', 'password': 'ss-pass'}
+            status, pool = json_request(origin, '/api/v1/subscriptions/pool', {'nodes': [
+                front_proxy,
+                {'name': 'US home', 'type': 'socks5', 'server': '198.51.100.20', 'port': 1080,
+                 'username': 'user', 'password': 'socks-pass'},
+            ]}, session)
+            assert status == 200 and len(pool) == 2, pool
+            front, exit_proxy = pool[0]['id'], pool[1]['id']
+            status, own = json_request(origin, '/api/v1/subscriptions', {
+                'name': 'own', 'format': 'clash', 'expires_in_days': 30,
+                'template': {'relay_entries': False, 'pool': [
+                    {'id': exit_proxy, 'via': {'proxy': front}}, {'id': front, 'via': 'direct'}]},
+            }, session)
+            assert status == 200, own
+
+            def own_proxies():
+                import yaml
+                status, _, raw = request(origin, '/sub/' + own['token'])
+                assert status == 200, raw[:200]
+                return {proxy['name']: proxy for proxy in yaml.safe_load(raw)['proxies']}
+            proxies = own_proxies()
+            assert set(proxies) == {'HK SS', 'US home'} and proxies['US home']['dialer-proxy'] == 'HK SS', proxies
+            status, _ = json_request(origin, f'/api/v1/subscriptions/pool/{front}',
+                                     {**front_proxy, 'server': 'hk2.example.net'}, session, method='PUT')
+            assert status == 200
+            assert own_proxies()['HK SS']['server'] == 'hk2.example.net'
+
             summary = {
                 'binary': binary.name,
                 'formats': results,
                 'preview_skipped': preview['skipped'],
                 'rotation': {'old_status': 401, 'new_status_before_delete': 200, 'after_delete': 401},
+                'pool': {'chain': 'US home through HK SS', 'pool_change_reached_link': True},
             }
             text = json.dumps(summary, indent=2, sort_keys=True)
             print(text)

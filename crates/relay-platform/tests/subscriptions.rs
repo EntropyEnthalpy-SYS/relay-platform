@@ -453,14 +453,34 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
         .await
         .unwrap();
     assert_eq!(read["link_base"], "https://sub.example.com");
-    // A subscription of the owner's own nodes, fetched through that domain,
+    // The owner's own proxies go into the pool once, as a pasted list...
+    let pool: Value = client
+        .post(format!("{origin}/api/v1/subscriptions/pool"))
+        .bearer_auth(&session)
+        .json(&json!({"nodes": [
+            {"name": "HK SS", "type": "shadowsocks", "server": "hk.example.net", "port": 8388,
+             "method": "aes-256-gcm", "password": "ss-pass"},
+            {"name": "US home", "type": "socks5", "server": "198.51.100.20", "port": 1080}]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let (front, exit) = (pool[0]["id"].clone(), pool[1]["id"].clone());
+    // ...and a subscription picks them, fetched through that domain. It
     // shows nothing of the panel in any format or header: not the relay
     // node the owner also has, not the panel's address, not the product.
-    let own = json!({"relay_entries": false, "upstreams": [
-        {"name": "HK SS", "type": "shadowsocks", "server": "hk.example.net", "port": 8388,
-         "method": "aes-256-gcm", "password": "ss-pass", "via": "direct"},
-        {"name": "US home", "type": "socks5", "server": "198.51.100.20", "port": 1080,
-         "via": {"proxy": "HK SS"}}]});
+    let own = json!({"relay_entries": false, "pool": [
+        {"id": exit, "via": {"proxy": front}}, {"id": front, "via": "direct"}]});
+    let fetch_own = |token: String| {
+        client
+            .get(format!("{origin}/sub/{token}"))
+            .header("host", "sub.example.com")
+            .header("x-forwarded-proto", "https")
+            .send()
+    };
+    let mut clash_token = String::new();
     for format in ["clash", "sing_box", "surge", "v2ray", "shadowrocket"] {
         let created: Value = client
             .post(format!("{origin}/api/v1/subscriptions"))
@@ -472,16 +492,11 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
             .json()
             .await
             .unwrap();
-        let response = client
-            .get(format!(
-                "{origin}/sub/{}",
-                created["token"].as_str().unwrap()
-            ))
-            .header("host", "sub.example.com")
-            .header("x-forwarded-proto", "https")
-            .send()
-            .await
-            .unwrap();
+        let token = created["token"].as_str().unwrap().to_owned();
+        if format == "clash" {
+            clash_token = token.clone();
+        }
+        let response = fetch_own(token).await.unwrap();
         assert_eq!(response.status(), 200, "{format}");
         let headers = format!("{:?}", response.headers()).to_lowercase();
         let mut body = response.text().await.unwrap();
@@ -505,6 +520,43 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
             );
         }
     }
+    // The pool says where each proxy is used. One in use is deleted only
+    // when confirmed, and a change to it reaches every link that picks it.
+    let listed: Value = client
+        .get(format!("{origin}/api/v1/subscriptions/pool"))
+        .bearer_auth(&session)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed[0]["used_by"].as_array().unwrap().len(), 5);
+    assert_eq!(listed[0]["used_by"][0]["riders"], json!(["US home"]));
+    let front_url = format!(
+        "{origin}/api/v1/subscriptions/pool/{}",
+        front.as_str().unwrap()
+    );
+    let refused = client
+        .delete(&front_url)
+        .bearer_auth(&session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 409);
+    let moved = client
+        .put(&front_url)
+        .bearer_auth(&session)
+        .json(
+            &json!({"name": "HK SS", "type": "shadowsocks", "server": "hk2.example.net",
+                      "port": 8388, "method": "aes-256-gcm", "password": "ss-pass"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(moved.status(), 200);
+    let profile = fetch_own(clash_token).await.unwrap().text().await.unwrap();
+    assert!(profile.contains("server: hk2.example.net"), "{profile}");
 
     let rotated: Value = client
         .post(format!("{origin}/api/v1/subscriptions/{id}/rotate"))
@@ -732,6 +784,225 @@ fn editing_keeps_the_token_and_changes_what_clients_receive() {
         .unwrap();
     assert_eq!(managed.owner_id, carol.id);
     assert_eq!(store.subscription(&admin, &view.id).unwrap().name, "phone");
+}
+
+#[test]
+fn pool_proxies_are_picked_by_reference_and_deleted_only_when_confirmed() {
+    use subscription::{Format, PoolPick, Settings, Template, Upstream, Via};
+    let (_temp, store, admin) = controller();
+    let carol = store
+        .create_user(&admin, "default", "carol", PASSWORD, Role::Viewer)
+        .unwrap();
+    let tenant_admin = store
+        .create_user(
+            &admin,
+            "default",
+            "tenant-admin",
+            PASSWORD,
+            Role::TenantAdmin,
+        )
+        .unwrap();
+    let proxies: Vec<Upstream> = serde_json::from_value(json!([
+        {"name": "HK SS", "type": "shadowsocks", "server": "hk.example.net", "port": 8388,
+         "method": "aes-256-gcm", "password": "ss-pass"},
+        {"name": "US home", "type": "socks5", "server": "198.51.100.20", "port": 1080,
+         "username": "user", "password": "socks-pass"},
+    ]))
+    .unwrap();
+    // Read-only accounts keep no pool, and a pasted list goes in whole or not at all.
+    assert_eq!(
+        rejection(store.add_pool_nodes(&carol, proxies.clone()).unwrap_err()),
+        403
+    );
+    let mut twice = proxies.clone();
+    twice.push(proxies[0].clone());
+    assert_eq!(
+        rejection(store.add_pool_nodes(&admin, twice).unwrap_err()),
+        400
+    );
+    assert!(store.subscription_pool(&admin).unwrap().is_empty());
+    let added = store.add_pool_nodes(&admin, proxies).unwrap();
+    let (front, exit) = (added[0].id.clone(), added[1].id.clone());
+    // How clients reach a proxy is each subscription's choice, not the pool's.
+    let mut riding = added[1].upstream.clone();
+    riding.via = Via::Direct;
+    assert_eq!(
+        rejection(store.update_pool_node(&admin, &exit, riding).unwrap_err()),
+        400
+    );
+
+    let picks = |exit_via: Via| Template {
+        pool: vec![
+            PoolPick {
+                id: exit.clone(),
+                via: exit_via,
+            },
+            PoolPick {
+                id: front.clone(),
+                via: Via::Direct,
+            },
+        ],
+        relay_entries: false,
+        ..Default::default()
+    };
+    let chained = picks(Via::Proxy(front.clone()));
+    let (view, token) = store
+        .create_subscription(
+            &admin,
+            Some(&carol.id),
+            Settings::new("carol", Format::Clash, chained.clone()),
+            30,
+        )
+        .unwrap();
+    let clash = |token: &str| -> serde_yaml::Value {
+        let rendered = store.render_public_subscription(token, anywhere()).unwrap();
+        serde_yaml::from_str(&rendered.content).unwrap()
+    };
+    let proxy = |yaml: &serde_yaml::Value, name: &str| {
+        yaml["proxies"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .cloned()
+            .unwrap()
+    };
+    let yaml = clash(&token);
+    assert_eq!(proxy(&yaml, "US home")["dialer-proxy"], "HK SS");
+    assert_eq!(
+        yaml["proxy-groups"][0]["proxies"][0], "US home",
+        "the chain is the default"
+    );
+
+    // A change in the pool reaches the subscription on its next fetch.
+    let mut moved = added[0].upstream.clone();
+    moved.name = "HK SS 2".into();
+    moved.server = "hk2.example.net".into();
+    let updated = store.update_pool_node(&admin, &front, moved).unwrap();
+    assert_eq!(updated.used_by.len(), 1);
+    assert_eq!(updated.used_by[0].name, "carol");
+    assert_eq!(updated.used_by[0].riders, ["US home"]);
+    let yaml = clash(&token);
+    assert_eq!(proxy(&yaml, "US home")["dialer-proxy"], "HK SS 2");
+    assert_eq!(proxy(&yaml, "HK SS 2")["server"], "hk2.example.net");
+
+    // Picks are checked against the pool: an unknown proxy, a front the
+    // subscription does not pick, and a loop.
+    let unknown = Template {
+        pool: vec![PoolPick {
+            id: "nowhere".into(),
+            via: Via::Direct,
+        }],
+        ..Default::default()
+    };
+    let lone = Template {
+        pool: vec![chained.pool[0].clone()],
+        ..Default::default()
+    };
+    let mut looped = chained.clone();
+    looped.pool[1].via = Via::Proxy(exit.clone());
+    for bad in [unknown, lone, looped] {
+        assert_eq!(
+            rejection(
+                store
+                    .update_subscription(
+                        &admin,
+                        &view.id,
+                        Settings::new("x", Format::Clash, bad),
+                        None
+                    )
+                    .unwrap_err()
+            ),
+            400
+        );
+    }
+
+    // A tenant administrator neither sees nor picks the system
+    // administrator's proxies, but can still edit carol's link that has them.
+    assert!(store.subscription_pool(&tenant_admin).unwrap().is_empty());
+    assert_eq!(
+        rejection(
+            store
+                .create_subscription(
+                    &tenant_admin,
+                    Some(&carol.id),
+                    Settings::new("tablet", Format::Clash, picks(Via::Direct)),
+                    30
+                )
+                .unwrap_err()
+        ),
+        400
+    );
+    assert_eq!(
+        rejection(
+            store
+                .delete_pool_node(&tenant_admin, &front, true)
+                .unwrap_err()
+        ),
+        404
+    );
+    store
+        .update_subscription(
+            &tenant_admin,
+            &view.id,
+            Settings::new("carol 2", Format::Clash, chained.clone()),
+            None,
+        )
+        .unwrap();
+
+    // Deleting a proxy in use takes a confirmation. The exit that rode it
+    // then waits for a new choice instead of being dialed directly.
+    let (status, message) = refusal(store.delete_pool_node(&admin, &front, false).unwrap_err());
+    assert_eq!(status, 409);
+    assert!(message.contains("“carol 2”"), "{message}");
+    store.delete_pool_node(&admin, &front, true).unwrap();
+    let left = store.subscription(&admin, &view.id).unwrap().template;
+    assert_eq!(left.pool, [chained.pool[0].clone()]);
+    let preview = store.render_subscription(&admin, &view.id).unwrap();
+    assert!(preview.entries.is_empty());
+    assert!(
+        preview.skipped[0].reason.contains("choose again"),
+        "{:?}",
+        preview.skipped
+    );
+    assert_eq!(
+        rejection(
+            store
+                .render_public_subscription(&token, anywhere())
+                .unwrap_err()
+        ),
+        409
+    );
+    assert_eq!(
+        rejection(
+            store
+                .update_subscription(
+                    &admin,
+                    &view.id,
+                    Settings::new("carol 2", Format::Clash, left),
+                    None
+                )
+                .unwrap_err()
+        ),
+        400,
+        "saving asks for that choice"
+    );
+    let pool = store.subscription_pool(&admin).unwrap();
+    assert_eq!(pool.len(), 1);
+    assert_eq!(pool[0].used_by[0].id, view.id);
+
+    // An account that keeps pool proxies is deleted after them.
+    let mine = store
+        .add_pool_nodes(&tenant_admin, vec![added[1].upstream.clone()])
+        .unwrap();
+    assert_eq!(
+        rejection(store.delete_user(&admin, &tenant_admin.id).unwrap_err()),
+        409
+    );
+    store
+        .delete_pool_node(&tenant_admin, &mine[0].id, false)
+        .unwrap();
+    store.delete_user(&admin, &tenant_admin.id).unwrap();
 }
 
 #[test]

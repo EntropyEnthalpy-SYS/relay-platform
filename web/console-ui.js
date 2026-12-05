@@ -16,6 +16,7 @@ export const pageInfo = localize({
   diagnostics: ['监控与用量', 'DIAGNOSTICS', '自动检查节点、配置、各段连接、资源和日志，列出问题并导出诊断报告。', 'observability', 'diagnose report troubleshoot export support speed test bandwidth throughput cloudflare 诊断 排障 报告 导出 测速 速度 带宽 全球测速'],
   alerts: ['监控与用量', 'ALERTS & NOTIFICATIONS', '为需要关注的运行事件设置通知通道。', 'observability', 'smtp email telegram 邮件 告警'],
   subscriptions: ['客户与服务', 'CLIENT SUBSCRIPTIONS', '将兼容规则交付给客户端，管理订阅的预览、有效期与撤销。', 'clients', 'clash mihomo sing-box subscription 客户端'],
+  pool: ['客户与服务', 'NODE POOL', '管理你自己的 SS 和 SOCKS5 节点，供各订阅勾选和组成代理链。', 'clients', 'proxy pool shadowsocks socks5 chain 节点池 自有节点 代理链 前置 小火箭'],
   dns: ['客户与服务', 'MANAGED DNS', '管理服务商与解析记录，先观察变更，再按需要应用。', 'operations', 'cloudflare 域名 解析'],
   announcements: ['客户与服务', 'ANNOUNCEMENTS', '向工作空间与租户发布有明确生效时间的消息。', 'operations', '公告 消息'],
   tickets: ['客户与服务', 'SUPPORT DESK', '将问题、回复与处理状态放在同一条记录中。', 'operations', 'support 工单 支持'],
@@ -32,7 +33,7 @@ export const pageInfo = localize({
 export const navView = view => view === 'rules' ? 'topology' : view;
 const adminViews = new Set(['dns', 'wireguard', 'federation', 'audit', 'recovery', 'logs', 'diagnostics', 'features']);
 export function canVisit(view, actor) {
-  return !!actor && Object.hasOwn(pageInfo, view) && (!adminViews.has(view) || actor.role === 'system_admin') && (!['alerts', 'templates'].includes(view) || actor.role !== 'viewer');
+  return !!actor && Object.hasOwn(pageInfo, view) && (!adminViews.has(view) || actor.role === 'system_admin') && (!['alerts', 'templates', 'pool'].includes(view) || actor.role !== 'viewer');
 }
 export const guideArticles = localize([
   { id: 'quickstart', title: '连接你的第一个节点', subtitle: '从一台服务器开始，建立可观测的转发路径。', icon: 'server', read: '3 分钟', target: 'nodes', steps: [
@@ -109,6 +110,7 @@ const paths = {
   shield: 'm12 2 9 4v6c0 5-9 10-9 10S3 17 3 12V6z m-4 10 3 3 5-6',
   firewall: 'M3 4h18v16H3z M3 9.3h18 M3 14.7h18 M9 4v5.3 M15 4v5.3 M6 9.3v5.4 M12 9.3v5.4 M18 9.3v5.4 M9 14.7V20 M15 14.7V20',
   list: 'M8 5h13 M8 12h13 M8 19h13 M3 5h.01 M3 12h.01 M3 19h.01',
+  database: 'M20 6c0 1.7-3.6 3-8 3S4 7.7 4 6s3.6-3 8-3 8 1.3 8 3z M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6 M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
   terminal: 'M3 4h18v16H3z M7 9l3 3-3 3 M13 15h4', clipboard: 'M9 3h6v3H9z M7 5H5v16h14V5h-2 M8 14l3 3 5-6',
   restore: 'M3 11a9 9 0 1 1 3 8 M3 4v7h7 M12 7v5l3 2', check: 'm5 12 4 4L19 6 M21 12v8H3V3h13',
   book: 'M12 5C9 3 5 3 2 4v16c4-1 7-1 10 1 3-2 6-2 10-1V4c-3-1-7-1-10 1z M12 5v16',

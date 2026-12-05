@@ -33,9 +33,14 @@ pub struct Template {
     pub node_tags: Vec<String>,
     /// Advertise UDP support in generated clients.
     pub udp: bool,
-    /// The user's own proxies; each one's `via` says how clients reach it.
+    /// Proxies written into this subscription, as before the pool existed;
+    /// each one's `via` says how clients reach it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub upstreams: Vec<Upstream>,
+    /// Proxies from the pool, by id: a change in the pool reaches every
+    /// subscription that picked the proxy.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pool: Vec<PoolPick>,
     /// Whether the owner's relay rules become entries. Without them the
     /// subscription carries only the user's own proxies, as when each
     /// person the panel serves has a subscription of their own nodes.
@@ -54,6 +59,7 @@ impl Default for Template {
             node_tags: vec![],
             udp: true,
             upstreams: vec![],
+            pool: vec![],
             relay_entries: true,
             all_proxy: false,
         }
@@ -116,7 +122,7 @@ pub struct Upstream {
     pub expires_at_ms: Option<i64>,
 }
 impl Upstream {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         ensure!(
             label(&self.name, 64),
             "upstream proxy names must be 1..64 bytes without surrounding whitespace or control characters"
@@ -169,6 +175,46 @@ impl Upstream {
         }
         Ok(())
     }
+}
+/// The most proxies one owner keeps in the pool, and one subscription picks.
+pub const MAX_POOL: usize = 500;
+pub const MAX_PICKS: usize = 64;
+/// A proxy entered once and picked into any number of subscriptions. Its
+/// `upstream` has the default `via`: each subscription says how clients
+/// reach it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolNode {
+    pub id: String,
+    pub tenant_id: String,
+    pub owner_id: String,
+    pub created_at_ms: i64,
+    pub upstream: Upstream,
+}
+/// A pool proxy in a subscription. `via` names a front by its pool id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolPick {
+    pub id: String,
+    pub via: Via,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct PoolNodeView {
+    pub id: String,
+    pub owner_id: String,
+    pub created_at_ms: i64,
+    #[serde(flatten)]
+    pub upstream: Upstream,
+    /// The subscriptions the caller can see that pick this proxy.
+    pub used_by: Vec<PoolUse>,
+    /// How many other subscriptions pick it.
+    pub other_uses: usize,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct PoolUse {
+    pub id: String,
+    pub name: String,
+    /// Proxies of that subscription that dial through this one.
+    pub riders: Vec<String>,
 }
 fn label(value: &str, maximum: usize) -> bool {
     !value.trim().is_empty()
@@ -267,10 +313,6 @@ impl Template {
         } {
             bail!("subscription node tags must be 0..16 unique labels");
         }
-        ensure!(
-            self.upstreams.len() <= MAX_UPSTREAMS,
-            "a subscription takes at most {MAX_UPSTREAMS} upstream proxies"
-        );
         let mut names = std::collections::HashSet::new();
         for upstream in &self.upstreams {
             upstream
@@ -320,6 +362,78 @@ impl Template {
         }
         depth
     }
+    /// This template with its pool picks looked up in `pool` and added to
+    /// its upstreams, ready for [`render`], and the picks it leaves out: a
+    /// proxy gone from the pool, a name another proxy of the subscription
+    /// has, or a front that is not in the subscription. A proxy whose front
+    /// is left out is left out too, never dialed directly instead.
+    pub fn resolve(&self, pool: &[PoolNode]) -> (Template, Vec<Skipped>) {
+        let mut skipped = vec![];
+        let skip = |pick: &PoolPick, name: &str, reason: &str| Skipped {
+            rule_id: format!("pool:{}", pick.id),
+            rule_name: name.into(),
+            reason: reason.into(),
+        };
+        let mut names: Vec<&str> = self.upstreams.iter().map(|u| u.name.as_str()).collect();
+        let mut present = vec![];
+        for pick in &self.pool {
+            let Some(node) = pool.iter().find(|node| node.id == pick.id) else {
+                skipped.push(skip(pick, &pick.id, "this proxy was deleted from the pool"));
+                continue;
+            };
+            let name = node.upstream.name.as_str();
+            if names.contains(&name) {
+                skipped.push(skip(
+                    pick,
+                    name,
+                    "another proxy of this subscription has the same name",
+                ));
+                continue;
+            }
+            names.push(name);
+            present.push((pick, node));
+        }
+        loop {
+            let ids: Vec<&str> = present.iter().map(|(pick, _)| pick.id.as_str()).collect();
+            let (kept, gone): (Vec<_>, Vec<_>) =
+                present.into_iter().partition(|(pick, _)| match &pick.via {
+                    Via::Proxy(front) => *front != pick.id && ids.contains(&front.as_str()),
+                    Via::Direct | Via::Relay => true,
+                });
+            present = kept;
+            if gone.is_empty() {
+                break;
+            }
+            for (pick, node) in gone {
+                skipped.push(skip(
+                    pick,
+                    &node.upstream.name,
+                    "the proxy it dials through is not in this subscription; choose again how clients reach it",
+                ));
+            }
+        }
+        let mut upstreams = self.upstreams.clone();
+        for (pick, node) in &present {
+            let mut upstream = node.upstream.clone();
+            upstream.via = match &pick.via {
+                Via::Proxy(front) => Via::Proxy(
+                    present
+                        .iter()
+                        .find(|(other, _)| other.id == *front)
+                        .map(|(_, node)| node.upstream.name.clone())
+                        .unwrap_or_default(),
+                ),
+                via => via.clone(),
+            };
+            upstreams.push(upstream);
+        }
+        let template = Template {
+            upstreams,
+            pool: vec![],
+            ..self.clone()
+        };
+        (template, skipped)
+    }
 }
 
 pub const MAX_ALLOW_SOURCES: usize = 64;
@@ -348,8 +462,26 @@ impl Settings {
             note: None,
         }
     }
+    /// Checks what an owner may store. Pool picks are checked against the
+    /// pool by the store.
     pub fn validate(&self) -> Result<()> {
         self.template.validate()?;
+        ensure!(
+            self.template.upstreams.len() <= MAX_UPSTREAMS,
+            "a subscription takes at most {MAX_UPSTREAMS} upstream proxies"
+        );
+        ensure!(
+            self.template.pool.len() <= MAX_PICKS,
+            "a subscription picks at most {MAX_PICKS} proxies from the pool"
+        );
+        let mut picked = std::collections::HashSet::new();
+        ensure!(
+            self.template
+                .pool
+                .iter()
+                .all(|pick| picked.insert(pick.id.as_str())),
+            "a subscription picks each pool proxy once"
+        );
         ensure!(
             self.allow_sources.len() <= MAX_ALLOW_SOURCES,
             "a subscription takes at most {MAX_ALLOW_SOURCES} allowed source networks"
@@ -2059,6 +2191,99 @@ mod tests {
     }
 
     #[test]
+    fn pool_picks_follow_the_pool_and_never_fall_back_to_direct() {
+        let mut pool: Vec<PoolNode> = front_and_exit()
+            .into_iter()
+            .zip(["exit", "front"])
+            .map(|(mut upstream, id)| {
+                upstream.via = Via::default();
+                PoolNode {
+                    id: id.into(),
+                    tenant_id: "default".into(),
+                    owner_id: "admin".into(),
+                    created_at_ms: 0,
+                    upstream,
+                }
+            })
+            .collect();
+        let pick = |id: &str, via: Via| PoolPick { id: id.into(), via };
+        let template = Template {
+            pool: vec![
+                pick("exit", Via::Proxy("front".into())),
+                pick("front", Via::Direct),
+            ],
+            relay_entries: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&template).unwrap()["pool"],
+            serde_json::json!([{"id": "exit", "via": {"proxy": "front"}}, {"id": "front", "via": "direct"}])
+        );
+        assert!(
+            serde_json::to_value(Template::default())
+                .unwrap()
+                .get("pool")
+                .is_none(),
+            "a template without picks stores as before"
+        );
+
+        // The pool names and addresses the proxies; a change there reaches the chain.
+        pool[1].upstream.name = "HK SS 2".into();
+        pool[1].upstream.server = "hk2.example.net".into();
+        let (resolved, skipped) = template.resolve(&pool);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let clash = render(Format::Clash, &resolved, &candidates()).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&clash.content).unwrap();
+        let proxies = parsed["proxies"].as_sequence().unwrap();
+        let exit = proxies.iter().find(|p| p["name"] == "US home").unwrap();
+        assert_eq!(exit["dialer-proxy"], "HK SS 2");
+        assert!(
+            proxies
+                .iter()
+                .any(|p| p["name"] == "HK SS 2" && p["server"] == "hk2.example.net")
+        );
+        assert_eq!(proxies.len(), 2, "relay entries stay out");
+
+        // A front that is no longer picked takes its riders out with it,
+        // down the chain, instead of leaving them to be dialed directly.
+        let mut office = pool[0].clone();
+        office.id = "office".into();
+        office.upstream.name = "Office".into();
+        pool.push(office);
+        let dangling = Template {
+            pool: vec![
+                pick("office", Via::Proxy("exit".into())),
+                pick("exit", Via::Proxy("front".into())),
+            ],
+            ..template.clone()
+        };
+        let (resolved, skipped) = dangling.resolve(&pool);
+        assert!(resolved.upstreams.is_empty());
+        let left: Vec<&str> = skipped.iter().map(|s| s.rule_name.as_str()).collect();
+        assert_eq!(left, ["US home", "Office"]);
+        assert!(skipped.iter().all(|s| s.reason.contains("choose again")));
+        // So does a front deleted from the pool.
+        let (resolved, skipped) = template.resolve(&pool[..1]);
+        assert!(resolved.upstreams.is_empty());
+        assert_eq!(skipped[0].reason, "this proxy was deleted from the pool");
+        assert_eq!(skipped[1].rule_name, "US home");
+
+        // A proxy written into the subscription keeps its name; a pick that
+        // collides with it is left out, and the exit does not ride the
+        // written proxy of that name in its place.
+        let mut written = front_and_exit()[1].clone();
+        written.name = "HK SS 2".into();
+        let mixed = Template {
+            upstreams: vec![written.clone()],
+            ..template.clone()
+        };
+        let (resolved, skipped) = mixed.resolve(&pool);
+        assert_eq!(resolved.upstreams, [written]);
+        assert!(skipped[0].rule_name == "HK SS 2" && skipped[0].reason.contains("same name"));
+        assert!(skipped[1].rule_name == "US home" && skipped[1].reason.contains("choose again"));
+    }
+
+    #[test]
     fn chain_settings_are_validated_and_stored_compactly() {
         let parsed: Template = serde_json::from_value(serde_json::json!({"upstreams": [
             {"name": "Exit", "type": "socks5", "server": "198.51.100.20", "port": 1080, "via": {"proxy": "Front"}},
@@ -2356,7 +2581,13 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        assert!(too_many.validate().is_err());
+        too_many.validate().unwrap();
+        assert!(
+            Settings::new("phone", Format::Clash, too_many)
+                .validate()
+                .is_err(),
+            "a stored subscription writes in at most {MAX_UPSTREAMS} proxies"
+        );
     }
 
     #[test]

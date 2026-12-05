@@ -3,8 +3,9 @@
 use super::*;
 use crate::node::NodeLifecycle;
 use crate::subscription::{
-    self, Candidate, MAX_ROTATION_GRACE_MINUTES, MAX_SUBSCRIPTIONS, Rendered, Settings,
-    Subscription, SubscriptionView, Usage,
+    self, Candidate, MAX_POOL, MAX_ROTATION_GRACE_MINUTES, MAX_SUBSCRIPTIONS, PoolNode,
+    PoolNodeView, PoolUse, Rendered, Settings, Subscription, SubscriptionView, Template, Upstream,
+    Usage, Via,
 };
 use std::net::IpAddr;
 
@@ -14,6 +15,113 @@ fn record_key(id: &str) -> String {
 }
 fn index_key(hash: &str) -> String {
     format!("subscription_token:{hash}")
+}
+/// Pool proxies sit beside the subscriptions; `subscription:*` does not
+/// match these keys, so older versions do not see them.
+fn pool_key(id: &str) -> String {
+    format!("subscription_pool:{id}")
+}
+fn read_pool_node(conn: &Connection, id: &str) -> Result<Option<PoolNode>> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM metadata WHERE key=?1",
+            [pool_key(id)],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(value.map(|s| serde_json::from_str(&s)).transpose()?)
+}
+fn write_pool_node(tx: &Transaction<'_>, node: &PoolNode) -> Result<()> {
+    tx.execute(
+        "INSERT INTO metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![pool_key(&node.id), serde_json::to_string(node)?],
+    )?;
+    Ok(())
+}
+fn pool_nodes(conn: &Connection) -> Result<Vec<PoolNode>> {
+    let mut q = conn.prepare(
+        "SELECT value FROM metadata WHERE key GLOB 'subscription_pool:*' ORDER BY json_extract(value,'$.upstream.name'),key",
+    )?;
+    q.query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|value| serde_json::from_str(&value).context("invalid stored pool proxy"))
+        .collect()
+}
+/// The pool proxies `template` picks that still exist.
+fn picked(conn: &Connection, template: &Template) -> Result<Vec<PoolNode>> {
+    let mut nodes = vec![];
+    for pick in &template.pool {
+        nodes.extend(read_pool_node(conn, &pick.id)?);
+    }
+    Ok(nodes)
+}
+fn all_subscriptions(conn: &Connection) -> Result<Vec<Subscription>> {
+    let mut q = conn.prepare(
+        "SELECT value FROM metadata WHERE key GLOB 'subscription:*' AND key NOT GLOB 'subscription_token:*' ORDER BY key",
+    )?;
+    q.query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|value| serde_json::from_str(&value).context("invalid stored subscription"))
+        .collect()
+}
+/// A pool proxy is checked like the proxies written into a subscription,
+/// and has no `via`: each subscription that picks it chooses one.
+fn validate_pool_proxy(upstream: &Upstream) -> Result<()> {
+    if upstream.via != Via::default() {
+        return reject(
+            400,
+            "a pool proxy has no via; choose how clients reach it in each subscription",
+        );
+    }
+    upstream
+        .validate()
+        .or_else(|error| reject(400, format!("pool proxy “{}”: {error:#}", upstream.name)))
+}
+/// Pool proxies one owner keeps have distinct names, so the picks of one
+/// subscription do too.
+fn pool_name_taken(nodes: &[PoolNode], owner: &str, name: &str, except: Option<&str>) -> bool {
+    nodes.iter().any(|node| {
+        node.owner_id == owner && node.upstream.name == name && Some(node.id.as_str()) != except
+    })
+}
+/// Checks a template's pool picks for `actor`: each one exists, and a pick
+/// the record did not already have is a proxy the actor can see. Then the
+/// picks must resolve without leaving one out, which also checks names and
+/// chains across the written and picked proxies.
+fn check_picks(
+    conn: &Connection,
+    actor: &Actor,
+    template: &Template,
+    kept: &Template,
+) -> Result<()> {
+    let pool = picked(conn, template)?;
+    for pick in &template.pool {
+        let known = kept.pool.iter().any(|old| old.id == pick.id);
+        match pool.iter().find(|node| node.id == pick.id) {
+            Some(node) if known || sees(conn, actor, &node.tenant_id, &node.owner_id)? => {}
+            _ => return reject(400, format!("pool proxy {} does not exist", pick.id)),
+        }
+    }
+    let (resolved, skipped) = template.resolve(&pool);
+    if let Some(skip) = skipped.first() {
+        return reject(
+            400,
+            format!("pool proxy “{}”: {}", skip.rule_name, skip.reason),
+        );
+    }
+    resolved
+        .validate()
+        .or_else(|error| reject(400, format!("{error:#}")))
+}
+/// A record's entries, with its pool picks as they are in the pool now.
+fn render_record(conn: &Connection, record: &Subscription) -> Result<Rendered> {
+    let candidates = candidates(conn, record)?;
+    let (template, skipped) = record.template.resolve(&picked(conn, &record.template)?);
+    let mut rendered = subscription::render(record.format, &template, &candidates)?;
+    rendered.skipped.extend(skipped);
+    Ok(rendered)
 }
 fn validate_name(name: &str) -> Result<()> {
     if name.is_empty()
@@ -61,27 +169,33 @@ fn write_record(tx: &Transaction<'_>, record: &Subscription) -> Result<()> {
     )?;
     Ok(())
 }
-fn owner_is_system_admin(conn: &Connection, record: &Subscription) -> Result<bool> {
+fn owner_is_system_admin(conn: &Connection, tenant: &str, owner: &str) -> Result<bool> {
     Ok(conn
         .query_row(
             "SELECT role='system_admin' FROM users WHERE id=?1 AND tenant_id=?2",
-            params![record.owner_id, record.tenant_id],
+            params![owner, tenant],
             |r| r.get(0),
         )
         .optional()?
         .unwrap_or(false))
 }
-fn visible(conn: &Connection, actor: &Actor, record: &Subscription) -> Result<bool> {
+/// Who sees what an owner keeps here, subscriptions and pool proxies alike:
+/// system administrators everything, tenant administrators what users of
+/// their tenant other than system administrators keep, others their own.
+fn sees(conn: &Connection, actor: &Actor, tenant: &str, owner: &str) -> Result<bool> {
     if actor.role == Role::SystemAdmin {
         return Ok(true);
     }
-    if !actor.permits_tenant(&record.tenant_id) {
+    if !actor.permits_tenant(tenant) {
         return Ok(false);
     }
-    if actor.id == record.owner_id {
+    if actor.id == owner {
         return Ok(true);
     }
-    Ok(actor.role == Role::TenantAdmin && !owner_is_system_admin(conn, record)?)
+    Ok(actor.role == Role::TenantAdmin && !owner_is_system_admin(conn, tenant, owner)?)
+}
+fn visible(conn: &Connection, actor: &Actor, record: &Subscription) -> Result<bool> {
+    sees(conn, actor, &record.tenant_id, &record.owner_id)
 }
 fn manager(conn: &Connection, actor: &Actor, record: &Subscription) -> Result<()> {
     if !actor.may_write() {
@@ -91,6 +205,56 @@ fn manager(conn: &Connection, actor: &Actor, record: &Subscription) -> Result<()
         return reject(403, "subscription belongs to another user or tenant");
     }
     Ok(())
+}
+/// The pool proxy `id`, once `actor` may change it.
+fn pool_manager(conn: &Connection, actor: &Actor, id: &str) -> Result<PoolNode> {
+    if !actor.may_write() {
+        return reject(403, "read-only users cannot change the pool");
+    }
+    match read_pool_node(conn, id)? {
+        Some(node) if sees(conn, actor, &node.tenant_id, &node.owner_id)? => Ok(node),
+        _ => reject(404, "pool proxy not found"),
+    }
+}
+fn pool_view(
+    conn: &Connection,
+    actor: &Actor,
+    node: &PoolNode,
+    nodes: &[PoolNode],
+    subscriptions: &[Subscription],
+) -> Result<PoolNodeView> {
+    let mut used_by = vec![];
+    let mut other_uses = 0;
+    for record in subscriptions {
+        if !record.template.pool.iter().any(|pick| pick.id == node.id) {
+            continue;
+        }
+        if !visible(conn, actor, record)? {
+            other_uses += 1;
+            continue;
+        }
+        let riders = record
+            .template
+            .pool
+            .iter()
+            .filter(|pick| pick.via == Via::Proxy(node.id.clone()))
+            .filter_map(|pick| nodes.iter().find(|other| other.id == pick.id))
+            .map(|rider| rider.upstream.name.clone())
+            .collect();
+        used_by.push(PoolUse {
+            id: record.id.clone(),
+            name: record.name.clone(),
+            riders,
+        });
+    }
+    Ok(PoolNodeView {
+        id: node.id.clone(),
+        owner_id: node.owner_id.clone(),
+        created_at_ms: node.created_at_ms,
+        upstream: node.upstream.clone(),
+        used_by,
+        other_uses,
+    })
 }
 fn owner_actor(conn: &Connection, actor: &Actor, owner: Option<&str>) -> Result<Actor> {
     let Some(owner) = owner else {
@@ -114,6 +278,7 @@ impl Store {
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         let owner = owner_actor(&tx, actor, owner)?;
+        check_picks(&tx, actor, &settings.template, &Template::default())?;
         let existing: u64 = tx.query_row(
             "SELECT COUNT(*) FROM metadata WHERE key GLOB 'subscription:*' AND key NOT GLOB 'subscription_token:*' AND json_extract(value,'$.owner_id')=?1",
             [&owner.id],
@@ -161,17 +326,8 @@ impl Store {
 
     pub fn subscriptions(&self, actor: &Actor) -> Result<Vec<SubscriptionView>> {
         let conn = self.0.lock().unwrap();
-        let mut q = conn.prepare(
-            "SELECT value FROM metadata WHERE key GLOB 'subscription:*' AND key NOT GLOB 'subscription_token:*' ORDER BY key",
-        )?;
-        let records: Vec<Subscription> = q
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .into_iter()
-            .map(|value| serde_json::from_str(&value).context("invalid stored subscription"))
-            .collect::<Result<Vec<_>>>()?;
         let mut views = vec![];
-        for record in records {
+        for record in all_subscriptions(&conn)? {
             if visible(&conn, actor, &record)? {
                 views.push(SubscriptionView::from(&record));
             }
@@ -208,6 +364,7 @@ impl Store {
         if actor.id != record.owner_id {
             super::accounts::require_user_manager(&tx, actor, &record.owner_id)?;
         }
+        check_picks(&tx, actor, &settings.template, &record.template)?;
         record.name = settings.name;
         record.format = settings.format;
         record.template = settings.template;
@@ -341,6 +498,177 @@ impl Store {
         Ok(())
     }
 
+    /// The pool proxies `actor` can see, by name, each with the
+    /// subscriptions that pick it.
+    pub fn subscription_pool(&self, actor: &Actor) -> Result<Vec<PoolNodeView>> {
+        let conn = self.0.lock().unwrap();
+        let nodes = pool_nodes(&conn)?;
+        let subscriptions = all_subscriptions(&conn)?;
+        let mut views = vec![];
+        for node in &nodes {
+            if sees(&conn, actor, &node.tenant_id, &node.owner_id)? {
+                views.push(pool_view(&conn, actor, node, &nodes, &subscriptions)?);
+            }
+        }
+        Ok(views)
+    }
+
+    /// Adds proxies to `actor`'s pool, all or none, as when pasting a list
+    /// of links.
+    pub fn add_pool_nodes(
+        &self,
+        actor: &Actor,
+        upstreams: Vec<Upstream>,
+    ) -> Result<Vec<PoolNodeView>> {
+        if !actor.may_write() {
+            return reject(403, "read-only users cannot change the pool");
+        }
+        if upstreams.is_empty() {
+            return reject(400, "add at least one proxy");
+        }
+        for upstream in &upstreams {
+            validate_pool_proxy(upstream)?;
+        }
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut nodes = pool_nodes(&tx)?;
+        let kept = nodes
+            .iter()
+            .filter(|node| node.owner_id == actor.id)
+            .count();
+        if kept + upstreams.len() > MAX_POOL {
+            return reject(
+                409,
+                format!("a user keeps at most {MAX_POOL} proxies in the pool"),
+            );
+        }
+        let mut views = vec![];
+        for upstream in upstreams {
+            if pool_name_taken(&nodes, &actor.id, &upstream.name, None) {
+                return reject(
+                    400,
+                    format!("the pool already has a proxy named “{}”", upstream.name),
+                );
+            }
+            let node = PoolNode {
+                id: Uuid::new_v4().to_string(),
+                tenant_id: actor.tenant_id.clone(),
+                owner_id: actor.id.clone(),
+                created_at_ms: now_ms(),
+                upstream,
+            };
+            write_pool_node(&tx, &node)?;
+            audit(
+                &tx,
+                &actor.id,
+                "subscription.pool.create",
+                &node.id,
+                &serde_json::json!({"name": node.upstream.name, "type": node.upstream.kind})
+                    .to_string(),
+            )?;
+            views.push(PoolNodeView {
+                id: node.id.clone(),
+                owner_id: node.owner_id.clone(),
+                created_at_ms: node.created_at_ms,
+                upstream: node.upstream.clone(),
+                used_by: vec![],
+                other_uses: 0,
+            });
+            nodes.push(node);
+        }
+        tx.commit()?;
+        Ok(views)
+    }
+
+    /// Changes a pool proxy in place; every subscription that picks it
+    /// serves the change on its next fetch.
+    pub fn update_pool_node(
+        &self,
+        actor: &Actor,
+        id: &str,
+        upstream: Upstream,
+    ) -> Result<PoolNodeView> {
+        validate_pool_proxy(&upstream)?;
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut node = pool_manager(&tx, actor, id)?;
+        let nodes = pool_nodes(&tx)?;
+        if pool_name_taken(&nodes, &node.owner_id, &upstream.name, Some(id)) {
+            return reject(
+                400,
+                format!("the pool already has a proxy named “{}”", upstream.name),
+            );
+        }
+        node.upstream = upstream;
+        write_pool_node(&tx, &node)?;
+        audit(
+            &tx,
+            &actor.id,
+            "subscription.pool.update",
+            id,
+            &serde_json::json!({"name": node.upstream.name, "type": node.upstream.kind})
+                .to_string(),
+        )?;
+        let view = pool_view(
+            &tx,
+            actor,
+            &node,
+            &pool_nodes(&tx)?,
+            &all_subscriptions(&tx)?,
+        )?;
+        tx.commit()?;
+        Ok(view)
+    }
+
+    /// Deletes a pool proxy. While subscriptions pick it, only with `force`,
+    /// which takes it out of them; a proxy that dialed through it then
+    /// waits for a new choice instead of being dialed directly.
+    pub fn delete_pool_node(&self, actor: &Actor, id: &str, force: bool) -> Result<()> {
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        let node = pool_manager(&tx, actor, id)?;
+        let users: Vec<Subscription> = all_subscriptions(&tx)?
+            .into_iter()
+            .filter(|record| record.template.pool.iter().any(|pick| pick.id == id))
+            .collect();
+        if !users.is_empty() && !force {
+            let mut names = vec![];
+            for record in &users {
+                if visible(&tx, actor, record)? {
+                    names.push(format!("“{}”", record.name));
+                }
+            }
+            let others = users.len() - names.len();
+            if others > 0 {
+                names.push(format!("{others} other"));
+            }
+            return reject(
+                409,
+                format!(
+                    "“{}” is in {} subscription(s): {}; delete it with force=true to take it out of them",
+                    node.upstream.name,
+                    users.len(),
+                    names.join(", ")
+                ),
+            );
+        }
+        for mut record in users.iter().cloned() {
+            record.template.pool.retain(|pick| pick.id != id);
+            write_record(&tx, &record)?;
+        }
+        tx.execute("DELETE FROM metadata WHERE key=?1", [pool_key(id)])?;
+        audit(
+            &tx,
+            &actor.id,
+            "subscription.pool.delete",
+            id,
+            &serde_json::json!({"name": node.upstream.name, "subscriptions": users.len()})
+                .to_string(),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Renders a managed subscription after checking visibility.
     pub fn render_subscription(&self, actor: &Actor, id: &str) -> Result<Rendered> {
         let conn = self.0.lock().unwrap();
@@ -348,8 +676,7 @@ impl Store {
         if !visible(&conn, actor, &record)? {
             return reject(403, "subscription belongs to another user or tenant");
         }
-        let candidates = candidates(&conn, &record)?;
-        subscription::render(record.format, &record.template, &candidates)
+        render_record(&conn, &record)
     }
 
     /// Public rendering by opaque token. The token is independent of a login
@@ -413,8 +740,7 @@ impl Store {
         if !enabled {
             return reject(401, "subscription token invalid or expired");
         }
-        let candidates = candidates(&tx, &record)?;
-        let mut rendered = subscription::render(record.format, &record.template, &candidates)?;
+        let mut rendered = render_record(&tx, &record)?;
         if rendered.entries.is_empty() {
             return reject(
                 409,

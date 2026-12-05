@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
   assert.deepEqual(Object.keys(titles).sort(), Object.keys(pageInfo).sort());
   const admin = { role: 'system_admin' }, tenant = { role: 'tenant_admin' }, viewer = { role: 'viewer' };
   assert.equal(searchEntries('', null, titles).length, 0, 'signed-out search must contain no results');
-  for (const [actor, forbidden] of [[tenant, ['dns', 'audit', 'recovery']], [viewer, ['templates', 'dns', 'audit', 'recovery', 'alerts']]]) {
+  for (const [actor, forbidden] of [[tenant, ['dns', 'audit', 'recovery']], [viewer, ['templates', 'dns', 'audit', 'recovery', 'alerts', 'pool']]]) {
     const results = searchEntries('', actor, titles);
     for (const view of forbidden) { assert.equal(canVisit(view, actor), false); assert.ok(!results.some(r => r.view === view), `search exposed restricted page ${view}`); }
     assert.ok(results.some(r => r.view === 'account')); assert.ok(results.some(r => r.topic === 'security'));

@@ -2,11 +2,11 @@
 
 0.21.0 增加用户级客户端订阅：控制器把该用户在启用节点上的 Shadowsocks 入站规则渲染成常见客户端格式，并通过一个独立、可撤销的链接公开。它不把控制器会话、节点凭据或 API 令牌交给客户端；链接只包含节点地址、端口和 Shadowsocks 密钥。
 
-订阅也可以只下发使用者自己填写的 Shadowsocks 和 SOCKS5 节点（面板新建订阅的默认做法，订阅里看不出面板，见「[不暴露面板](#不暴露面板)」），并让一个节点经另一个节点连接，例如 SOCKS5 出口经前置的 SS 节点（代理链），见「[你自己的节点与代理链](#你自己的节点与代理链)」。Clash 格式同时带常用分流规则，Clash Verge 和 Shadowrocket（小火箭）都能导入；链接可以使用专门的订阅域名，见「[订阅域名](#订阅域名)」和「[导入客户端](#导入客户端)」。
+订阅也可以只下发使用者自己的 Shadowsocks 和 SOCKS5 节点（面板新建订阅的默认做法，订阅里看不出面板，见「[不暴露面板](#不暴露面板)」）：节点先加入「[节点池](#节点池)」，各订阅再勾选要下发的节点，并可以让一个节点经另一个节点连接，例如 SOCKS5 出口经前置的 SS 节点（代理链），见「[你自己的节点与代理链](#你自己的节点与代理链)」。Clash 格式同时带常用分流规则，Clash Verge 和 Shadowrocket（小火箭）都能导入；链接可以使用专门的订阅域名，见「[订阅域名](#订阅域名)」和「[导入客户端](#导入客户端)」。
 
 ## 数据与安全边界
 
-订阅记录保存在 `metadata` 的 `subscription:<id>`，公开令牌索引保存在 `subscription_token:<sha256>`。因此 schema v5、恢复日志格式和备份流程不变；记录随控制器数据库、备份和连续恢复日志一起保存。令牌使用 `rsub_` 加 32 字节随机十六进制，只保存 SHA-256 哈希，创建或轮换时返回一次明文。
+订阅记录保存在 `metadata` 的 `subscription:<id>`，公开令牌索引保存在 `subscription_token:<sha256>`，节点池中的节点保存在 `subscription_pool:<id>`。因此 schema v5、恢复日志格式和备份流程不变；记录随控制器数据库、备份和连续恢复日志一起保存。令牌使用 `rsub_` 加 32 字节随机十六进制，只保存 SHA-256 哈希，创建或轮换时返回一次明文。
 
 - 每个用户最多 1000 个订阅，一个账号可以为它服务的每个人各建一条；名称 1..120 字节。
 - 可选备注 `note`：一行，最多 200 个字符，只在面板和管理 API 中显示，不进入生成内容；空白等于没有备注。
@@ -78,6 +78,7 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
   "udp": true,
   "relay_entries": true,
   "all_proxy": false,
+  "pool": [],
   "upstreams": []
 }
 ```
@@ -86,17 +87,44 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 - `host`：覆盖所有条目的连接地址，用于 NAT 或统一域名；留空时优先使用规则的 `advertise`，其次使用具体监听 IP。通配监听且没有 `advertise`/`host` 的规则会被跳过。
 - `node_tags`：只包含带任一标签的节点；空数组表示全部活动节点。
 - `udp`：在客户端侧声明 UDP；实际能否使用还取决于规则协议和客户端。
-- `relay_entries`：是否把所有者的中转规则（Shadowsocks 入站和受管协议入口）列为条目，客户端会看到这些中转节点的地址和名称。`false` 时订阅只含 `upstreams` 中的节点，适合一个账号为每位使用者各建一条只含其自己节点的订阅；这时 `name_prefix`、`host` 和 `node_tags` 不起作用。面板新建订阅默认「面板中转节点 → 不包含」（`false`），只有选择「包含」才是 `true`，前缀、地址和标签这几项也只在选择「包含」后显示。接口省略这一项时为 `true`，与旧版本相同，已有订阅不变。
+- `relay_entries`：是否把所有者的中转规则（Shadowsocks 入站和受管协议入口）列为条目，客户端会看到这些中转节点的地址和名称。`false` 时订阅只含 `pool` 和 `upstreams` 中的节点，适合一个账号为每位使用者各建一条只含其自己节点的订阅；这时 `name_prefix`、`host` 和 `node_tags` 不起作用。面板新建订阅默认「面板中转节点 → 不包含」（`false`），只有选择「包含」才是 `true`，前缀、地址和标签这几项也只在选择「包含」后显示。接口省略这一项时为 `true`，与旧版本相同，已有订阅不变。
 - `all_proxy`（默认 `false`）：`true` 时 Clash 和 Surge 格式只让局域网直连，其余都走主组，见「Clash 分流规则」。面板中为「分流规则 → 全部走代理」。
-- `upstreams`：你自己的节点，见「你自己的节点与代理链」。
-- 取默认值的 `relay_entries`、`all_proxy` 和空的 `upstreams` 不写入记录，读取时省略它们等于默认值。
+- `pool`：从节点池勾选的节点，见「节点池」。
+- `upstreams`：直接写在订阅里的节点（节点池出现前的写法），见「你自己的节点与代理链」。
+- 取默认值的 `relay_entries`、`all_proxy` 和空的 `pool`、`upstreams` 不写入记录，读取时省略它们等于默认值。
 - 端口段规则会展开为每个端口一个条目，`advertise` 端口按偏移递增，名称带端口后缀。超过 65535 的偏移会被跳过。
 
 模板在创建或编辑时作为记录的一部分保存（轮换不改变模板）；节点之后改名、改标签或改地址不会重写已生成的订阅内容，只有重新渲染（客户端再次拉取）时才按当前节点配置生成。这使“模板快照”与实时节点状态有明确边界：快照保存的是显示选项，不冻结节点地址。
 
+## 节点池
+
+用户自己的 Shadowsocks 和 SOCKS5 节点先加入节点池，各订阅再勾选。订阅只保存节点池 id 和连接方式，不复制节点：在节点池中修改服务器、端口、密码或到期日后，所有勾选它的订阅在客户端下次拉取时都使用新设置，订阅链接不变。
+
+- **面板**：左侧菜单「客户端订阅」下面的「节点池」，或订阅页的「节点池」按钮。「添加节点」逐个填写，也可以粘贴一条 `ss://` 或 `socks5://` 链接后点「填入」；「批量导入」每行粘贴一条链接，名称与已有节点重复时自动编号，有一行无法识别就全部不导入。表格的「用在这些订阅」一列列出勾选它的订阅，以及这些订阅中经它连接的节点。
+- **订阅表单**的「节点（从节点池勾选）」：勾选要下发的节点，再为每个节点选择客户端怎样连到它：直连，或经本订阅勾选的另一个节点。勾选 SOCKS5 节点时，连接方式自动设为第一个勾选的 SS 节点（没有时为直连），可以改；只有包含面板中转节点时才能选「经中转节点」。
+
+模板的 `pool` 每项为 `{"id": "<节点池 id>", "via": …}`，`via` 必填：`"direct"`（直连）、`"relay"`（经中转条目）或 `{"proxy": "<节点池 id>"}`（经本订阅勾选的另一个节点）。含义与生成结果见下方「你自己的节点与代理链」，只是前置节点写节点池 id 而不是名称。
+
+```json
+"pool": [
+  {"id": "6f1c2a…", "via": "direct"},
+  {"id": "0b9e47…", "via": {"proxy": "6f1c2a…"}}
+]
+```
+
+- 节点池中的节点与 `upstreams` 中的节点字段相同（`name`、`type`、`server`、`port`、`method`、`username`、`password`、`expires_at_ms`），校验也相同，但不带 `via`（带了返回 400）：连接方式由每个订阅自己选。
+- 每个用户的节点池最多 500 个节点，名称在本人的节点池中不能重复；一个订阅最多勾选 64 个，同一个节点只能勾选一次。直接写在订阅里的节点仍然最多 8 个。
+- 可见范围与订阅相同：系统管理员看到全部节点；租户管理员看到本租户中系统管理员以外用户的节点；其他用户只看到自己的。节点总是加入添加者本人的节点池。订阅只能新勾选保存者看得到的节点；别人编辑订阅时，原有的勾选即使他看不到也原样保留（面板显示为「其他管理员添加的节点」）。
+- 保存订阅时检查勾选：节点必须存在，名称不能与本订阅直接写入的节点相同，经其他节点连接时前置节点也必须勾选，不能成环。不满足时返回 400，记录不变。
+- **删除**：没有订阅勾选的节点直接删除。仍被勾选时 `DELETE` 返回 409 并列出这些订阅；加 `?force=true` 时先从这些订阅中去掉它再删除。面板先列出受影响的订阅和经它连接的节点，确认后才删除。
+- 经已删除节点连接的节点**不会改为直连**：它被跳过，预览的 `skipped` 写明 `the proxy it dials through is not in this subscription; choose again how clients reach it`（多级时逐级跳过），客户端下次更新订阅时它消失，直到在订阅中重新选择连接方式；订阅列表对这样的订阅显示提醒。节点池中的节点改名后与本订阅直接写入的节点重名时同样跳过（`another proxy of this subscription has the same name`）。跳过条目的 `rule_id` 为 `pool:<id>`。
+- 到期：`expires_at_ms` 对所有勾选它的订阅生效，到期后不再下发，经它连接的节点一并跳过。
+- 删除账号前须先删除该账号的节点池节点，否则返回 409。
+- 审计动作 `subscription.pool.create`、`subscription.pool.update`、`subscription.pool.delete`；详情只记名称和类型，删除时另记受影响的订阅数，不记密码。
+
 ## 你自己的节点与代理链
 
-模板可带 `upstreams`：用户自己的 Shadowsocks 或 SOCKS5 节点，最多 8 个。订阅为每个节点生成一个客户端条目，`via` 决定客户端怎样连到它。代理链由客户端组装，Relay 节点的配置不变。
+模板可带 `pool`（从节点池勾选的节点，见上一节）和 `upstreams`（直接写在订阅里的节点，最多 8 个，节点池出现前的写法）：都是用户自己的 Shadowsocks 或 SOCKS5 节点。订阅为每个节点生成一个客户端条目，`via` 决定客户端怎样连到它。代理链由客户端组装，Relay 节点的配置不变。下面以 `upstreams` 为例，勾选的节点生成的内容相同。
 
 ```json
 "upstreams": [
@@ -137,11 +165,11 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 注意事项：
 
 - 经中转条目连接的节点必须能从中转节点访问。节点入站默认拒绝内网和回环目的地（`allow_private_destinations: false`）。
-- 节点凭据随订阅记录保存，和中转条目的密钥一样出现在生成内容中：任何持有订阅链接的人，以及能预览该订阅的管理员，都能读到它们。
-- 节点随订阅一起编辑（见「编辑订阅」），链接不变。
+- 节点凭据保存在节点池（直接写在订阅里的节点随订阅记录保存），和中转条目的密钥一样出现在生成内容中：任何持有订阅链接的人，以及能看到该节点或预览该订阅的管理员，都能读到它们。
+- 勾选的节点在节点池中编辑，直接写在订阅里的节点随订阅一起编辑（见「编辑订阅」）；两种都不改变链接。
 - sing-box 的 `detour` 会让该出站的其他拨号字段失效，所以经其他节点连接的条目不写 `udp_fragment`。UDP 能否经整条链转发取决于客户端和节点本身。
 - 客户端各自组装代理链：mihomo（Clash Verge 的内核）读取 `dialer-proxy`，已在下方「验证」的真实 mihomo 和 sing-box 测试中走通。Shadowrocket 自己的节点数据也用 `dialer-proxy` 字段表示代理链（[社区使用手册](https://lowertop.github.io/Shadowrocket/)「订阅节点筛选 · 批量整理」），但它导入 Clash YAML 时是否按名称建立代理链，尚未在真实设备上验证。该手册还说明，Shadowrocket 在代理链的前置节点缺失时默认跳过前置节点、直接连接出口（`close-if-proxy-chain-missing`），所以导入后应在出口节点的 ⓘ 中确认「代理通过」是前置节点。
-- 不含 `upstreams` 的记录序列化结果不变，旧版本仍可读取。模板和节点拒绝未知字段：0.141.5 及更早版本不认识 `upstreams`，0.151.0 及更早版本不认识 `via`（省略除外）、`expires_at_ms`、`relay_entries: false` 和 `all_proxy: true`。只要存在一条用到这些字段的订阅，旧版本的订阅列表接口就会整体报错，该订阅链接也无法渲染。回退前先删除这些订阅，或把它们改回旧版本认识的设置。订阅的 `note` 不在模板中，旧版本读取时忽略它。
+- 不含 `upstreams` 和 `pool` 的记录序列化结果不变，旧版本仍可读取。模板和节点拒绝未知字段：0.141.5 及更早版本不认识 `upstreams`，0.151.0 及更早版本不认识 `pool`、`via`（省略除外）、`expires_at_ms`、`relay_entries: false` 和 `all_proxy: true`。只要存在一条用到这些字段的订阅（包括勾选了节点池节点的订阅），旧版本的订阅列表接口就会整体报错，该订阅链接也无法渲染。回退前先删除这些订阅，或把它们改回旧版本认识的设置。节点池本身保存在 `subscription_pool:<id>`，旧版本只读取 `subscription:*`，不会读到它们；回退后它们留在数据库中，再升级即恢复。订阅的 `note` 不在模板中，旧版本读取时忽略它。
 
 ## Clash 分流规则
 
@@ -287,6 +315,10 @@ Subscription-Userinfo: download=5368709120; total=107374182400; expire=179876160
 | POST | `/api/v1/subscriptions/{id}/rotate` | 可选 `{grace_minutes}`（0..1440）；生成新令牌，旧令牌立即失效或在宽限期后失效；返回与创建相同的字段 |
 | GET | `/api/v1/subscriptions/settings` | `{link_base}`：新链接使用的地址，未设置时为 `null`，见「订阅域名」 |
 | PUT | `/api/v1/subscriptions/settings` | `{link_base}`；仅系统管理员；`null` 或空白清除 |
+| GET | `/api/v1/subscriptions/pool` | 可见的节点池节点，按名称排序；每个节点带节点字段、`id`、`owner_id`、`created_at_ms`，以及 `used_by`（`[{id,name,riders}]`：勾选它的可见订阅和其中经它连接的节点名）和 `other_uses`（看不到的订阅数），见「节点池」 |
+| POST | `/api/v1/subscriptions/pool` | `{nodes:[…]}`：加入本人的节点池，全部成功或全部不加；返回新节点 |
+| PUT | `/api/v1/subscriptions/pool/{id}` | 一个节点的完整字段；修改后所有勾选它的订阅下次拉取即生效；返回该节点 |
+| DELETE | `/api/v1/subscriptions/pool/{id}` | 没有订阅勾选时删除；否则 409，加 `?force=true` 时先从这些订阅中去掉它 |
 | DELETE | `/api/v1/subscriptions/{id}` | 删除记录与令牌索引（含宽限期内的旧令牌） |
 | GET | `/sub/{token}` | 公开读取渲染内容；无登录、`Cache-Control: no-store`，带 `Content-Disposition`（订阅名称）和 `profile-update-interval: 24`，按需带 `Subscription-Userinfo` |
 | PUT | `/api/v1/users/{id}/note` | `{note}`：账号的一行备注（最多 200 个字符），例如使用者是谁；`null` 或空白清除。权限与管理该账号相同，审计动作 `user.note`。`GET /api/v1/users` 的每个账号带 `note`，删除账号时一并删除 |
@@ -298,7 +330,7 @@ Subscription-Userinfo: download=5368709120; total=107374182400; expire=179876160
 - 真实客户端中只验证了 mihomo 和 sing-box 经代理链连通（见「验证」），生成的 Clash 配置（规则分流和全部走代理两种）能被 mihomo 1.19.34 加载；Clash Verge 应用本身、Surge、Shadowrocket、v2rayN 尚未实测。Shadowrocket 是否按 `dialer-proxy` 建立代理链、扫码导入和 Clash 配置导入是否如社区手册所述，需要在 iPhone 上验证。其余测试覆盖生成结构、YAML 解析、URI/Base64 解码、HTTP 端点、权限、轮换、限频和跳过原因。协议入口的 Surge 行和分享链接按客户端文档核对，但尚未在真实 Surge、Shadowrocket、v2rayN 中导入验证。
 - 只有 Shadowsocks 入站和受管协议入口进入订阅；SOCKS5、HTTP CONNECT 和 HTTP/2 CONNECT 入站在预览中跳过。
 - 模板版本化、按订阅统计流量、订阅专用限速档位、实时节点地址变更通知、公开端点持久化限频和反向代理审计尚未完成。
-- 订阅记录写入 metadata，schema 保持 v5；订阅域名和账号备注同样写入 metadata（`subscription_link_base`、`user_note:<id>`），旧版本忽略它们。0.20.0 二进制会忽略这些键，回退后订阅端点消失但数据仍在。新版本不应在未评估该回退影响时降级。
+- 订阅记录写入 metadata，schema 保持 v5；订阅域名、账号备注和节点池同样写入 metadata（`subscription_link_base`、`user_note:<id>`、`subscription_pool:<id>`），旧版本忽略它们。0.20.0 二进制会忽略这些键，回退后订阅端点消失但数据仍在。新版本不应在未评估该回退影响时降级。
 - `allow_sources`、`previous_token_hash` 和 `previous_token_expires_at_ms` 是带默认值的可选记录字段：已有订阅照常读取，不使用这些功能的记录序列化不变。回退到不认识这些字段的版本时，它们被忽略：**来源限制不再生效**，宽限期内的旧令牌立即失效。回退前先为限制来源的订阅轮换或删除链接。
 
 ## 验证
@@ -308,7 +340,7 @@ python3 scripts/check_subscriptions.py --binary target/release/relay \
   --output artifacts/subscription-check.json
 ```
 
-脚本启动真实控制器和临时状态，发布一条 Shadowsocks 规则与一条普通 TCP 规则，创建四种格式的订阅并访问公开端点；用 Python `PyYAML` 独立解析 Clash、用标准库 Base64 解码 V2Ray，核对 Surge/Shadowrocket 文本、预览跳过普通规则、轮换后旧链接 401、删除后 401。它不启动真实客户端，也不访问外网。结果记录在 `docs/VALIDATION.md`。
+脚本启动真实控制器和临时状态，发布一条 Shadowsocks 规则与一条普通 TCP 规则，创建四种格式的订阅并访问公开端点；用 Python `PyYAML` 独立解析 Clash、用标准库 Base64 解码 V2Ray，核对 Surge/Shadowrocket 文本、预览跳过普通规则、轮换后旧链接 401、删除后 401。它还把一个 SS 和一个 SOCKS5 节点加入节点池，建一条勾选两者、SOCKS5 经 SS 连接的订阅，核对 Clash 内容中的 `dialer-proxy`，并确认修改节点池中的服务器后同一链接立即下发新地址。它不启动真实客户端，也不访问外网。结果记录在 `docs/VALIDATION.md`。
 
 代理链另有一项默认忽略的端到端测试，使用真实的 mihomo 和 sing-box：
 
@@ -318,4 +350,4 @@ RELAY_TEST_MIHOMO=/path/to/mihomo RELAY_TEST_PROTOCOL_ENGINE=/path/to/sing-box \
   subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_front
 ```
 
-测试用 Relay 的原生规则扮演用户的两台服务器：一条 Shadowsocks 规则（前置节点，出站地址 127.0.0.2）和一条带用户名密码的 SOCKS5 规则（出口，只接受 127.0.0.2 的连接）。生成的订阅只含这两个节点，SOCKS5 出口经 SS 前置节点连接。真实的 mihomo 和 sing-box 分别加载生成的配置，用默认选择经代理链访问回显服务（回显服务在本机回环地址上，按规则会直连，所以 mihomo 的测试配置把全部流量交给主组）；同一出口改为直连时连接被拒绝；两条规则的流量计数证明流量先过前置节点、再过出口。去掉 `dialer-proxy` 或 `detour` 时测试失败。
+测试用 Relay 的原生规则扮演用户的两台服务器：一条 Shadowsocks 规则（前置节点，出站地址 127.0.0.2）和一条带用户名密码的 SOCKS5 规则（出口，只接受 127.0.0.2 的连接）。两台服务器作为节点池节点，订阅勾选两者、不含中转条目，SOCKS5 出口经 SS 前置节点连接。真实的 mihomo 和 sing-box 分别加载生成的配置，用默认选择经代理链访问回显服务（回显服务在本机回环地址上，按规则会直连，所以 mihomo 的测试配置把全部流量交给主组）；同一出口改为直连时连接被拒绝；两条规则的流量计数证明流量先过前置节点、再过出口。去掉 `dialer-proxy` 或 `detour` 时测试失败。

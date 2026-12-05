@@ -491,6 +491,14 @@ pub fn router(state: AppState) -> Router {
             get(subscription_settings).put(set_subscription_settings),
         )
         .route(
+            "/api/v1/subscriptions/pool",
+            get(subscription_pool).post(add_pool_nodes),
+        )
+        .route(
+            "/api/v1/subscriptions/pool/{id}",
+            delete(delete_pool_node).put(update_pool_node),
+        )
+        .route(
             "/api/v1/subscriptions/{id}",
             get(subscription)
                 .put(update_subscription)
@@ -3048,6 +3056,63 @@ async fn set_subscription_settings(
     })
     .await?;
     Ok(Json(serde_json::json!({ "link_base": base })))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewPoolNodes {
+    nodes: Vec<crate::subscription::Upstream>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PoolDelete {
+    /// Also take the proxy out of the subscriptions that pick it.
+    #[serde(default)]
+    force: bool,
+}
+async fn subscription_pool(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+) -> ApiResult<Vec<crate::subscription::PoolNodeView>> {
+    Ok(Json(
+        database(state.store, move |db| db.subscription_pool(&actor)).await?,
+    ))
+}
+async fn add_pool_nodes(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Json(input): Json<NewPoolNodes>,
+) -> ApiResult<Vec<crate::subscription::PoolNodeView>> {
+    Ok(Json(
+        database(state.store, move |db| {
+            db.add_pool_nodes(&actor, input.nodes)
+        })
+        .await?,
+    ))
+}
+async fn update_pool_node(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Path(id): Path<String>,
+    Json(input): Json<crate::subscription::Upstream>,
+) -> ApiResult<crate::subscription::PoolNodeView> {
+    Ok(Json(
+        database(state.store, move |db| {
+            db.update_pool_node(&actor, &id, input)
+        })
+        .await?,
+    ))
+}
+async fn delete_pool_node(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Path(id): Path<String>,
+    Query(query): Query<PoolDelete>,
+) -> ApiResult<serde_json::Value> {
+    database(state.store, move |db| {
+        db.delete_pool_node(&actor, &id, query.force)
+    })
+    .await?;
+    Ok(Json(serde_json::json!({"ok": true})))
 }
 async fn subscription(
     State(state): State<AppState>,

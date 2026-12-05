@@ -1042,7 +1042,7 @@ async fn subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_f
     use relay_platform::{
         shadowsocks::{self, Method},
         socks5,
-        subscription::{self, Format, Template, Upstream, UpstreamKind, Via},
+        subscription::{self, Format, PoolNode, PoolPick, Template, Upstream, UpstreamKind, Via},
     };
     let mihomo = PathBuf::from(std::env::var_os("RELAY_TEST_MIHOMO").unwrap());
     let sing_box = PathBuf::from(std::env::var_os("RELAY_TEST_PROTOCOL_ENGINE").unwrap());
@@ -1078,8 +1078,18 @@ async fn subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_f
     node.rules.push(exit.clone());
     engine.apply(node).await.unwrap();
 
-    let template = |exit_via: Via| Template {
-        upstreams: vec![
+    // Both servers sit in the pool; a subscription picks them and chooses
+    // how clients reach each one.
+    let pooled = |id: &str, upstream: Upstream| PoolNode {
+        id: id.into(),
+        tenant_id: "default".into(),
+        owner_id: "admin".into(),
+        created_at_ms: 0,
+        upstream,
+    };
+    let pool = [
+        pooled(
+            "exit",
             Upstream {
                 name: "Exit".into(),
                 kind: UpstreamKind::Socks5,
@@ -1088,9 +1098,12 @@ async fn subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_f
                 username: Some("exit-user".into()),
                 password: Some("exit-password".into()),
                 method: None,
-                via: exit_via,
+                via: Via::default(),
                 expires_at_ms: None,
             },
+        ),
+        pooled(
+            "front",
             Upstream {
                 name: "Front".into(),
                 kind: UpstreamKind::Shadowsocks,
@@ -1099,11 +1112,29 @@ async fn subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_f
                 username: None,
                 password: Some("front-password".into()),
                 method: Some(Method::Aes256Gcm),
-                via: Via::Direct,
+                via: Via::default(),
                 expires_at_ms: None,
             },
-        ],
-        ..Default::default()
+        ),
+    ];
+    let template = |exit_via: Via| {
+        let (template, skipped) = Template {
+            pool: vec![
+                PoolPick {
+                    id: "exit".into(),
+                    via: exit_via,
+                },
+                PoolPick {
+                    id: "front".into(),
+                    via: Via::Direct,
+                },
+            ],
+            relay_entries: false,
+            ..Default::default()
+        }
+        .resolve(&pool);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        template
     };
     let clash = |template: &Template| {
         let rendered = subscription::render(Format::Clash, template, &[]).unwrap();
@@ -1112,7 +1143,7 @@ async fn subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_f
     };
     let echo = tcp_echo().await;
     let payload = vec![0x5a; 32768];
-    let chained = template(Via::Proxy("Front".into()));
+    let chained = template(Via::Proxy("front".into()));
 
     // Clash Verge's core, on the profile's default choice.
     let (mut process, local) = run_mihomo(&mihomo, temp.path(), clash(&chained)).await;

@@ -4,7 +4,7 @@ import { createGlobe, cities, cityFor } from '/assets/globe.js';
 import { serviceKind, splitEndpoint, clientEndpoint, applicationState, buildForwardingPath, shadowsocksPath, shadowsocksClientProfile, forwardingDiagram, forwardingPathDiagram, forwardingPathRoots } from '/assets/workflows.js';
 const $ = (s, root = document) => root.querySelector(s);
 const state = { token: sessionStorage.getItem('relay-session'), actor: null, view: 'overview', overviewFilter: '', nodes: [], usage: [], nodeFilter: {}, selectedNodes: new Set(), selectedNode: null, dnsZone: null, config: null, features: {}, busy: false };
-const titles = localize({ overview: '运行总览', nodes: '节点管理', rules: '转发规则 · 按服务器', topology: '转发规则', health: '目标健康', usage: '流量账本', subscriptions: '客户端订阅', dns: 'DNS 管理', wireguard: 'WireGuard 组网', federation: '跨面板共享', announcements: '公告', commerce: '钱包与订单', tickets: '工单', templates: '规则模板', firewall: '防火墙规则集', budgets: '共享额度', users: '用户与权限', account: '账户安全', logs: '实时日志', diagnostics: '诊断报告', audit: '操作审计', alerts: '告警通知', recovery: '恢复保护', features: '可选功能', capabilities: '功能进度', guide: '使用指南' });
+const titles = localize({ overview: '运行总览', nodes: '节点管理', rules: '转发规则 · 按服务器', topology: '转发规则', health: '目标健康', usage: '流量账本', subscriptions: '客户端订阅', pool: '节点池', dns: 'DNS 管理', wireguard: 'WireGuard 组网', federation: '跨面板共享', announcements: '公告', commerce: '钱包与订单', tickets: '工单', templates: '规则模板', firewall: '防火墙规则集', budgets: '共享额度', users: '用户与权限', account: '账户安全', logs: '实时日志', diagnostics: '诊断报告', audit: '操作审计', alerts: '告警通知', recovery: '恢复保护', features: '可选功能', capabilities: '功能进度', guide: '使用指南' });
 const roleNames = localize({ system_admin: '系统管理员', tenant_admin: '租户管理员', viewer: '只读用户' });
 const canWrite = () => state.actor?.role !== 'viewer';
 const scopeNames = localize({ read: '读取全部可见数据', 'nodes:write': '节点与配置写入', 'budgets:write': '共享额度写入', 'users:write': '用户与租户写入' });
@@ -509,7 +509,7 @@ new MutationObserver(toneCards).observe($('#content'), { childList: true, subtre
 async function renderGuide() { consoleUI.renderGuide($('#content')); }
 async function refresh() {
   if (!state.actor || state.busy) return; const requestedActor = state.actor, requestedView = state.view, requestedNode = state.selectedNode, requestedHash = location.hash, requestedLanguage = getLanguage(), requestedOverviewLayout = overviewLayout; state.busy = true; $('#refresh').disabled = true;
-  try { await ({ overview: renderOverview, nodes: renderNodes, rules: renderRules, usage: renderUsage, subscriptions: renderSubscriptions, dns: renderDns, wireguard: renderWireguard, federation: renderFederation, announcements: renderAnnouncements, commerce: renderCommerce, tickets: renderTickets, templates: renderTemplates, firewall: renderFirewall, budgets: renderBudgets, users: renderUsers, account: renderAccount, audit: renderAudit, logs: renderLogs, diagnostics: renderDiagnostics, alerts: renderAlerts, recovery: renderRecovery, features: renderFeatures, topology: renderTopology, health: renderHealth, capabilities: renderCapabilities, guide: renderGuide })[state.view](); $('#refreshed').textContent = msg`更新于 ${new Date().toLocaleTimeString(getLanguage(), { hour12: false })}`; }
+  try { await ({ overview: renderOverview, nodes: renderNodes, rules: renderRules, usage: renderUsage, subscriptions: renderSubscriptions, pool: renderPool, dns: renderDns, wireguard: renderWireguard, federation: renderFederation, announcements: renderAnnouncements, commerce: renderCommerce, tickets: renderTickets, templates: renderTemplates, firewall: renderFirewall, budgets: renderBudgets, users: renderUsers, account: renderAccount, audit: renderAudit, logs: renderLogs, diagnostics: renderDiagnostics, alerts: renderAlerts, recovery: renderRecovery, features: renderFeatures, topology: renderTopology, health: renderHealth, capabilities: renderCapabilities, guide: renderGuide })[state.view](); $('#refreshed').textContent = msg`更新于 ${new Date().toLocaleTimeString(getLanguage(), { hour12: false })}`; }
   catch (error) { if (state.actor === requestedActor && state.actor && state.view === requestedView && location.hash === requestedHash && $('#content .loading-state')) $('#content').replaceChildren(empty(translate('页面暂时无法加载'), error.message, button(translate('重新加载'), () => { $('#notification').classList.add('hidden'); return refresh(); }, 'primary'))); throw error; }
   finally { state.busy = false; $('#refresh').disabled = false; if (state.actor && (state.actor !== requestedActor || getLanguage() !== requestedLanguage || state.view !== requestedView || location.hash !== requestedHash || (state.view === 'overview' && requestedOverviewLayout !== overviewLayout) || (['rules', 'health'].includes(requestedView) && requestedNode !== state.selectedNode))) queueMicrotask(() => refresh().catch(e => notify(e.message, true))); }
 }
@@ -3148,15 +3148,15 @@ async function ddnsRecord(record) {
 async function renderSubscriptions() {
   const actor = state.actor;
   // Owners are named from the user list, which only account managers read.
-  const [subscriptions, users, settings] = await Promise.all([api('/subscriptions'), api('/users').catch(() => []), api('/subscriptions/settings').catch(() => ({}))]);
+  const [subscriptions, users, settings, pool] = await Promise.all([api('/subscriptions'), api('/users').catch(() => []), api('/subscriptions/settings').catch(() => ({})), api('/subscriptions/pool').catch(() => [])]);
   if (state.view !== 'subscriptions' || !actor || state.actor !== actor) return;
-  const owners = new Map(users.map(u => [u.id, u]));
+  const owners = new Map(users.map(u => [u.id, u])), pooled = new Map(pool.map(node => [node.id, node.name]));
   const head = el('div', undefined, 'row-actions');
   if (actor.role === 'system_admin') head.append(button(translate('订阅域名'), () => subscriptionLinkBase(settings.link_base)));
-  if (canWrite()) head.append(button(translate('＋ 新建订阅'), () => subscriptionForm(), 'primary'));
-  const p = panel(translate('客户端订阅'), translate('把你填写的 SS 和 SOCKS5 节点做成可撤销的订阅链接，也可以选择加上面板中转节点。链接只包含客户端连接参数，不包含控制器会话或节点凭据；创建后可编辑，链接不变；轮换时可让旧链接在宽限期内继续有效。'), head);
+  if (canWrite()) head.append(button(translate('节点池'), () => navigate('pool')), button(translate('＋ 新建订阅'), () => subscriptionForm(), 'primary'));
+  const p = panel(translate('客户端订阅'), translate('每个订阅从「节点池」里勾选要下发的 SS 和 SOCKS5 节点，也可以选择加上面板中转节点。链接只包含客户端连接参数，不包含控制器会话或节点凭据；创建后可编辑，链接不变；轮换时可让旧链接在宽限期内继续有效。'), head);
   p.append(el('p', settings.link_base ? msg`新链接使用的地址：${settings.link_base}` : translate('还没有设置订阅域名：新链接使用面板自己的地址，拿到链接的人能看到它。系统管理员可在“订阅域名”中设置专用域名。'), 'fine'));
-  if (!subscriptions.length) p.append(empty(translate('还没有订阅链接'), translate('新建订阅，填入要下发的节点，再按客户端格式生成链接。')));
+  if (!subscriptions.length) p.append(empty(translate('还没有订阅链接'), translate('先在「节点池」里录入节点，再新建订阅、勾选要下发的节点。')));
   else p.append(table([translate('名称'), translate('格式'), translate('所有者'), translate('到期'), translate('最近使用'), translate('操作')], subscriptions.map(item => {
     const actions = el('div');
     actions.append(button(translate('预览'), () => previewSubscription(item), 'table-action'));
@@ -3168,8 +3168,10 @@ async function renderSubscriptions() {
     const name = namedCell(item.name, item.id);
     if (item.note) name.append(el('div', item.note, 'subline'));
     if (item.allow_sources?.length) name.append(el('div', msg`仅限 ${item.allow_sources.length} 个来源网段拉取`, 'subline'));
-    const nodes = item.template.upstreams?.length;
-    if (nodes) name.append(el('div', msg`${nodes} 个我的节点`, 'subline'));
+    const picks = item.template.pool || [], nodes = [...picks.map(pick => pooled.get(pick.id) || translate('看不到的节点')), ...(item.template.upstreams || []).map(upstream => upstream.name)];
+    if (nodes.length) name.append(el('div', nodes.length > 3 ? msg`节点：${nodes.slice(0, 3).join('、')} 等 ${nodes.length} 个` : msg`节点：${nodes.join('、')}`, 'subline'));
+    // A pick whose front left the subscription is not served until it is chosen again.
+    if (picks.some(pick => pick.via.proxy && !picks.some(front => front.id === pick.via.proxy))) name.append(el('div', translate('有节点的前置已删除，点「编辑」重新选择连接方式'), 'subline warning'));
     if (item.template.relay_entries !== false) name.append(el('div', translate('含面板中转节点'), 'subline'));
     const expiry = el('div'); expiry.append(item.expires_at_ms ? timestamp(item.expires_at_ms) : translate('不过期'));
     if (item.previous_token_expires_at_ms > Date.now()) expiry.append(el('div', msg`轮换前的旧链接有效至 ${timestamp(item.previous_token_expires_at_ms)}`, 'subline'));
@@ -3230,88 +3232,156 @@ function parseUpstreamLink(text) {
   if (!shadowsocksMethods.some(([id]) => id === first)) throw new Error(msg`不支持的加密方式：${first}`);
   return { name, type, server, port, method: first, password: second };
 }
-const MAX_UPSTREAMS = 8;
-// A node set to expire on a day is still sent all of that day, in the
+// A proxy set to expire on a day is still sent all of that day, in the
 // browser's time zone: it ends at the next local midnight.
 function endOfDay(day) { const [year, month, date] = day.split('-').map(Number); return new Date(year, month - 1, date + 1).getTime(); }
 function dayOf(ms) { const d = new Date(ms - 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
-function upstreamEditor(initial, relay) {
-  const box = el('fieldset', undefined, 'upstream-editor');
-  box.append(el('legend', translate('我的节点（代理链）')), el('p', translate('填入要下发的 Shadowsocks 或 SOCKS5 节点，并为每个节点选择客户端怎样连到它：直连，或经本订阅的另一个节点（代理链，例如 SOCKS5 节点经前置的 SS 节点）；包含面板中转节点时也可以经中转节点。代理链只在 Clash / mihomo、sing-box 和 Surge 格式中生效；分享链接列表格式会跳过需要代理链的节点和全部 SOCKS5 节点。'), 'fine'));
-  const paste = el('div', undefined, 'upstream-paste');
-  const link = field(paste, 'upstream_link', translate('粘贴 socks5:// 或 ss:// 链接（自动填入一行）'), '', 'text', false);
-  link.autocomplete = 'off';
-  const rows = [], list = el('div');
-  let serial = 0;
-  const addButton = button(translate('＋ 添加节点'), () => add());
-  // Fronts are kept by row, so renaming a front keeps the nodes that ride it.
-  const refresh = () => {
-    for (const row of rows) {
-      const current = row.via.value;
-      row.via.replaceChildren(...[
-        ['direct', translate('直连')],
-        // Kept while chosen, so switching the relay nodes off cannot quietly change a node.
-        ...(relay() || current === 'relay' ? [['relay', translate('经中转节点')]] : []),
-        ...rows.filter(other => other !== row).map(other => [`row:${other.id}`, msg`经「${other.name.value.trim() || translate('未命名节点')}」（代理链）`])
-      ].map(([value, text]) => { const option = el('option', text); option.value = value; return option; }));
-      row.via.value = current;
+// One own proxy's fields, for the pool and for proxies written into a
+// subscription; `key` names each input. `read` returns the proxy as the API
+// takes it, without `via`.
+function upstreamFields(grid, value = {}, key = name => name) {
+  const name = field(grid, key('name'), translate('显示名称'), value.name || ''); name.maxLength = 64;
+  const type = select(grid, key('type'), translate('节点类型'), [['socks5', 'SOCKS5'], ['shadowsocks', 'Shadowsocks']], value.type || 'socks5');
+  const server = field(grid, key('server'), translate('服务器地址（域名或 IP）'), value.server || ''); server.maxLength = 253;
+  const port = field(grid, key('port'), translate('端口'), value.port || '', 'number'); port.min = 1; port.max = 65535;
+  const method = select(grid, key('method'), translate('加密方式'), shadowsocksMethods, value.method || '2022-blake3-aes-128-gcm');
+  const username = field(grid, key('user'), translate('用户名（留空不认证）'), value.username || '', 'text', false); username.maxLength = 255; username.autocomplete = 'off';
+  const password = field(grid, key('password'), translate('密码'), value.password || '', 'password', false); password.maxLength = 255; password.autocomplete = 'new-password';
+  const expires = field(grid, key('expires'), translate('到期日（可选，当天过完后不再下发）'), value.expires_at_ms ? dayOf(value.expires_at_ms) : '', 'date', false);
+  const show = () => {
+    const socks = type.value === 'socks5';
+    username.closest('label').classList.toggle('hidden', !socks); username.disabled = !socks;
+    method.closest('label').classList.toggle('hidden', socks); method.disabled = socks;
+    password.closest('label').firstChild.nodeValue = socks ? translate('密码（与用户名同时填写）') : translate('密码');
+    password.required = !socks;
+  };
+  type.addEventListener('change', show); show();
+  const stored = value.expires_at_ms ?? null;
+  return {
+    name,
+    fill(link) { name.value = link.name; type.value = link.type; server.value = link.server; port.value = link.port; if (link.method) method.value = link.method; username.value = link.username || ''; password.value = link.password || ''; show(); },
+    read() {
+      const upstream = { name: name.value.trim(), type: type.value, server: server.value.trim().replace(/^\[|\]$/g, ''), port: Number(port.value) };
+      const day = expires.value;
+      if (day) upstream.expires_at_ms = stored && dayOf(stored) === day ? stored : endOfDay(day);
+      if (upstream.type === 'shadowsocks') return { ...upstream, method: method.value, password: password.value };
+      const user = username.value.trim(), pass = password.value;
+      if (!!user !== !!pass) throw new Error(translate('SOCKS5 用户名和密码必须同时填写或同时留空'));
+      return user ? { ...upstream, username: user, password: pass } : upstream;
     }
   };
-  const add = (value = {}, stored = false) => {
-    if (rows.length >= MAX_UPSTREAMS) throw new Error(msg`最多添加 ${MAX_UPSTREAMS} 个节点`);
+}
+// The ways a proxy can be reached, for a `select` that keeps its value: a
+// front that is no longer listed leaves it empty instead of falling back.
+function viaOptions(via, others, relay) {
+  const current = via.value;
+  via.replaceChildren(...[
+    ['direct', translate('直连')],
+    // Kept while chosen, so switching the relay nodes off cannot quietly change a proxy.
+    ...(relay || current === 'relay' ? [['relay', translate('经中转节点')]] : []),
+    ...others.map(([value, name]) => [value, msg`经「${name}」（代理链）`])
+  ].map(([value, text]) => { const option = el('option', text); option.value = value; return option; }));
+  via.value = current;
+}
+// Proxies written into a subscription before the pool existed. They are
+// still served and can be changed or removed here; new ones go to the pool.
+function upstreamEditor(initial, relay) {
+  const box = el('fieldset', undefined, 'upstream-editor');
+  box.append(el('legend', translate('直接写在订阅里的节点')), el('p', translate('这些节点是在有节点池之前直接写进这条订阅的，仍照常下发，可以在这里修改或移除。新节点请先加入「节点池」，再在上面勾选。'), 'fine'));
+  const rows = [], list = el('div');
+  let serial = 0;
+  // Fronts are kept by row, so renaming a front keeps the proxies that ride it.
+  const refresh = () => { for (const row of rows) viaOptions(row.via, rows.filter(other => other !== row).map(other => [`row:${other.id}`, other.fields.name.value.trim() || translate('未命名节点')]), relay()); };
+  for (const value of initial) {
     const id = ++serial, row = el('div', undefined, 'upstream-row'), grid = el('div', undefined, 'form-grid');
-    const name = field(grid, `upstream-name-${id}`, translate('显示名称'), value.name || ''); name.maxLength = 64;
-    const type = select(grid, `upstream-type-${id}`, translate('节点类型'), [['socks5', 'SOCKS5'], ['shadowsocks', 'Shadowsocks']], value.type || 'socks5');
-    const server = field(grid, `upstream-server-${id}`, translate('服务器地址（域名或 IP）'), value.server || ''); server.maxLength = 253;
-    const port = field(grid, `upstream-port-${id}`, translate('端口'), value.port || '', 'number'); port.min = 1; port.max = 65535;
-    const method = select(grid, `upstream-method-${id}`, translate('加密方式'), shadowsocksMethods, value.method || '2022-blake3-aes-128-gcm');
-    const username = field(grid, `upstream-user-${id}`, translate('用户名（留空不认证）'), value.username || '', 'text', false); username.maxLength = 255; username.autocomplete = 'off';
-    const password = field(grid, `upstream-password-${id}`, translate('密码'), value.password || '', 'password', false); password.maxLength = 255; password.autocomplete = 'new-password';
+    const fields = upstreamFields(grid, value, key => `upstream-${key}-${id}`);
     const via = select(grid, `upstream-via-${id}`, translate('连接方式'), [], '');
-    const expires = field(grid, `upstream-expires-${id}`, translate('到期日（可选，当天过完后不再下发）'), value.expires_at_ms ? dayOf(value.expires_at_ms) : '', 'date', false);
-    const show = () => {
-      const socks = type.value === 'socks5';
-      username.closest('label').classList.toggle('hidden', !socks); username.disabled = !socks;
-      method.closest('label').classList.toggle('hidden', socks); method.disabled = socks;
-      password.closest('label').firstChild.nodeValue = socks ? translate('密码（与用户名同时填写）') : translate('密码');
-      password.required = !socks;
-    };
-    type.addEventListener('change', show); show();
-    const entry = { id, name, type, server, port, method, username, password, via, expires, expiresAt: value.expires_at_ms ?? null, front: stored ? value.via?.proxy ?? null : null };
-    name.addEventListener('input', refresh);
-    row.append(grid, button(translate('移除此节点'), () => { rows.splice(rows.indexOf(entry), 1); row.remove(); addButton.disabled = false; refresh(); }, 'table-action danger'));
-    rows.push(entry); list.append(row); addButton.disabled = rows.length >= MAX_UPSTREAMS;
+    const entry = { id, fields, via, front: value.via?.proxy ?? null };
+    fields.name.addEventListener('input', refresh);
+    row.append(grid, button(translate('移除此节点'), () => { rows.splice(rows.indexOf(entry), 1); row.remove(); refresh(); }, 'table-action danger'));
+    rows.push(entry); list.append(row);
     refresh();
-    // New nodes start direct; a stored node through another is set once every row exists.
-    via.value = !stored || value.via === 'direct' ? 'direct' : entry.front ? '' : 'relay';
-  };
-  paste.append(button(translate('导入链接'), () => { if (!link.value.trim()) return; add(parseUpstreamLink(link.value)); link.value = ''; }));
-  box.append(paste, list, addButton, el('p', translate('“经中转节点”的节点必须能从中转节点访问，中转节点默认拒绝内网和回环地址。到期的节点在客户端下次更新订阅时消失。保存后可随时编辑，订阅链接不变。'), 'fine'));
-  initial.forEach(value => add(value, true));
+    // A stored proxy through another is set once every row exists.
+    via.value = value.via === 'direct' ? 'direct' : entry.front ? '' : 'relay';
+  }
   for (const row of rows) {
-    const front = row.front && rows.find(other => other !== row && other.name.value === row.front);
+    const front = row.front && rows.find(other => other !== row && other.fields.name.value === row.front);
     if (front) row.via.value = `row:${front.id}`;
   }
+  box.append(list);
   // `relayIncluded`: whether the subscription takes the panel's relay nodes.
   const read = relayIncluded => {
     const names = new Set();
     return rows.map(row => {
-      const upstream = { name: row.name.value.trim(), type: row.type.value, server: row.server.value.trim().replace(/^\[|\]$/g, ''), port: Number(row.port.value) };
+      const upstream = row.fields.read();
       if (names.has(upstream.name)) throw new Error(translate('节点名称不能重复'));
       names.add(upstream.name);
       const via = row.via.value, front = rows.find(other => `row:${other.id}` === via);
-      if (front) upstream.via = { proxy: front.name.value.trim() };
+      if (front) upstream.via = { proxy: front.fields.name.value.trim() };
       else if (via === 'direct') upstream.via = 'direct';
       else if (via !== 'relay') throw new Error(msg`请为「${upstream.name}」重新选择连接方式`);
       else if (!relayIncluded) throw new Error(msg`「${upstream.name}」经中转节点连接，需要把「面板中转节点」改为包含`);
-      const day = row.expires.value;
-      if (day) upstream.expires_at_ms = row.expiresAt && dayOf(row.expiresAt) === day ? row.expiresAt : endOfDay(day);
-      if (upstream.type === 'shadowsocks') return { ...upstream, method: row.method.value, password: row.password.value };
-      const user = row.username.value.trim(), pass = row.password.value;
-      if (!!user !== !!pass) throw new Error(translate('SOCKS5 用户名和密码必须同时填写或同时留空'));
-      return user ? { ...upstream, username: user, password: pass } : upstream;
+      return upstream;
     });
   };
+  return { box, read, refresh };
+}
+function proxyAddress(item) { return `${item.server.includes(':') ? `[${item.server}]` : item.server}:${item.port}`; }
+function proxyKind(item) { return item.type === 'shadowsocks' ? 'Shadowsocks' : 'SOCKS5'; }
+// The pool proxies a subscription picks, each with how clients reach it:
+// picks first, in their stored order, then the rest of the pool. Until its
+// way in is chosen, a SOCKS5 pick rides the first picked Shadowsocks proxy.
+function poolPicker(pool, picks, relay) {
+  const box = el('fieldset', undefined, 'upstream-editor');
+  box.append(el('legend', translate('节点（从节点池勾选）')), el('p', translate('勾选要下发的节点，再选客户端怎样连到每个节点：直连，或经本订阅的另一个节点（代理链，例如 SOCKS5 节点经前置的 SS 节点）。包含面板中转节点时也可以经中转节点。代理链只在 Clash / mihomo、sing-box 和 Surge 格式中生效。'), 'fine'));
+  if (!pool.length && !picks.length) box.append(el('p', translate('节点池还是空的：先在左侧菜单「节点池」里添加节点，再回来勾选。'), 'muted'));
+  const known = new Map(pool.map(node => [node.id, node]));
+  const order = [...picks.map(pick => known.get(pick.id) || { id: pick.id }), ...pool.filter(node => !picks.some(pick => pick.id === node.id))];
+  const rows = [];
+  const refresh = () => {
+    const picked = rows.filter(row => row.check.checked);
+    for (const row of rows) {
+      viaOptions(row.via, picked.filter(other => other !== row).map(other => [`pick:${other.id}`, other.name]), relay());
+      // An untouched SOCKS5 pick follows the first picked Shadowsocks proxy.
+      const front = picked.find(other => other !== row && other.node.type === 'shadowsocks');
+      if (row.auto && row.check.checked) row.via.value = front ? `pick:${front.id}` : 'direct';
+      row.via.disabled = !row.check.checked;
+      row.via.classList.toggle('hidden', !row.check.checked);
+    }
+  };
+  for (const node of order) {
+    const pick = picks.find(item => item.id === node.id), stored = pick?.via;
+    const name = node.name || translate('其他管理员添加的节点');
+    const row = el('div', undefined, 'pool-pick'), label = el('label', undefined, 'inline-check'), check = el('input'), text = el('div');
+    check.type = 'checkbox'; check.name = `pick-${node.id}`; check.checked = !!pick;
+    const detail = node.server ? `${proxyKind(node)} · ${proxyAddress(node)}${node.expires_at_ms && node.expires_at_ms <= Date.now() ? ` · ${translate('已到期')}` : ''}` : translate('你看不到它的设置，保存时保留');
+    text.append(el('strong', name), el('div', detail, 'subline mono'));
+    label.append(check, text);
+    const via = el('select'); via.name = `pick-via-${node.id}`; via.setAttribute('aria-label', msg`客户端怎样连到「${name}」`);
+    row.append(label, via); box.append(row);
+    const entry = { id: node.id, node, name, check, via, auto: false, stored: !stored ? '' : stored === 'direct' || stored === 'relay' ? stored : `pick:${stored.proxy}` };
+    rows.push(entry);
+    check.addEventListener('change', () => {
+      entry.auto = check.checked && node.type === 'socks5';
+      if (check.checked && !entry.auto) via.value = 'direct';
+      refresh();
+    });
+    via.addEventListener('change', () => { entry.auto = false; });
+  }
+  refresh();
+  // Stored choices are set once every pick has its options; a front that
+  // is not picked leaves the choice empty.
+  for (const row of rows) if (row.check.checked) row.via.value = row.stored;
+  box.append(el('p', translate('“经中转节点”的节点必须能从中转节点访问，中转节点默认拒绝内网和回环地址。到期的节点在客户端下次更新订阅时消失。在节点池里修改节点后，所有勾选它的订阅一起更新，订阅链接不变。'), 'fine'));
+  // `relayIncluded`: whether the subscription takes the panel's relay nodes.
+  const read = relayIncluded => rows.filter(row => row.check.checked).map(row => {
+    const value = row.via.value, front = rows.find(other => other !== row && other.check.checked && `pick:${other.id}` === value);
+    if (front) return { id: row.id, via: { proxy: front.id } };
+    if (value === 'direct') return { id: row.id, via: 'direct' };
+    if (value !== 'relay') throw new Error(msg`请为「${row.name}」重新选择连接方式`);
+    if (!relayIncluded) throw new Error(msg`「${row.name}」经中转节点连接，需要把「面板中转节点」改为包含`);
+    return { id: row.id, via: 'relay' };
+  });
   return { box, read, refresh };
 }
 // Bare addresses become single-host networks; the API takes CIDR notation.
@@ -3322,6 +3392,7 @@ function subscriptionSources(text) {
 async function subscriptionForm(item) {
   const editing = !!item, template = item?.template;
   const users = editing || state.actor.role === 'viewer' ? [] : await api('/users').catch(() => []);
+  const pool = await api('/subscriptions/pool').catch(() => []);
   const form = el('form'), grid = el('div', undefined, 'form-grid');
   field(grid, 'name', translate('名称（例如使用者：张三 iPhone）'), item?.name || '').maxLength = 120;
   field(grid, 'note', translate('备注（可选，只在面板中显示）'), item?.note || '', 'text', false).maxLength = 200;
@@ -3342,16 +3413,19 @@ async function subscriptionForm(item) {
     const owner = select(grid, 'user_id', translate('订阅所有者'), [['', translate('当前账号')], ...users.map(u => [u.id, `${u.username} · ${roleNames[u.role]}`])], '');
     owner.required = false;
   }
-  const upstreams = upstreamEditor(template?.upstreams || [], () => relay.value === 'yes');
+  const relayChosen = () => relay.value === 'yes';
+  const picker = poolPicker(pool, template?.pool || [], relayChosen);
+  const written = template?.upstreams?.length ? upstreamEditor(template.upstreams, relayChosen) : null;
+  const relayNote = el('p', translate('名称前缀和节点标签会作为快照保存在订阅记录中；节点后续改名不会改变已生成链接的显示名。只读账号不能创建或轮换链接。'), 'fine');
   const showRelay = () => {
-    for (const part of [callout, prefix.closest('label'), host.closest('label'), tags.closest('label')]) part.classList.toggle('hidden', relay.value !== 'yes');
-    upstreams.refresh();
+    for (const part of [callout, relayNote, prefix.closest('label'), host.closest('label'), tags.closest('label')]) part.classList.toggle('hidden', !relayChosen());
+    picker.refresh(); written?.refresh();
   };
   relay.addEventListener('change', showRelay); showRelay();
-  form.append(grid, upstreams.box, el('p', translate('规则分流：局域网和中国大陆网站直连（可在客户端改成走代理），ChatGPT、Claude、Gemini 等 AI 网站单独成组，其余走代理。全部走代理：只有局域网直连。'), 'fine'), el('p', translate('名称前缀和节点标签会作为快照保存在订阅记录中；节点后续改名不会改变已生成链接的显示名。只读账号不能创建或轮换链接。'), 'fine'), el('p', translate('来源限制按客户端实际地址判断（经本机反向代理时取 X-Forwarded-For 的最后一项）。其他来源拉取时得到与无效链接相同的响应。'), 'fine'));
+  form.append(grid, picker.box, ...(written ? [written.box] : []), el('p', translate('规则分流：局域网和中国大陆网站直连（可在客户端改成走代理），ChatGPT、Claude、Gemini 等 AI 网站单独成组，其余走代理。全部走代理：只有局域网直连。'), 'fine'), relayNote, el('p', translate('来源限制按客户端实际地址判断（经本机反向代理时取 X-Forwarded-For 的最后一项）。其他来源拉取时得到与无效链接相同的响应。'), 'fine'));
   submit(form, editing ? translate('保存修改') : translate('创建订阅'), async data => {
-    const relayIncluded = data.get('relay_entries') === 'yes', chained = upstreams.read(relayIncluded), note = String(data.get('note') || '').trim();
-    if (!relayIncluded && !chained.length) throw new Error(translate('至少添加一个节点，或把「面板中转节点」改为包含'));
+    const relayIncluded = data.get('relay_entries') === 'yes', picks = picker.read(relayIncluded), chained = written ? written.read(relayIncluded) : [], note = String(data.get('note') || '').trim();
+    if (!relayIncluded && !picks.length && !chained.length) throw new Error(translate('至少勾选一个节点，或把「面板中转节点」改为包含'));
     // Settings at their defaults are left out, as the server stores them.
     const body = {
       name: String(data.get('name')).trim(),
@@ -3362,6 +3436,7 @@ async function subscriptionForm(item) {
         node_tags: String(data.get('tags') || '').split(',').map(t => t.trim()).filter(Boolean),
         udp: data.get('udp') === 'yes',
         ...(chained.length ? { upstreams: chained } : {}),
+        ...(picks.length ? { pool: picks } : {}),
         ...(data.get('relay_entries') === 'no' ? { relay_entries: false } : {}),
         ...(data.get('routing') === 'all' ? { all_proxy: true } : {})
       },
@@ -3433,6 +3508,84 @@ async function deleteSubscription(item) {
   await api(`/subscriptions/${item.id}`, { method: 'DELETE' });
   notify(translate('订阅已删除。'));
   await renderSubscriptions();
+}
+// The pool: own proxies entered once and picked into any number of
+// subscriptions, which follow every change made here.
+async function renderPool() {
+  const actor = state.actor;
+  const pool = await api('/subscriptions/pool');
+  if (state.view !== 'pool' || !actor || state.actor !== actor) return;
+  const head = el('div', undefined, 'row-actions');
+  if (canWrite()) head.append(button(translate('批量导入'), () => importPoolNodes(pool)), button(translate('＋ 添加节点'), () => poolNodeForm(), 'primary'));
+  const p = panel(translate('节点池'), translate('先把你的 SS 和 SOCKS5 节点录入这里，再到「客户端订阅」里为每个订阅勾选要下发的节点。在这里修改地址或密码后，所有勾选它的订阅在客户端下次更新时一起生效。'), head);
+  if (!pool.length) p.append(empty(translate('节点池还是空的'), translate('点「＋ 添加节点」逐个填写，或用「批量导入」一次粘贴多条 ss:// 或 socks5:// 链接。')));
+  else p.append(table([translate('名称'), translate('类型'), translate('服务器'), translate('到期'), translate('用在这些订阅'), translate('操作')], pool.map(item => {
+    const used = el('div');
+    if (!item.used_by.length && !item.other_uses) used.append(el('span', translate('未使用'), 'muted'));
+    for (const use of item.used_by) used.append(el('div', use.riders.length ? msg`${use.name}（${use.riders.join('、')} 经它连接）` : use.name));
+    if (item.other_uses) used.append(el('div', msg`另有 ${item.other_uses} 个你看不到的订阅`, 'subline'));
+    const expired = item.expires_at_ms && item.expires_at_ms <= Date.now();
+    const expiry = !item.expires_at_ms ? translate('不过期') : expired ? el('span', msg`已到期（${dayOf(item.expires_at_ms)}）`, 'subline warning') : dayOf(item.expires_at_ms);
+    const actions = el('div');
+    if (canWrite()) actions.append(button(translate('编辑'), () => poolNodeForm(item), 'table-action'), button(translate('删除'), () => deletePoolNode(item), 'table-action danger'));
+    return [item.name, namedCell(proxyKind(item), item.method || (item.username ? msg`用户名 ${item.username}` : translate('无认证'))), proxyAddress(item), expiry, used, actions];
+  })));
+  if (state.view === 'pool') $('#content').replaceChildren(p);
+}
+// Adds a proxy to the pool, or edits one in place.
+function poolNodeForm(item) {
+  const form = el('form'), grid = el('div', undefined, 'form-grid'), paste = el('div', undefined, 'upstream-paste');
+  const link = field(paste, 'link', translate('粘贴 socks5:// 或 ss:// 链接（自动填写下面各项）'), '', 'text', false); link.autocomplete = 'off';
+  const fields = upstreamFields(grid, item);
+  paste.append(button(translate('填入'), () => { if (!link.value.trim()) return; fields.fill(parseUpstreamLink(link.value)); link.value = ''; }));
+  form.append(paste, grid);
+  if (item && item.used_by.length + item.other_uses) form.append(el('p', msg`保存后，勾选它的 ${item.used_by.length + item.other_uses} 个订阅在客户端下次更新时使用新设置，订阅链接不变。`, 'fine'));
+  submit(form, item ? translate('保存修改') : translate('加入节点池'), async () => {
+    const proxy = fields.read();
+    if (item) await api(`/subscriptions/pool/${item.id}`, { method: 'PUT', body: proxy });
+    else await api('/subscriptions/pool', { method: 'POST', body: { nodes: [proxy] } });
+    $('#dialog').close(); notify(item ? translate('节点已更新。') : translate('节点已加入节点池。'));
+    await renderPool();
+  });
+  modal(item ? msg`编辑节点 · ${item.name}` : translate('添加节点到节点池'), form);
+}
+// Many share links at once. Every line must parse, and the server takes all
+// of them or none; a name the pool already has gets a number.
+function importPoolNodes(pool) {
+  const form = el('form');
+  textarea(form, 'links', translate('每行一个 ss:// 或 socks5:// 链接'), '', true);
+  form.append(el('p', translate('链接里 # 后面的文字作为节点名称，没有时用“SS 地址”或“SOCKS5 地址”；与节点池里已有的名称重复时自动加编号。有一行无法识别时整批都不导入。导入后可以逐个编辑、设置到期日。'), 'fine'));
+  submit(form, translate('导入到节点池'), async data => {
+    const taken = new Set(pool.map(node => node.name)), nodes = [], errors = [];
+    String(data.get('links') || '').split('\n').forEach((line, index) => {
+      if (!line.trim()) return;
+      try {
+        const proxy = parseUpstreamLink(line);
+        let name = proxy.name;
+        for (let n = 2; taken.has(name); n++) name = `${proxy.name} ${n}`;
+        taken.add(name); nodes.push({ ...proxy, name });
+      } catch (error) { errors.push(msg`第 ${index + 1} 行：${error.message}`); }
+    });
+    if (errors.length) throw new Error(errors.join('；'));
+    if (!nodes.length) throw new Error(translate('没有可导入的链接'));
+    await api('/subscriptions/pool', { method: 'POST', body: { nodes } });
+    $('#dialog').close(); notify(msg`已导入 ${nodes.length} 个节点。`);
+    await renderPool();
+  });
+  modal(translate('批量导入节点'), form);
+}
+// A proxy still picked is taken out of those subscriptions only after a
+// confirmation that names them; proxies that rode it wait for a new choice.
+async function deletePoolNode(item) {
+  const uses = item.used_by.length + item.other_uses;
+  const riders = [...new Set(item.used_by.flatMap(use => use.riders))];
+  const names = [...item.used_by.map(use => use.name), ...(item.other_uses ? [msg`另外 ${item.other_uses} 个你看不到的订阅`] : [])].join('、');
+  const stranded = riders.length ? msg`经它连接的节点（${riders.join('、')}）也会停止下发，直到你在订阅里为它们重新选择连接方式。` : '';
+  const question = !uses ? msg`从节点池删除「${item.name}」？` : msg`「${item.name}」正被 ${uses} 个订阅使用：${names}。删除后这些订阅不再下发它。${stranded}确定删除？`;
+  if (!await confirmAction(question)) return;
+  await api(`/subscriptions/pool/${item.id}${uses ? '?force=true' : ''}`, { method: 'DELETE' });
+  notify(translate('节点已从节点池删除。'));
+  await renderPool();
 }
 
 async function renderUsage() {
