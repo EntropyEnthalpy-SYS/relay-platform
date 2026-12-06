@@ -3469,11 +3469,12 @@ async function subscriptionForm(item) {
 }
 // `result` is the create or rotate response: the whole link on the panel's
 // link address, and Shadowrocket's form of it as a QR code.
-function showSubscriptionToken(name, result, graceUntil) {
+// After a rotation, `rotation.graceUntil` is when the replaced link stops working.
+function showSubscriptionToken(name, result, rotation) {
   const body = el('div');
   const url = result.url || `${location.origin}/sub/${result.token}`;
   body.append(el('p', translate('订阅链接只显示这一次。任何持有链接的人都能读取节点连接参数；请像密码一样保存，泄露时立即轮换。'), 'fine'), el('div', url, 'secret-box'));
-  if (graceUntil) body.append(el('p', msg`轮换前的旧链接有效至 ${timestamp(graceUntil)}，之后失效。`, 'fine'));
+  if (rotation?.graceUntil) body.append(el('p', msg`轮换前的旧链接有效至 ${timestamp(rotation.graceUntil)}，之后失效。`, 'fine'));
   if (result.qr_svg) {
     const qr = el('img', undefined, 'qr-code large');
     qr.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(result.qr_svg)}`; qr.alt = translate('小火箭订阅二维码');
@@ -3497,7 +3498,7 @@ function showSubscriptionToken(name, result, graceUntil) {
   const actions = el('div', undefined, 'dialog-actions');
   actions.append(button(translate('关闭对话框'), () => $('#dialog').close()), clash, button(translate('复制链接'), async () => { await navigator.clipboard.writeText(url); notify(translate('订阅链接已复制。')); }, 'primary'));
   body.append(actions);
-  modal(msg`订阅已创建 · ${name}`, body);
+  modal(rotation ? msg`订阅链接已轮换 · ${name}` : msg`订阅已创建 · ${name}`, body);
 }
 function chainedCell(entry) { const n = el('div'); n.append(el('strong', entry.name), ' ', badge(translate('代理链'), 'blue'), el('div', entry.via ? msg`经「${entry.via}」连接` : translate('经中转入口连接你的代理'), 'subline')); return n; }
 async function previewSubscription(item) {
@@ -3521,7 +3522,7 @@ async function rotateSubscription(item) {
   submit(form, translate('轮换链接'), async data => {
     const result = await api(`/subscriptions/${item.id}/rotate`, { method: 'POST', body: { grace_minutes: number(data, 'grace_minutes') ?? 0 } });
     $('#dialog').close();
-    showSubscriptionToken(item.name, result, result.subscription.previous_token_expires_at_ms);
+    showSubscriptionToken(item.name, result, { graceUntil: result.subscription.previous_token_expires_at_ms });
     await renderSubscriptions();
   });
   modal(translate('轮换订阅链接'), form);
@@ -3550,19 +3551,23 @@ async function renderPool() {
     const expired = item.expires_at_ms && item.expires_at_ms <= Date.now();
     const expiry = !item.expires_at_ms ? translate('不过期') : expired ? el('span', msg`已到期（${dayOf(item.expires_at_ms)}）`, 'subline warning') : dayOf(item.expires_at_ms);
     const actions = el('div');
-    if (canWrite()) actions.append(button(translate('编辑'), () => poolNodeForm(item), 'table-action'), button(translate('删除'), () => deletePoolNode(item), 'table-action danger'));
+    if (canWrite()) actions.append(button(translate('编辑'), () => poolNodeForm(item), 'table-action'), button(translate('复制'), () => poolNodeForm(undefined, item, pool), 'table-action'), button(translate('删除'), () => deletePoolNode(item), 'table-action danger'));
     return [item.name, namedCell(proxyKind(item), item.method || (item.username ? msg`用户名 ${item.username}` : translate('无认证'))), proxyAddress(item), expiry, used, actions];
   })));
   if (state.view === 'pool') $('#content').replaceChildren(p);
 }
-// Adds a proxy to the pool, or edits one in place.
-function poolNodeForm(item) {
+// Adds a proxy to the pool, edits one in place, or adds a copy of one: all
+// of `copy`'s settings under a name the `pool` lacks, numbered as an import
+// numbers names. Nothing is saved before the form is, and the copy is a new
+// node that no subscription uses until someone picks it.
+function poolNodeForm(item, copy, pool = []) {
   const form = el('form'), grid = el('div', undefined, 'form-grid'), paste = el('div', undefined, 'upstream-paste');
   const link = field(paste, 'link', translate('粘贴 socks5:// 或 ss:// 链接（自动填写下面各项）'), '', 'text', false); link.autocomplete = 'off';
-  const fields = upstreamFields(grid, item);
+  const fields = upstreamFields(grid, copy ? { ...copy, name: freeName(copy.name, new Set(pool.map(node => node.name))) } : item);
   paste.append(button(translate('填入'), () => { if (!link.value.trim()) return; fields.fill(parseUpstreamLink(link.value)); link.value = ''; }));
   form.append(paste, grid);
   if (item && item.used_by.length + item.other_uses) form.append(el('p', msg`保存后，勾选它的 ${item.used_by.length + item.other_uses} 个订阅在客户端下次更新时使用新设置，订阅链接不变。`, 'fine'));
+  if (copy) form.append(el('p', translate('保存后作为新节点加入节点池，不在任何订阅里；需要时到「客户端订阅」里勾选它。'), 'fine'));
   submit(form, item ? translate('保存修改') : translate('加入节点池'), async () => {
     const proxy = fields.read();
     if (item) await api(`/subscriptions/pool/${item.id}`, { method: 'PUT', body: proxy });
@@ -3570,7 +3575,13 @@ function poolNodeForm(item) {
     $('#dialog').close(); notify(item ? translate('节点已更新。') : translate('节点已加入节点池。'));
     await renderPool();
   });
-  modal(item ? msg`编辑节点 · ${item.name}` : translate('添加节点到节点池'), form);
+  modal(item ? msg`编辑节点 · ${item.name}` : copy ? msg`复制节点 · ${copy.name}` : translate('添加节点到节点池'), form);
+}
+// `name`, or the first of `name 2`, `name 3` and so on that is not `taken`.
+function freeName(name, taken) {
+  let free = name;
+  for (let n = 2; taken.has(free); n++) free = `${name} ${n}`;
+  return free;
 }
 // Many share links at once. Every line must parse, and the server takes all
 // of them or none; a name the pool already has gets a number.
@@ -3583,9 +3594,7 @@ function importPoolNodes(pool) {
     String(data.get('links') || '').split('\n').forEach((line, index) => {
       if (!line.trim()) return;
       try {
-        const proxy = parseUpstreamLink(line);
-        let name = proxy.name;
-        for (let n = 2; taken.has(name); n++) name = `${proxy.name} ${n}`;
+        const proxy = parseUpstreamLink(line), name = freeName(proxy.name, taken);
         taken.add(name); nodes.push({ ...proxy, name });
       } catch (error) { errors.push(msg`第 ${index + 1} 行：${error.message}`); }
     });

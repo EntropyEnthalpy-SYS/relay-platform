@@ -209,7 +209,7 @@ async function subscriptionDialogs() {
   // in whole with names the pool has numbered, and one bad line stops it.
   let asked;
   Object.assign(context, { renderPool: async () => {}, confirmAction: async question => { asked = question; return true; } });
-  vm.runInContext(['poolNodeForm', 'importPoolNodes', 'deletePoolNode'].map(definition).join('\n') + '\nthis.poolForm = poolNodeForm; this.importPool = importPoolNodes; this.deletePool = deletePoolNode;', context);
+  vm.runInContext(['poolNodeForm', 'freeName', 'importPoolNodes', 'deletePoolNode'].map(definition).join('\n') + '\nthis.poolForm = poolNodeForm; this.importPool = importPoolNodes; this.deletePool = deletePoolNode;', context);
   context.poolForm(pool[2]);
   [path, options] = await send();
   assert.equal(path, '/subscriptions/pool/p-socks'); assert.equal(options.method, 'PUT');
@@ -220,12 +220,42 @@ async function subscriptionDialogs() {
   [path, options] = await send({ links: `${pasted}\n\n${pasted}` });
   assert.equal(path, '/subscriptions/pool'); assert.equal(options.method, 'POST');
   assert.deepEqual([...options.body.nodes.map(node => node.name)], ['HK SS 2', 'HK SS 3']);
+  // A copy keeps every setting, its expiry included, under the next name the
+  // pool lacks, and is only ever added as a node of its own.
+  context.poolForm(undefined, { ...pool[2], expires_at_ms: midday }, [...pool, { name: 'US home 2' }]);
+  [path, options] = await send();
+  assert.equal(path, '/subscriptions/pool'); assert.equal(options.method, 'POST');
+  assert.deepEqual(JSON.parse(JSON.stringify(options.body)), { nodes: [{ name: 'US home 3', type: 'socks5', server: '198.51.100.20', port: 1080, username: 'u', password: 'p', expires_at_ms: midday }] });
+  context.poolForm(undefined, pool[0], pool);
+  assert.deepEqual(JSON.parse(JSON.stringify((await send())[1].body.nodes)), [{ name: 'HK SS 2', type: 'shadowsocks', server: 'hk.example', port: 8388, method: 'aes-256-gcm', password: 'pw' }]);
   // A proxy in use is deleted only after a confirmation that names its users.
   await context.deletePool({ id: 'p-ss', name: 'HK SS', used_by: [{ id: 's3', name: 'Bob', riders: ['US home'] }], other_uses: 1 });
   assert.equal(calls.at(-1)[0], '/subscriptions/pool/p-ss?force=true');
   assert.ok(asked.includes('使用：Bob、另外 1 个') && asked.includes('US home'), asked);
   await context.deletePool({ id: 'p-office', name: 'Office', used_by: [], other_uses: 0 });
   assert.equal(calls.at(-1)[0], '/subscriptions/pool/p-office');
+  // In both languages a rotated link, with or without a grace period, is not
+  // titled as a new subscription, and a copy names the node it comes from.
+  let title;
+  const { translate, msg, modal } = context;
+  Object.assign(context, { modal: value => { title = value; }, location: { origin: 'https://panel.example' } });
+  vm.runInContext(definition('showSubscriptionToken'), context);
+  for (const [language, rotated, created, copied] of [
+    ['zh-CN', '订阅链接已轮换 · phone', '订阅已创建 · phone', '复制节点 · HK SS'],
+    ['en', 'Subscription link rotated · phone', 'Subscription created · phone', 'Copy node · HK SS']]) {
+    const i18n = require('./web_i18n_helpers.cjs').loadI18n({ getItem: () => language, setItem() {} });
+    Object.assign(context, { translate: i18n.t, msg: i18n.msg });
+    for (const grace of ['0', '15']) {
+      await context.rotate(item);
+      await send({ grace_minutes: grace });
+      assert.equal(title, rotated, `${language}, ${grace} minutes`);
+    }
+    context.showSubscriptionToken('phone', { url: 'https://panel.example/sub/rsub_new' });
+    assert.equal(title, created);
+    context.poolForm(undefined, pool[0], pool);
+    assert.equal(title, copied);
+  }
+  Object.assign(context, { translate, msg, modal });
 
   // Routing templates: a copy starts from its source's rules, keeps a proxy
   // the pool no longer has, sends ticked categories only and drops blank
@@ -267,5 +297,5 @@ async function subscriptionDialogs() {
   await expiredResponse(false); await expiredResponse(true); await expiredResponse(false, '/auth/login');
   console.log(`UI runtime passed: unknown/zero telemetry, byte conservation, repeated timestamps, counter reset and ${pages.length * 3} delayed-response cases across all ${pages.length} API-backed pages`);
   console.log('Authentication runtime passed: current-session expiry, old-session expiry and failed sign-in');
-  console.log('Subscription dialogs passed: in-place edit keeps settings and expiry, source lists, create defaults, rotation grace, routing template picks and the template editor');
+  console.log('Subscription dialogs passed: in-place edit keeps settings and expiry, source lists, create defaults, rotation grace and its title in both languages, pool copies, routing template picks and the template editor');
 })().catch(error => { console.error(error); process.exitCode = 1; });
