@@ -374,7 +374,7 @@ Shadowsocks：TCP 重放盐缓存按（方式、密钥）在进程内共享。�
 | POST | `/subscriptions` | `{name,format,template,expires_in_days,user_id?,allow_sources?,note?,routing?}` → `{subscription,token,url,shadowrocket_url,qr_svg}`；令牌只返回一次；`url` 使用订阅域名或请求地址，`shadowrocket_url` 为 `sub://<Base64>#<名称>`，`qr_svg` 是它的二维码；`clash` 格式另有 `shadowrocket_config_url`（`shadowrocket://config/add/<url>`，让 Shadowrocket 把链接作为配置导入）和它的二维码 `config_qr_svg`；无法确定地址时只有前两项。`routing` 为分流模板 id，省略时跟随所有者的默认模板 |
 | GET | `/subscriptions/{id}` | 订阅元数据 |
 | PUT | `/subscriptions/{id}` | `{name,format,template?,allow_sources?,expires_in_days?,note?,routing?}`；修改设置，令牌不变；省略或空白的 `note` 清除备注，省略 `routing` 改为跟随默认模板 |
-| GET | `/subscriptions/{id}/preview` | `{content,content_type,entries,skipped}`；普通 TCP/TLS/WS 规则明确列入 `skipped` |
+| GET | `/subscriptions/{id}/preview` | `{content,content_type,entries,skipped}`；普通 TCP/TLS/WS 规则明确列入 `skipped`；Clash 内容是 mihomo 客户端收到的、带 `dns` 的版本 |
 | POST | `/subscriptions/{id}/rotate` | 可选 `{grace_minutes}`（0..1440）；新令牌，旧令牌立即或宽限期后失效；返回与创建相同的字段 |
 | GET / PUT | `/subscriptions/settings` | `{link_base}`：新链接使用的地址（`https://` 或 `http://`、主机、可选端口，不带路径），`null` 表示使用请求地址；任何登录用户可读，只有系统管理员可改 |
 | GET / POST | `/subscriptions/pool` | 节点池：列出可见节点（节点字段加 `id`、`owner_id`、`created_at_ms`、`used_by:[{id,name,riders}]`、`other_uses`）/ `{nodes:[…]}` 加入本人的节点池（全部成功或全部不加，每人最多 500 个，名称不重复，不带 `via`） |
@@ -384,7 +384,7 @@ Shadowsocks：TCP 重放盐缓存按（方式、密钥）在进程内共享。�
 | PUT | `/subscriptions/routing/default` | `{id}`：设置调用者的默认模板 → `{default}` |
 | POST | `/subscriptions/routing/preview` | `{format,routing}`：用示例订阅生成内容，返回与订阅预览相同的字段，不保存 |
 | DELETE | `/subscriptions/{id}` | 删除记录与索引 |
-| GET | `/sub/{token}` | 公开端点，无登录；60 次/分钟/令牌；`Cache-Control: no-store`；`Content-Disposition` 带订阅名称，`profile-update-interval: 24` |
+| GET | `/sub/{token}` | 公开端点，无登录；60 次/分钟/令牌；`Cache-Control: no-store`；`Content-Disposition` 带订阅名称，`profile-update-interval: 24`；`User-Agent` 表明是 mihomo 客户端时 Clash 内容末尾加上 `dns`（见 [SUBSCRIPTIONS.md](SUBSCRIPTIONS.md#dns)） |
 
 `format` 为 `v2ray`、`clash`、`surge`、`shadowrocket`。`template` 为 `{name_prefix,host,node_tags,udp}`，创建时保存为快照；`host` 覆盖连接地址，`node_tags` 过滤节点，通配监听且无 `advertise`/`host` 的规则会被跳过。端口段展开为多个条目。`surge` 返回完整的 Surge 托管配置，公开链接第一行为指向自身的 `#!MANAGED-CONFIG`。包含 Shadowsocks 入站和受管协议入口；其他规则，以及某格式无法表达的协议入口（`surge` 跳过 VLESS/Reality，`v2ray`、`shadowrocket` 跳过 AnyTLS），在预览的 `skipped` 中给出原因。可选的 `template.upstreams` 为用户自己的 SOCKS5/Shadowsocks 节点（最多 8 个），每个可带 `via`（省略为经中转条目，`"direct"` 为直连，`{"proxy":"<名称>"}` 为经本订阅的另一个节点）和 `expires_at_ms`；在 `sing_box`、`clash`、`surge` 中组成代理链，预览条目带 `chained: true`，经另一个节点时带 `via`（前置节点名）；分享链接格式跳过非直连的节点和 SOCKS5 节点。`template.pool` 从节点池勾选节点（最多 64 个），每项 `{id,via}`，`via` 必填，`{"proxy":"<节点池 id>"}` 经本订阅勾选的另一个节点；节点池中的修改在下次拉取时生效，前置节点被删除时经它连接的节点跳过、不改为直连。`template.relay_entries: false` 只下发这些节点（面板新建订阅默认如此；接口省略时为 `true`，包含中转条目），`template.all_proxy: true` 让 Clash 和 Surge 只有局域网直连。`clash` 带分流规则（局域网和中国大陆直连、AI 组、其余 `节点选择`）。每个用户最多 1000 个订阅；`note` 为一行备注，最多 200 个字符。见 [SUBSCRIPTIONS.md](SUBSCRIPTIONS.md)。
 

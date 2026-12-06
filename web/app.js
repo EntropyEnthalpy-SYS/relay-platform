@@ -3506,8 +3506,12 @@ async function previewSubscription(item) {
   if (preview.entries.length) body.append(table([translate('客户端名称'), translate('服务器'), translate('端口'), translate('加密方式')], preview.entries.map(entry => [entry.chained ? chainedCell(entry) : entry.name, entry.host, entry.port, entry.method])));
   else body.append(el('p', translate('没有可生成的条目，原因见下方跳过列表。'), 'muted'));
   if (preview.skipped.length) body.append(el('h3', translate('跳过规则')), table([translate('规则'), translate('原因')], preview.skipped.map(s => [namedCell(s.rule_name, s.rule_id), s.reason])));
-  const details = el('details'); details.append(el('summary', translate('查看生成内容')), el('pre', preview.content, 'subscription-preview')); body.append(details);
+  const details = el('details'); details.append(el('summary', translate('查看生成内容')), ...mihomoDnsNote(item.format), el('pre', preview.content, 'subscription-preview')); body.append(details);
   modal(msg`预览 · ${item.name}`, body);
+}
+// Only mihomo clients get a Clash profile's `dns` section; previews show it.
+function mihomoDnsNote(format) {
+  return format === 'clash' ? [el('p', translate('这是 Clash Verge 等 mihomo 客户端收到的内容。小火箭和其他客户端收到的相同，只是没有最后的 dns 部分。'), 'fine')] : [];
 }
 async function rotateSubscription(item) {
   const form = el('form'), grid = el('div', undefined, 'form-grid');
@@ -3674,7 +3678,7 @@ function routingPreview(read) {
   const show = async () => {
     const preview = await api('/subscriptions/routing/preview', { method: 'POST', body: { format: format.value, routing: read() } });
     // The sample has only its own two nodes, so these are rules sent to another node.
-    notes.replaceChildren(...preview.skipped.map(s => el('p', msg`「${translate(s.rule_name)}」指定的节点不在示例订阅里，预览中改用「节点选择」。`, 'fine warning')));
+    notes.replaceChildren(...preview.skipped.map(s => el('p', msg`「${translate(s.rule_name)}」指定的节点不在示例订阅里，预览中改用「节点选择」。`, 'fine warning')), ...mihomoDnsNote(format.value));
     out.textContent = preview.content;
   };
   format.addEventListener('change', () => show().catch(e => notify(e.message, true)));

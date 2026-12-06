@@ -3221,7 +3221,8 @@ async fn set_default_routing(
     Ok(Json(serde_json::json!({"default": id})))
 }
 /// What a template generates before any subscription uses it: the profile
-/// of a sample subscription with a Shadowsocks front and a SOCKS5 exit.
+/// of a sample subscription with a Shadowsocks front and a SOCKS5 exit, a
+/// Clash one as Clash Verge gets it.
 async fn preview_routing(
     Json(input): Json<RoutingPreview>,
 ) -> ApiResult<crate::subscription::Rendered> {
@@ -3229,12 +3230,15 @@ async fn preview_routing(
         status: 400,
         message: format!("{error:#}"),
     })?;
-    Ok(Json(crate::subscription::render(
-        input.format,
-        &crate::subscription::routing::sample_template(),
-        &routing,
-        &[],
-    )?))
+    Ok(Json(
+        crate::subscription::render(
+            input.format,
+            &crate::subscription::routing::sample_template(),
+            &routing,
+            &[],
+        )?
+        .with_mihomo_dns(),
+    ))
 }
 async fn subscription(
     State(state): State<AppState>,
@@ -3300,13 +3304,16 @@ async fn delete_subscription(
     database(state.store, move |db| db.delete_subscription(&actor, &id)).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
+/// Previews show a Clash profile as Clash Verge gets it, `dns` included.
 async fn preview_subscription(
     State(state): State<AppState>,
     axum::Extension(actor): axum::Extension<Actor>,
     Path(id): Path<String>,
 ) -> ApiResult<crate::subscription::Rendered> {
     Ok(Json(
-        database(state.store, move |db| db.render_subscription(&actor, &id)).await?,
+        database(state.store, move |db| db.render_subscription(&actor, &id))
+            .await?
+            .with_mihomo_dns(),
     ))
 }
 async fn public_subscription(
@@ -3331,6 +3338,13 @@ async fn public_subscription(
     .await?;
     if let Some(url) = url {
         rendered = rendered.with_update_url(&url);
+    }
+    if headers
+        .get(header::USER_AGENT)
+        .and_then(|agent| agent.to_str().ok())
+        .is_some_and(crate::subscription::reads_mihomo_dns)
+    {
+        rendered = rendered.with_mihomo_dns();
     }
     let mut response = Response::new(Body::from(rendered.content));
     response.headers_mut().insert(

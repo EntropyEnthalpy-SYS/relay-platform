@@ -1259,20 +1259,27 @@ async fn subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_f
     assert!(up > both && down > both, "front {up}/{down}");
 }
 
+/// Names a fixture DNS server was asked for, in order.
+type Asked = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
 /// A SOCKS5 server without authentication that answers every CONNECT
-/// itself, echoing, and records where each one came from and what it asked
-/// for: `domain:port` as the client sent it, or `address:port`.
+/// itself and records where each one came from and what it asked for:
+/// `domain:port` as the client sent it, or `address:port`. It echoes,
+/// except on port 53, where it answers DNS over TCP as a server abroad
+/// would, giving every name an address outside mainland China, and records
+/// the names in `Asked`.
 async fn recording_socks5() -> (
     SocketAddr,
     std::sync::Arc<std::sync::Mutex<Vec<(std::net::IpAddr, String)>>>,
+    Asked,
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
-    let record = seen.clone();
+    let asked = Asked::default();
+    let (record, names) = (seen.clone(), asked.clone());
     tokio::spawn(async move {
         while let Ok((mut stream, peer)) = listener.accept().await {
-            let record = record.clone();
+            let (record, names) = (record.clone(), names.clone());
             tokio::spawn(async move {
                 let mut head = [0; 2];
                 stream.read_exact(&mut head).await?;
@@ -1302,50 +1309,115 @@ async fn recording_socks5() -> (
                 };
                 let mut port = [0; 2];
                 stream.read_exact(&mut port).await?;
+                let port = u16::from_be_bytes(port);
                 record
                     .lock()
                     .unwrap()
-                    .push((peer.ip(), format!("{host}:{}", u16::from_be_bytes(port))));
+                    .push((peer.ip(), format!("{host}:{port}")));
                 stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+                if port == 53 {
+                    let mut length = [0; 2];
+                    while stream.read_exact(&mut length).await.is_ok() {
+                        let mut query = vec![0; u16::from_be_bytes(length).into()];
+                        stream.read_exact(&mut query).await?;
+                        let Some((name, reply)) = dns_answer(&query, [192, 0, 2, 1]) else {
+                            break;
+                        };
+                        names.lock().unwrap().push(name);
+                        let length = u16::try_from(reply.len()).unwrap().to_be_bytes();
+                        stream.write_all(&[&length[..], &reply].concat()).await?;
+                    }
+                    return Ok(());
+                }
                 let (mut read, mut write) = stream.split();
                 tokio::io::copy(&mut read, &mut write).await?;
                 std::io::Result::Ok(())
             });
         }
     });
-    (address, seen)
+    (address, seen, asked)
 }
 
+/// The reply to the DNS query `message`, and the name it asks for: an A
+/// query gets `address`, any other query no records.
+fn dns_answer(message: &[u8], address: [u8; 4]) -> Option<(String, Vec<u8>)> {
+    let mut labels = vec![];
+    let mut end = 12;
+    while *message.get(end)? != 0 {
+        let label = message.get(end + 1..end + 1 + message[end] as usize)?;
+        labels.push(String::from_utf8_lossy(label).to_ascii_lowercase());
+        end += label.len() + 1;
+    }
+    let a = message.get(end + 1..end + 5)?[..2] == [0, 1];
+    // The header and question, as a response with one answer or none.
+    let mut reply = message[..end + 5].to_vec();
+    reply[2] |= 0x80;
+    reply[3] = 0x80;
+    reply[6..12].copy_from_slice(&[0, a as u8, 0, 0, 0, 0]);
+    if a {
+        reply.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+        reply.extend(address);
+    }
+    Some((labels.join("."), reply))
+}
 /// A DNS server that answers every A query with 127.0.0.1 and every other
-/// query with no records. Clients ask it only when they dial a site
-/// directly: unlike a hosts entry in mihomo, it does not give a domain an
-/// address before the rules see the domain.
-async fn loopback_dns() -> SocketAddr {
+/// query with no records, and records the names it was asked for. Clients
+/// ask it only when they dial a site directly: unlike a hosts entry in
+/// mihomo, it does not give a domain an address before the rules see the
+/// domain.
+async fn loopback_dns() -> (SocketAddr, Asked) {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = socket.local_addr().unwrap();
+    let asked = Asked::default();
+    let names = asked.clone();
     tokio::spawn(async move {
         let mut buf = [0u8; 1500];
         while let Ok((n, peer)) = socket.recv_from(&mut buf).await {
-            let mut end = 12;
-            while end < n && buf[end] != 0 {
-                end += buf[end] as usize + 1;
+            if let Some((name, reply)) = dns_answer(&buf[..n], [127, 0, 0, 1]) {
+                names.lock().unwrap().push(name);
+                let _ = socket.send_to(&reply, peer).await;
             }
-            if end + 5 > n {
-                continue;
-            }
-            let a = buf[end + 1..end + 3] == [0, 1];
-            // The header and question, as a response with one answer or none.
-            let mut reply = buf[..end + 5].to_vec();
-            reply[2] |= 0x80;
-            reply[3] = 0x80;
-            reply[6..12].copy_from_slice(&[0, a as u8, 0, 0, 0, 0]);
-            if a {
-                reply.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 127, 0, 0, 1]);
-            }
-            let _ = socket.send_to(&reply, peer).await;
         }
     });
-    address
+    (address, asked)
+}
+/// Points a rendered profile's DNS servers at the fixture's, keeping the
+/// rest of its DNS settings. Servers the client reaches directly move to
+/// `local`, which also answers the names mihomo would otherwise ask its
+/// built-in plain DNS servers, as a network's own DNS would. Servers the
+/// client reaches through a proxy move to `abroad`, through the same proxy.
+fn fixture_dns(document: &mut serde_json::Value, local: SocketAddr, abroad: SocketAddr) {
+    let dns = &mut document["dns"];
+    if let Some(servers) = dns.get_mut("servers") {
+        // sing-box
+        for server in servers.as_array_mut().unwrap() {
+            assert_eq!(server["type"], "https", "{server}");
+            let (kind, at) = if server.get("detour").is_some() {
+                ("tcp", abroad)
+            } else {
+                ("udp", local)
+            };
+            server["type"] = kind.into();
+            server["server"] = at.ip().to_string().into();
+            server["server_port"] = at.port().into();
+        }
+        return;
+    }
+    for (key, servers) in dns.as_object_mut().unwrap() {
+        if !key.ends_with("nameserver") {
+            continue;
+        }
+        for server in servers.as_array_mut().unwrap() {
+            let url = server.as_str().unwrap();
+            assert!(url.starts_with("https://"), "{key}: {url}");
+            *server = match url.split_once('#') {
+                Some((_, proxy)) => format!("tcp://{abroad}#{proxy}"),
+                None => format!("udp://{local}"),
+            }
+            .into();
+        }
+    }
+    dns["default-nameserver"] = json!([format!("udp://{local}")]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1381,13 +1453,15 @@ async fn routing_templates_send_test_sites_direct_or_through_the_chain_in_real_c
     let db = Store::open(&temp.path().join("agent.db")).unwrap();
     let engine = Engine::new(db.clone());
     engine.apply(config(front.clone())).await.unwrap();
-    let (exit, seen) = recording_socks5().await;
+    let (exit, seen, asked_abroad) = recording_socks5().await;
     let template = Template {
         upstreams: vec![
+            // By name, as a user's own server often is: clients look it up
+            // on the mainland servers, not through the proxy it is.
             Upstream {
                 name: "Front".into(),
                 kind: UpstreamKind::Shadowsocks,
-                server: "127.0.0.1".into(),
+                server: "front.test".into(),
                 port: front.listen.port(),
                 username: None,
                 password: Some("front-password".into()),
@@ -1411,10 +1485,13 @@ async fn routing_templates_send_test_sites_direct_or_through_the_chain_in_real_c
         ..Default::default()
     };
     // Sites the client dials itself resolve to this echo, which keeps the
-    // test off the network.
+    // test off the network. The profile's own DNS settings stay, with
+    // their servers moved: the mainland ones to this server, which also
+    // plays the network's DNS, and the ones abroad behind the exit.
     let echo = tcp_echo().await;
     let port = echo.address.port();
-    let dns = loopback_dns().await;
+    let (dns, asked_locally) = loopback_dns().await;
+    let abroad: SocketAddr = "192.0.2.53:53".parse().unwrap();
     for (id, _, routing) in routing::builtins() {
         let proxied_china = id == routing::ALL_PROXY;
         let expected = [
@@ -1424,18 +1501,22 @@ async fn routing_templates_send_test_sites_direct_or_through_the_chain_in_real_c
             ("www.youtube.com", true),
             ("chatgpt.com", true),
             ("telegram.org", true),
+            // On no list: mihomo looks it up, abroad, for the mainland China
+            // address rule; sing-box's matches connections to an address.
+            ("example.org", true),
             // Telegram's apps connect to its addresses.
             ("91.108.4.10", true),
             ("127.0.0.1", false),
         ];
         for client in ["mihomo", "sing-box"] {
             let (mut process, local) = if client == "mihomo" {
-                let rendered =
-                    subscription::render(Format::Clash, &template, &routing, &[]).unwrap();
+                // As Clash Verge gets it.
+                let rendered = subscription::render(Format::Clash, &template, &routing, &[])
+                    .unwrap()
+                    .with_mihomo_dns();
                 let yaml: serde_yaml::Value = serde_yaml::from_str(&rendered.content).unwrap();
                 let mut document = serde_json::to_value(yaml).unwrap();
-                document["dns"] =
-                    json!({"enable":true,"ipv6":false,"nameserver":[format!("udp://{dns}")]});
+                fixture_dns(&mut document, dns, abroad);
                 let name = geoip.file_name().unwrap().to_str().unwrap();
                 start_mihomo(&mihomo, temp.path(), document, &[(name, &geoip)]).await
             } else {
@@ -1443,11 +1524,13 @@ async fn routing_templates_send_test_sites_direct_or_through_the_chain_in_real_c
                     subscription::render(Format::SingBox, &template, &routing, &[]).unwrap();
                 let mut document: serde_json::Value =
                     serde_json::from_str(&rendered.content).unwrap();
-                document["dns"] = json!({"servers":[{"type":"udp","tag":"local","server":"127.0.0.1","server_port":dns.port()}]});
+                fixture_dns(&mut document, dns, abroad);
                 run_sing_box(&sing_box, temp.path(), document).await
             };
             for (site, proxied) in expected {
                 seen.lock().unwrap().clear();
+                asked_locally.lock().unwrap().clear();
+                asked_abroad.lock().unwrap().clear();
                 let message = format!("{client} {id} {site}");
                 let reply = request_to(local, site, port, message.as_bytes())
                     .await
@@ -1461,6 +1544,9 @@ async fn routing_templates_send_test_sites_direct_or_through_the_chain_in_real_c
                     .filter(|(_, asked)| *asked == target)
                     .cloned()
                     .collect();
+                let locally = asked_locally.lock().unwrap().clone();
+                let abroad_names = asked_abroad.lock().unwrap().clone();
+                let named = |names: &[String]| names.iter().any(|name| name == site);
                 if proxied {
                     // Through the front, which leaves from 127.0.0.2, with
                     // the domain intact for the exit to resolve.
@@ -1469,8 +1555,27 @@ async fn routing_templates_send_test_sites_direct_or_through_the_chain_in_real_c
                         [("127.0.0.2".parse().unwrap(), target.clone())],
                         "{message}"
                     );
+                    assert!(!named(&locally), "{message} was looked up locally");
                 } else {
                     assert!(at_exit.is_empty(), "{message} went through the proxy");
+                    if site.parse::<std::net::IpAddr>().is_err() {
+                        assert!(named(&locally), "{message} was not looked up locally");
+                    }
+                    assert!(abroad_names.is_empty(), "{message}: {abroad_names:?}");
+                }
+                if site == "example.org" {
+                    let geoip_rule = client == "mihomo" && id != routing::ALL_PROXY;
+                    assert_eq!(named(&abroad_names), geoip_rule, "{message}");
+                }
+                // Lookups abroad cross the front like any proxied site.
+                for (from, asked) in seen.lock().unwrap().iter() {
+                    if asked.ends_with(":53") {
+                        assert_eq!(
+                            (from.to_string(), asked.as_str()),
+                            ("127.0.0.2".into(), "192.0.2.53:53"),
+                            "{message}"
+                        );
+                    }
                 }
             }
             process.kill().await.unwrap();

@@ -23,7 +23,7 @@
 | 格式 | 输出 | 说明 |
 | --- | --- | --- |
 | `v2ray` | 标准 Base64，解码后每行一个 `ss://` URI 或协议入口的分享链接 | 以 v2rayN 为准；其他读取分享链接列表的客户端支持的协议可能更少 |
-| `clash` | Clash / mihomo YAML：`mode: rule`、`proxies`、`proxy-groups`、`rules` | 使用 `type: ss`、`cipher`、`password`、`udp`；主组名为 `节点选择`。Clash Verge（mihomo 内核）和 Shadowrocket 都导入这个格式，代理链用 `dialer-proxy`；规则见「[分流模板](#分流模板)」。面板新建订阅默认使用此格式 |
+| `clash` | Clash / mihomo YAML：`mode: rule`、`proxies`、`proxy-groups`、`rules` | 使用 `type: ss`、`cipher`、`password`、`udp`；主组名为 `节点选择`。Clash Verge（mihomo 内核）和 Shadowrocket 都导入这个格式，代理链用 `dialer-proxy`；规则见「[分流模板](#分流模板)」。Clash Verge 等 mihomo 客户端还会收到 `dns`，见「[DNS](#dns)」。面板新建订阅默认使用此格式 |
 | `surge` | 完整的 Surge 托管配置：`[General]`、`[Proxy]`、`[Proxy Group]`、`[Rule]`，见下方「Surge 完整配置」 | 逗号或换行密码、IPv6 地址会单独处理；Surge 手册列出 2022 方式中的 `2022-blake3-aes-128-gcm` 与 `2022-blake3-aes-256-gcm` |
 | `shadowrocket` | 每行一个 `ss://` URI 或协议入口的分享链接 | 可直接导入 Shadowrocket，但分享链接无法表达代理链和 SOCKS5 节点，也不带分流规则；需要这些时在 Shadowrocket 中使用 `clash` 格式 |
 
@@ -56,7 +56,7 @@
 Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三种出站模式（规则判定、全局代理、直接连接）都能直接切换：
 
 - 公开链接返回的第一行是 `#!MANAGED-CONFIG <订阅链接> interval=86400 strict=false`，Surge 据此把它当作托管配置，每天自动更新；更新失败时继续使用旧配置。链接使用客户端访问时的地址：反向代理转发的 `Host`，加上 `X-Forwarded-Proto: https` 时的 `https`（否则为 `http`）。面板部署在子路径下时这一行不正确。`Host` 含有无法写入这一行的字符时不写这一行，配置仍可使用但不会自动更新。登录后的预览不含这一行，因为预览不知道订阅令牌。
-- `[General]`：`loglevel = notify`、`dns-server = system`，`skip-proxy` 让本机、局域网和 `*.local` 绕过系统代理，`exclude-simple-hostnames = true`；连通性测试使用 `http://www.apple.com/library/test/success.html`（直连）和 `http://www.gstatic.com/generate_204`（代理）。
+- `[General]`：`loglevel = notify`、`dns-server = system`、`encrypted-dns-server`（国内加密 DNS，见「[DNS](#dns)」），`skip-proxy` 让本机、局域网和 `*.local` 绕过系统代理，`exclude-simple-hostnames = true`；连通性测试使用 `http://www.apple.com/library/test/success.html`（直连）和 `http://www.gstatic.com/generate_204`（代理）。
 - `[Proxy Group]`：
   - `节点选择`：主选择组。先列出经其他节点连接的节点（代理链），再列出 `自动选择`、`Fallback` 和客户端直接连接的条目（直连的你的节点和中转条目）；默认使用第一项，没有代理链时默认 `自动选择`。
   - `自动选择`（`url-test`）：自动使用客户端直接连接的条目中延迟最低的一个。`Fallback`（`fallback`）：按顺序使用其中第一个可用的。
@@ -254,6 +254,96 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 - **Shadowrocket（小火箭）**：在「配置」页找到「测试规则」（也在「配置」→ 点配置文件 →「编辑配置」→「测试规则」），它按当前配置显示一个请求匹配的规则和最终策略（[社区使用手册](https://lowertop.github.io/Shadowrocket/)「测试规则」）。`baidu.com` 和 `qq.com` 应该直连：策略是 `国内服务` 组，它默认选 `DIRECT`；`google.com`、`youtube.com`、`chatgpt.com`、`telegram.org` 应该走代理：策略是 `Google`、`YouTube`、`AI`、`Telegram` 组，它们默认选 `节点选择`。用「全部走代理」模板时，`baidu.com` 和 `qq.com` 也走 `节点选择`。也可以在「数据」→「代理」中打开「启用日志记录」，访问网站后回到这一页，查看每个请求匹配的规则和策略。
 - **Clash Verge**：在浏览器中打开同样的网站，再看「连接」页每个连接的「规则」和「链路」两列。直连的网站链路以 `DIRECT` 结尾（例如 `国内服务` → `DIRECT`）；走代理的网站链路显示经过的分组和节点，经代理链的连接还会显示前置节点。
 
+## DNS
+
+0.153.0 起 Clash、sing-box 和 Surge 订阅带 DNS 设置：直连的网站（例如国内网站）用国内的加密 DNS 解析；走代理的网站由节点解析；其余查询也加密，运营商既看不到也无法篡改。所有分流模板的 DNS 设置相同，面板没有 DNS 选项。服务器都按 IP 写，客户端不需要先解析 DNS 服务器的域名，也不下载任何数据文件。
+
+| 服务器 | 地址（DNS over HTTPS） | 用途 |
+| --- | --- | --- |
+| 阿里 DNS、腾讯 DNSPod | `https://223.5.5.5/dns-query`、`https://1.12.12.12/dns-query` | 国内：直连的网站和节点服务器的域名，直接连接 |
+| Cloudflare、Google | `https://1.1.1.1/dns-query`、`https://8.8.8.8/dns-query` | 国外：经 `节点选择` 连接，只有 mihomo 和 sing-box 用 |
+
+四个服务器的证书都列有这些 IP，按 IP 连接时客户端照常校验证书。在中国大陆以外的服务器上用 mihomo 实测都能解析，尚未在中国大陆的网络中实测。
+
+### Clash：只给 mihomo 客户端
+
+公开链接按请求的 `User-Agent` 决定是否在 Clash 配置末尾加上 `dns`，含以下任一段（不区分大小写）时加：`clash-verge`（Clash Verge Rev 发送 `clash-verge/v2.5.10`，见[源码](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/utils/network.rs#L252)；FlClash 的 `FlClash/v0.9.5 clash-verge Platform/android` 也含这一段）、`flclash`、`clashmetaforandroid`（Clash Meta for Android）、`clash.meta` 或 `mihomo`（mihomo 内核自己拉取时）。其他客户端收到的配置与之前逐字节相同，包括：
+
+- **Shadowrocket**：不开源，官方更新说明只提到它导入 Clash 配置时读取 `dns.fake-ip-filter`（[官方频道](https://t.me/ShadowrocketNews/420)），其余键怎么处理没有文档，所以不给它。打开「隐藏用户代理」后它发送浏览器的 User-Agent，同样不给。
+- Clash Nyanpasu（`clash-nyanpasu/…`）等可能运行其他内核的客户端。
+
+```yaml
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter:
+  - +.lan
+  - +.local
+  - +.msftconnecttest.com
+  - +.msftncsi.com
+  nameserver:
+  - https://1.1.1.1/dns-query#节点选择
+  - https://8.8.8.8/dns-query#节点选择
+  proxy-server-nameserver:
+  - https://223.5.5.5/dns-query
+  - https://1.12.12.12/dns-query
+  direct-nameserver:
+  - https://223.5.5.5/dns-query
+  - https://1.12.12.12/dns-query
+```
+
+各项的作用（[mihomo 文档](https://wiki.metacubex.one/en/config/dns/)）：
+
+- 走代理的网站：域名原样交给节点，由出口节点解析，本机不查询。
+- 直连的网站：mihomo 连接前用 `direct-nameserver` 解析，即国内加密 DNS。这个键是 mihomo [v1.18.10](https://github.com/MetaCubeX/mihomo/releases/tag/v1.18.10) 加的，更早的版本不认识它，改用 `nameserver`。
+- 节点服务器的域名：用 `proxy-server-nameserver` 解析，即国内加密 DNS，直接连接，不经代理。
+- 不在任何分流列表里的网站：`GEOIP,CN` 规则要先知道 IP，mihomo 用 `nameserver` 查一次，经 `节点选择` 发往国外加密 DNS；是中国大陆 IP 就直连，否则走 `节点选择`。没有列出的国内网站如果查到海外 CDN 的地址，会走代理；避免这一点要用 GEOSITE 数据，不是每个客户端都自带，所以不用。「全部走代理」没有 `GEOIP,CN`，不查。
+- `enhanced-mode: fake-ip`：TUN 模式下应用查 DNS 时立即得到 `198.18.0.0/16` 内的占位地址，mihomo 再按域名决定去向，走代理的网站在本机完全不查询。`fake-ip-filter` 列出需要真实地址的名字：局域网（`.lan`、`.local`），以及 Windows 判断是否联网时解析的两个域名，拿到占位地址时 Windows 会显示「无 Internet」。这个列表替换 mihomo 默认的列表。
+- `ipv6: false`：只解析 IPv4，AAAA 查询返回空结果，与 mihomo 的默认值相同。
+- `#节点选择` 是主组名；主组因与条目重名而改名时，这里一起改。
+
+Clash Verge（以 v2.5.10 源码为准）：
+
+- 「DNS 覆写」默认关闭（[`verge.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/config/verge.rs#L422)），订阅的 `dns` 原样生效。订阅的 `dns` 含非空的 `proxy-server-nameserver`、`proxy-server-nameserver-policy` 或 `nameserver-policy` 时，即使打开了 DNS 覆写，Clash Verge 也对这个订阅关闭它并提示「检测到当前订阅包含自定义 DNS 配置，已自动关闭 DNS 覆写。」，除非用户确认对这份设置继续覆写（[`dns.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/config/dns.rs#L19-L23)）。本订阅含 `proxy-server-nameserver`。
+- 系统代理模式：遵守系统代理的应用（例如浏览器）把域名交给 mihomo，按上面处理；不遵守系统代理的应用自己用系统 DNS，订阅管不到。
+- TUN 模式：对 `fake-ip` 配置，Clash Verge 保持 `dns.enable: true`，把 `dns.ipv6` 改成与 Clash Verge 的 IPv6 设置相同，IPv6 打开时补上 `fake-ip-range6`，不改 DNS 服务器（[`tun.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/enhance/tun.rs#L10-L55)）。
+
+面板的订阅预览和分流模板预览显示 Clash Verge 收到的内容，并注明其他客户端收到的没有最后的 `dns` 部分。
+
+### Surge
+
+```ini
+dns-server = system
+encrypted-dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query
+```
+
+Surge 只有一套解析。加密 DNS 默认直接连接、不经规则；设置了加密 DNS 后，`dns-server` 只用来检测网络和解析加密 DNS 地址中的域名，这里都是 IP（[Surge 手册](https://manual.nssurge.com/dns/doh.html)）。走代理的网站把域名交给节点；直连的网站和 `GEOIP,CN` 需要的查询都发往国内加密 DNS，运营商看不到。因此不在列表里的国外网站在判断是否中国大陆 IP 时，由国内 DNS 解析：运营商看不到，但阿里或腾讯能看到这个域名，结果也可能被污染；被污染的地址通常不在中国大陆，网站仍走代理。要让这类查询经代理到国外，只能让全部加密 DNS 跟随规则（`encrypted-dns-follow-outbound-mode`），国内网站也会到国外解析，所以不这样做。Surge 尚未在真实设备上验证。
+
+### sing-box
+
+```json
+"dns": {
+  "servers": [
+    {"type": "https", "tag": "mainland", "server": "223.5.5.5"},
+    {"type": "https", "tag": "abroad", "server": "1.1.1.1", "detour": "节点选择"}
+  ],
+  "final": "abroad"
+},
+"route": {"default_domain_resolver": "mainland", ...}
+```
+
+（实际输出中各键按字母顺序排列。）直连的网站和节点服务器的域名由 `mainland` 解析，不经代理；走代理的网站把域名交给节点；路由规则不解析域名（见「[兼容性](#兼容性)」）。其他途径进入 DNS 的查询，例如自己加上 TUN 入站后应用发出的查询，发往 `abroad`，经 `节点选择`。这种 DNS 服务器写法从 sing-box 1.12 开始，1.14 删除了旧写法；有两个以上 DNS 服务器而没有 `route.default_domain_resolver` 时 1.14 拒绝启动，所以这个格式需要 sing-box 1.12 或更新版本。
+
+sing-box 的官方应用（SFI、SFA、SFM）用不了这个格式：它们原样运行订阅内容，而订阅没有入站（`inbounds`），应用能启动，但没有流量进入 sing-box。Hiddify、Karing、v2rayN、NekoBox、GUI.for.SingBox 只取其中的出站（`outbounds`），不用订阅的 `dns`。
+
+### 在手机和电脑上检查 DNS
+
+- **Clash Verge**：用这个订阅、选好节点后，在浏览器打开 [browserleaks.com/dns](https://browserleaks.com/dns)。列出的 DNS 服务器应该属于 Cloudflare、Google 或出口节点所在地的服务商，不应出现本地运营商（电信、联通、移动）的服务器。系统代理和 TUN 模式各看一次。打开过「DNS 覆写」的话，导入后会看到上面那条自动关闭的提示。
+- **Shadowrocket**：DNS 设置与之前相同，这个页面可能仍显示运营商的 DNS：不在分流列表里的网站，Shadowrocket 判断 `GEOIP,CN` 时可能用本机 DNS 查询（未在真实设备上验证）。
+- 国内网站照常直连：在 Clash Verge「连接」页，`baidu.com` 的链路以 `DIRECT` 结尾。
+
 ## 订阅域名
 
 订阅链接默认使用打开面板时的地址（反向代理转发的 `Host`，加上 `X-Forwarded-Proto: https` 时用 `https`）。系统管理员可以设置一个专门的地址，例如 `https://sub.example.com`，此后新建和轮换的链接、Shadowrocket 二维码都使用它：
@@ -312,7 +402,7 @@ Caddy 默认传递原始 `Host` 并追加 `X-Forwarded-For`、`X-Forwarded-Proto
 
 面板新建的订阅默认只下发这条订阅里填写的节点，拿到链接的人看不出背后有中转面板：
 
-- 内容只有这些节点，加上通用的分组和规则。分组名是 `节点选择`、`自动选择`、分流模板各分类的名称（例如 `AI`、`YouTube`、`国内服务`），有节点经中转条目连接时还有 `中转节点`，Surge 另有 `Fallback`；不带产品名，也没有注释。
+- 内容只有这些节点，加上通用的分组、规则和公共 DNS 服务器（见「[DNS](#dns)」）。分组名是 `节点选择`、`自动选择`、分流模板各分类的名称（例如 `AI`、`YouTube`、`国内服务`），有节点经中转条目连接时还有 `中转节点`，Surge 另有 `Fallback`；不带产品名，也没有注释。
 - 公开链接的响应头只有 `Content-Type`、`Cache-Control`、`Content-Disposition`（订阅名称）、`profile-update-interval`、按需的 `Subscription-Userinfo`，以及面板给所有响应加的通用安全头（`X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`Content-Security-Policy`）。Caddy 转发时会加 `Via: 1.1 Caddy`，按上面「订阅域名」的示例配置会去掉。不发送 `profile-web-page-url` 这类指向面板的头。
 - 设置了订阅域名时，链接、二维码和 Surge 托管配置的第一行都只有订阅域名。没有设置时链接使用面板自己的地址，订阅页会提示这一点。
 - 订阅没有可用节点时公开端点返回 409，说明里不提面板。订阅域名上 `/sub/` 以外的路径由反向代理返回 404，`/sub/` 下没有对应链接的路径由控制器返回 404 或 401，都不返回面板页面。
@@ -407,7 +497,7 @@ API 令牌访问以上管理接口时，`GET` 需要 `read` 范围，其他方�
 
 ## 限制与后续
 
-- 真实客户端中验证了 mihomo 1.19.34 和 sing-box 1.14.4：经代理链连通，三个内置分流模板加载通过且测试网站按模板直连或经代理链（见「验证」）。Clash Verge 应用本身、Surge、v2rayN 尚未实测，Surge 配置按 [Surge 手册](https://manual.nssurge.com/) 书写。Shadowrocket 在用户的 iPhone 上确认了：首页扫码添加订阅和节点、在「配置」页手动导入 Clash 链接、出口节点的「代理通过」是前置 SS 节点；尚未确认：经代理链时网站看到的是出口 IP、用「相机」扫 `config_qr_svg` 一次导入配置、导入后各分类按模板分流。其余测试覆盖生成结构、YAML 解析、URI/Base64 解码、HTTP 端点、权限、轮换、限频和跳过原因。协议入口的 Surge 行和分享链接按客户端文档核对，但尚未在真实 Surge、Shadowrocket、v2rayN 中导入验证。
+- 真实客户端中验证了 mihomo 1.19.34 和 sing-box 1.14.4：经代理链连通，三个内置分流模板加载通过且测试网站按模板直连或经代理链，DNS 查询按「[DNS](#dns)」发往国内或经代理链发往国外（见「验证」）。DNS 设置尚未在 Clash Verge 应用、真实网络或中国大陆的网络中检查。Clash Verge 应用本身、Surge、v2rayN 尚未实测，Surge 配置按 [Surge 手册](https://manual.nssurge.com/) 书写。Shadowrocket 在用户的 iPhone 上确认了：首页扫码添加订阅和节点、在「配置」页手动导入 Clash 链接、出口节点的「代理通过」是前置 SS 节点；尚未确认：经代理链时网站看到的是出口 IP、用「相机」扫 `config_qr_svg` 一次导入配置、导入后各分类按模板分流。其余测试覆盖生成结构、YAML 解析、URI/Base64 解码、HTTP 端点、权限、轮换、限频和跳过原因。协议入口的 Surge 行和分享链接按客户端文档核对，但尚未在真实 Surge、Shadowrocket、v2rayN 中导入验证。
 - 只有 Shadowsocks 入站和受管协议入口进入订阅；SOCKS5、HTTP CONNECT 和 HTTP/2 CONNECT 入站在预览中跳过。
 - 模板版本化、按订阅统计流量、订阅专用限速档位、实时节点地址变更通知、公开端点持久化限频和反向代理审计尚未完成。
 - 订阅记录写入 metadata，schema 保持 v5；订阅域名、账号备注、节点池和分流模板同样写入 metadata（`subscription_link_base`、`user_note:<id>`、`subscription_pool:<id>`、`subscription_routing:<id>`、`subscription_routing_default:<用户 id>`），旧版本忽略它们。0.20.0 二进制会忽略这些键，回退后订阅端点消失但数据仍在。新版本不应在未评估该回退影响时降级。
@@ -420,7 +510,7 @@ python3 scripts/check_subscriptions.py --binary target/release/relay \
   --output artifacts/subscription-check.json
 ```
 
-脚本启动真实控制器和临时状态，发布一条 Shadowsocks 规则与一条普通 TCP 规则，创建四种格式的订阅并访问公开端点；用 Python `PyYAML` 独立解析 Clash、用标准库 Base64 解码 V2Ray，核对 Surge/Shadowrocket 文本、预览跳过普通规则、轮换后旧链接 401、删除后 401。它还把一个 SS 和一个 SOCKS5 节点加入节点池，建一条勾选两者、SOCKS5 经 SS 连接的订阅，核对 Clash 内容中的 `dialer-proxy`，并确认修改节点池中的服务器后同一链接立即下发新地址。最后建一个自己的分流模板，让一条新订阅选择它，核对下发的规则（自定义规则在最前、YouTube 组的第一项是指定的节点、没有 `GEOIP`）、模板列表中的使用情况、默认模板和 Surge 预览。它不启动真实客户端，也不访问外网。结果记录在 `docs/VALIDATION.md`。
+脚本启动真实控制器和临时状态，发布一条 Shadowsocks 规则与一条普通 TCP 规则，创建五种格式的订阅并访问公开端点；用 Python `PyYAML` 独立解析 Clash、用标准库 Base64 解码 V2Ray，核对 Surge/Shadowrocket/sing-box 内容、预览跳过普通规则、轮换后旧链接 401、删除后 401。DNS 一步用不同的 User-Agent 拉取同一个 Clash 链接：Clash Verge、FlClash、Clash Meta for Android 和 mihomo 收到的是原内容加上 `dns`，服务器与「[DNS](#dns)」相同；Shadowrocket、浏览器、Clash Nyanpasu 和不带 User-Agent 的请求收到的内容逐字节相同、没有 `dns`；Surge 和 sing-box 带各自的 DNS 设置，其他格式不随 User-Agent 变化；预览显示 `dns`。它还把一个 SS 和一个 SOCKS5 节点加入节点池，建一条勾选两者、SOCKS5 经 SS 连接的订阅，核对 Clash 内容中的 `dialer-proxy`，并确认修改节点池中的服务器后同一链接立即下发新地址。最后建一个自己的分流模板，让一条新订阅选择它，核对下发的规则（自定义规则在最前、YouTube 组的第一项是指定的节点、没有 `GEOIP`）、模板列表中的使用情况、默认模板和 Surge 预览。它不启动真实客户端，也不访问外网。结果记录在 `docs/VALIDATION.md`。
 
 代理链另有一项默认忽略的端到端测试，使用真实的 mihomo 和 sing-box：
 
@@ -441,6 +531,8 @@ RELAY_TEST_MIHOMO=/path/to/mihomo RELAY_TEST_PROTOCOL_ENGINE=/path/to/sing-box \
   routing_templates_send_test_sites_direct_or_through_the_chain_in_real_clients
 ```
 
-测试为三个内置模板分别生成 Clash 和 sing-box 配置（SOCKS5 出口经 SS 前置节点），由真实客户端按域名访问 `baidu.com`、`www.qq.com`、`google.com`、`www.youtube.com`、`chatgpt.com`、`telegram.org`，以及 Telegram 的一个服务器地址和本机地址。出口是一个记录请求的 SOCKS5 服务。走代理的网站必须经前置节点到达出口（来源 127.0.0.2），并且出口收到的是域名而不是 IP；直连的网站不能出现在出口。直连时客户端用测试自带的 DNS 服务器把域名解析到本机，测试不访问外网。均衡规则和精简规则让两个国内网站直连，全部走代理让它们也经代理链；其余网站在三个模板中都经代理链，本机地址都直连。
+测试为三个内置模板分别生成 Clash（Clash Verge 收到的、带 `dns` 的版本）和 sing-box 配置（SOCKS5 出口经 SS 前置节点，前置节点按域名填写），由真实客户端按域名访问 `baidu.com`、`www.qq.com`、`google.com`、`www.youtube.com`、`chatgpt.com`、`telegram.org`、不在任何列表里的 `example.org`，以及 Telegram 的一个服务器地址和本机地址。出口是一个记录请求的 SOCKS5 服务。走代理的网站必须经前置节点到达出口（来源 127.0.0.2），并且出口收到的是域名而不是 IP；直连的网站不能出现在出口。均衡规则和精简规则让两个国内网站直连，全部走代理让它们也经代理链；其余网站在三个模板中都经代理链，本机地址都直连。
 
-另外，三个内置模板和一个自建模板经预览接口生成的配置在断网环境中通过了 `mihomo -t`（数据目录中放有 IP 数据库，与 Clash Verge 相同）和 `sing-box check`；Clash 与 Surge 的规则逐条相同，sing-box 合并后的规则顺序与它们一致。
+配置中的 DNS 设置保留，只把服务器换成测试的：国内的两个服务器换成本机的一个 DNS 服务器，它同时扮演运营商的 DNS（mihomo 的 `default-nameserver` 也指向它），把所有域名解析到本机的回显服务；国外的服务器换成只有出口能应答的地址（`192.0.2.53:53`），出口在 53 端口上像国外 DNS 一样应答。测试要求：走代理的网站（包括 `example.org`）从不出现在本机 DNS 中；直连的国内网站由本机 DNS 解析，从不发往国外；mihomo 为 `GEOIP,CN` 查询 `example.org` 时经前置节点发往国外（「全部走代理」不查，sing-box 不查）；前置节点的域名由本机 DNS 解析。去掉 `#节点选择`、去掉 `direct-nameserver`、让 `proxy-server-nameserver` 经代理，或让 sing-box 的 `default_domain_resolver` 指向国外服务器时，测试都会失败。测试不访问外网。
+
+另外，三个内置模板和一个自建模板经预览接口生成的配置在断网环境中通过了 `mihomo -t`（数据目录中放有 IP 数据库，与 Clash Verge 相同）和 `sing-box check`；Clash 与 Surge 的规则逐条相同，sing-box 合并后的规则顺序与它们一致。带 DNS 设置后，三个内置模板的 Clash（含 `dns`）和 sing-box 配置同样在断网环境中通过了 `mihomo -t` 和 `sing-box check`；去掉 `route.default_domain_resolver` 时 sing-box 1.14.4 的检查失败。

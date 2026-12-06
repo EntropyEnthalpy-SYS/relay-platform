@@ -348,6 +348,24 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
     let body = response.text().await.unwrap();
     let yaml: serde_yaml::Value = serde_yaml::from_str(&body).unwrap();
     assert_eq!(yaml["proxies"][0]["server"], "edge.example.com");
+    assert!(yaml.get("dns").is_none());
+    // Clients known to run mihomo get the same profile with DNS settings at
+    // the end; Shadowrocket, which reads the format too, gets it as before.
+    let fetch = |agent: &'static str| {
+        let request = client
+            .get(format!("{origin}/sub/{token}"))
+            .header("user-agent", agent);
+        async move { request.send().await.unwrap().text().await.unwrap() }
+    };
+    let verge = fetch("clash-verge/v2.5.10").await;
+    assert!(verge.starts_with(&body) && verge.len() > body.len());
+    let dns = &serde_yaml::from_str::<serde_yaml::Value>(&verge).unwrap()["dns"];
+    assert_eq!(dns["direct-nameserver"][0], "https://223.5.5.5/dns-query");
+    assert_eq!(dns["nameserver"][0], "https://1.1.1.1/dns-query#节点选择");
+    assert_eq!(
+        fetch("Shadowrocket/2070 CFNetwork/1568.100.1 Darwin/24.0.0 iPhone14,2").await,
+        body
+    );
 
     let preview: Value = client
         .get(format!("{origin}/api/v1/subscriptions/{id}/preview"))
@@ -359,6 +377,8 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
         .await
         .unwrap();
     assert_eq!(preview["entries"][0]["name"], "My edge · Tokyo");
+    // The preview shows what Clash Verge gets.
+    assert_eq!(preview["content"], verge.as_str());
 
     // Surge updates a profile from the URL in its first line: the address the
     // client used, as the HTTPS reverse proxy forwards it.

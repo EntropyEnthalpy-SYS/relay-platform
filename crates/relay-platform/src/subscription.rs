@@ -792,8 +792,21 @@ pub struct Rendered {
     /// Verge name the imported profile after it.
     #[serde(skip)]
     pub title: Option<String>,
+    /// The Clash profile's `dns` section; see [`Rendered::with_mihomo_dns`].
+    #[serde(skip)]
+    mihomo_dns: Option<String>,
 }
 impl Rendered {
+    /// The Clash profile with its `dns` section, for clients that
+    /// [`reads_mihomo_dns`] and for previews. Shadowrocket imports the same
+    /// profile but documents none of these keys, so it and every client not
+    /// known to run mihomo get the profile without the section, as before.
+    pub fn with_mihomo_dns(mut self) -> Self {
+        if let Some(dns) = self.mihomo_dns.take() {
+            self.content.push_str(&dns);
+        }
+        self
+    }
     /// Surge keeps a profile updated only while its first line names the URL
     /// it came from; other formats are refreshed by the client's own setting.
     pub fn with_update_url(mut self, url: &str) -> Self {
@@ -876,7 +889,81 @@ fn unique_names(entries: &mut [Entry]) {
 }
 /// The URL `自动选择` tests proxies with, as Surge's `proxy-test-url`.
 const TEST_URL: &str = "http://www.gstatic.com/generate_204";
-fn clash(entries: &[Entry], plan: &Plan) -> Result<String> {
+/// Encrypted DNS in mainland China, Alibaba's and Tencent's: sites a client
+/// dials directly and its proxy servers' names resolve here. Every server
+/// is given by address, so nothing resolves it first; their certificates
+/// name these addresses.
+const CHINA_DNS: [&str; 2] = ["223.5.5.5", "1.12.12.12"];
+/// Encrypted DNS abroad, Cloudflare's and Google's, asked through the main
+/// group: what else a client looks up never reaches the local network.
+const ABROAD_DNS: [&str; 2] = ["1.1.1.1", "8.8.8.8"];
+/// DNS over HTTPS at `address`, at the path all four servers above answer.
+fn doh(address: &str) -> String {
+    format!("https://{address}/dns-query")
+}
+/// Whether the client fetching with `user_agent` runs mihomo and so reads
+/// the Clash profile's `dns` section: Clash Verge Rev (`clash-verge/v2.5.10`),
+/// FlClash (`FlClash/v0.9.5 clash-verge Platform/android`), Clash Meta for
+/// Android (`ClashMetaForAndroid/2.11.37.Meta`) and mihomo itself
+/// (`clash.meta/v1.19.34`). A client sending none of these, as Shadowrocket
+/// does, may read the section differently or run another core.
+pub fn reads_mihomo_dns(user_agent: &str) -> bool {
+    let agent = user_agent.to_ascii_lowercase();
+    [
+        "clash-verge",
+        "flclash",
+        "clashmetaforandroid",
+        "clash.meta",
+        "mihomo",
+    ]
+    .iter()
+    .any(|name| agent.contains(name))
+}
+/// The Clash profile's `dns` section, which only mihomo reads. Apps under
+/// Clash Verge's TUN mode get a placeholder address at once (`fake-ip`), so
+/// sites the rules send to a proxy reach it by name and are never looked
+/// up on the device. mihomo looks up a site only to dial it directly, which
+/// uses the mainland servers, or to match `GEOIP,CN` for a site no rule
+/// lists, which asks the servers abroad through `main`. Naming the proxy
+/// servers' resolver also makes Clash Verge turn off its own DNS override
+/// for the profile.
+fn mihomo_dns(main: &str) -> Result<String> {
+    use serde_yaml::{Mapping, Value};
+    fn list<T: Into<Value>>(items: impl IntoIterator<Item = T>) -> Value {
+        Value::Sequence(items.into_iter().map(Into::into).collect())
+    }
+    let mut dns = Mapping::new();
+    for (key, value) in [
+        ("enable", Value::from(true)),
+        ("ipv6", Value::from(false)),
+        ("enhanced-mode", Value::from("fake-ip")),
+        ("fake-ip-range", Value::from("198.18.0.1/16")),
+        // Names that need their real address: the local network, and the
+        // ones Windows resolves to decide whether it is online.
+        (
+            "fake-ip-filter",
+            list([
+                "+.lan",
+                "+.local",
+                "+.msftconnecttest.com",
+                "+.msftncsi.com",
+            ]),
+        ),
+        (
+            "nameserver",
+            list(ABROAD_DNS.map(|address| format!("{}#{main}", doh(address)))),
+        ),
+        ("proxy-server-nameserver", list(CHINA_DNS.map(doh))),
+        ("direct-nameserver", list(CHINA_DNS.map(doh))),
+    ] {
+        dns.insert(Value::from(key), value);
+    }
+    let mut root = Mapping::new();
+    root.insert(Value::from("dns"), Value::Mapping(dns));
+    Ok(serde_yaml::to_string(&Value::Mapping(root))?)
+}
+/// The Clash profile, and its `dns` section for mihomo clients.
+fn clash(entries: &[Entry], plan: &Plan) -> Result<(String, String)> {
     use serde_yaml::{Mapping, Value};
     let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
     let groups = Groups::new(&names, plan);
@@ -979,7 +1066,10 @@ fn clash(entries: &[Entry], plan: &Plan) -> Result<String> {
         Value::from("rules"),
         Value::Sequence(rules.into_iter().map(Value::from).collect()),
     );
-    Ok(serde_yaml::to_string(&Value::Mapping(root))?)
+    Ok((
+        serde_yaml::to_string(&Value::Mapping(root))?,
+        mihomo_dns(&groups.main)?,
+    ))
 }
 fn surge(entries: &[Entry], plan: &Plan) -> Result<String> {
     let mut names = Vec::with_capacity(entries.len());
@@ -1004,12 +1094,17 @@ fn surge(entries: &[Entry], plan: &Plan) -> Result<String> {
     // A complete profile: Surge's Rule, Global and Direct outbound modes all
     // work on it as is. Apple system traffic stays direct; the routing
     // template decides the rest, and what it leaves goes to the main group.
-    let mut out = String::from(
+    // Surge has one resolver, which goes direct: the mainland servers, over
+    // HTTPS, after which it asks the system's only to check the network.
+    // Sites sent to a proxy reach it by name.
+    let mut out = format!(
         "[General]\nloglevel = notify\ndns-server = system\n\
+         encrypted-dns-server = {}\n\
          skip-proxy = 127.0.0.1, 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, 169.254.0.0/16, localhost, *.local\n\
          exclude-simple-hostnames = true\n\
          internet-test-url = http://www.apple.com/library/test/success.html\n\
          proxy-test-url = http://www.gstatic.com/generate_204\n[Proxy]\n",
+        CHINA_DNS.map(doh).join(", "),
     );
     for (entry, name) in entries.iter().zip(&names) {
         if let Some(gateway) = &entry.gateway {
@@ -1384,6 +1479,7 @@ pub fn render(
     if matches!(format, Format::SingBox | Format::Clash | Format::Surge) {
         skipped.extend(plan.skipped.iter().cloned());
     }
+    let mut mihomo_dns = None;
     let content = match format {
         Format::SingBox => {
             let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
@@ -1416,7 +1512,11 @@ pub fn render(
                 sing_box_routing(&entries, &names, &groups, &plan, &mut outbounds)?
             }
         }
-        Format::Clash => clash(&entries, &plan)?,
+        Format::Clash => {
+            let (profile, dns) = clash(&entries, &plan)?;
+            mihomo_dns = Some(dns);
+            profile
+        }
         Format::Surge => surge(&entries, &plan)?,
         Format::V2ray => {
             let lines = entries.iter().map(uri).collect::<Result<Vec<_>>>()?;
@@ -1436,12 +1536,14 @@ pub fn render(
         format,
         usage: Usage::default(),
         title: None,
+        mihomo_dns,
     })
 }
-/// The sing-box groups and route after the entries' outbounds: the same
-/// groups and rules as the other formats. Rules match without resolving a
-/// domain (a `resolve` action would hand proxies an address instead of the
-/// domain), so the mainland China list matches connections to an address.
+/// The sing-box groups and route after the entries' outbounds, the same
+/// groups and rules as the other formats, and its DNS servers. Rules match
+/// without resolving a domain (a `resolve` action would hand proxies an
+/// address instead of the domain), so the mainland China list matches
+/// connections to an address.
 fn sing_box_routing(
     entries: &[Entry],
     names: &[String],
@@ -1502,9 +1604,21 @@ fn sing_box_routing(
             "outbound": policy(china),
         }));
     }
+    // What the client dials itself, sites sent direct and the proxy
+    // servers' names, resolves on the mainland server. Lookups that reach
+    // the DNS router any other way, as from a TUN inbound, go abroad
+    // through the main group.
+    let dns = json!({
+        "servers": [
+            {"type": "https", "tag": "mainland", "server": CHINA_DNS[0]},
+            {"type": "https", "tag": "abroad", "server": ABROAD_DNS[0], "detour": groups.main},
+        ],
+        "final": "abroad",
+    });
     Ok(serde_json::to_string_pretty(&json!({
+        "dns": dns,
         "outbounds": outbounds,
-        "route": {"rules": rules, "final": groups.main},
+        "route": {"rules": rules, "final": groups.main, "default_domain_resolver": "mainland"},
     }))?)
 }
 fn method_name(method: crate::shadowsocks::Method) -> String {

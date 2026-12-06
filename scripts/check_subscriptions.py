@@ -24,10 +24,12 @@ PASSWORD = 'subscription-fixture-29x!'
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def request(origin, path, body=None, token=None, method=None):
+def request(origin, path, body=None, token=None, method=None, user_agent=None):
     headers = {'Content-Type': 'application/json'}
     if token:
         headers['Authorization'] = 'Bearer ' + token
+    if user_agent:
+        headers['User-Agent'] = user_agent
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(origin + path, data, headers, method=method)
     try:
@@ -146,7 +148,7 @@ def main():
             assert status == 200, (status, published)
 
             subscriptions = {}
-            for format_name in ('v2ray', 'clash', 'surge', 'shadowrocket'):
+            for format_name in ('v2ray', 'clash', 'surge', 'shadowrocket', 'sing_box'):
                 status, created = json_request(origin, '/api/v1/subscriptions', {
                     'name': format_name, 'format': format_name,
                     'template': {'name_prefix': 'Relay ', 'node_tags': [], 'udp': True},
@@ -188,6 +190,53 @@ def main():
                     assert '[Proxy]' in text and 'edge.example.com, 9000' in text, text[:300]
                     assert text.startswith(f"#!MANAGED-CONFIG {origin}/sub/{created['token']} interval=86400 strict=false\n"), text[:200]
                     assert 'encrypt-method=2022-blake3-aes-256-gcm' in text and text.endswith('FINAL,节点选择,dns-failed\n'), text[-200:]
+                elif format_name == 'sing_box':
+                    config = json.loads(raw)
+                    proxy = config['outbounds'][0]
+                    assert proxy['type'] == 'shadowsocks' and proxy['server'] == 'edge.example.com' and proxy['server_port'] == 9000, proxy
+
+            # DNS: Surge and sing-box always carry it; the Clash profile
+            # carries it only for clients known to run mihomo. Shadowrocket,
+            # with its own User-Agent or a browser's, gets the profile as before.
+            clash_link = '/sub/' + subscriptions['clash']['token']
+            agents = {
+                'clash-verge/v2.5.10': True,
+                'FlClash/v0.9.5 clash-verge Platform/android': True,
+                'ClashMetaForAndroid/2.11.37.Meta': True,
+                'clash.meta/v1.19.34': True,
+                'Shadowrocket/2070 CFNetwork/1568.100.1 Darwin/24.0.0 iPhone14,2': False,
+                'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1': False,
+                'clash-nyanpasu/v2.0.1': False,
+            }
+            import yaml
+            status, _, plain = request(origin, clash_link)
+            assert status == 200 and 'dns' not in yaml.safe_load(plain), plain[-300:]
+            for agent, gets_dns in agents.items():
+                status, _, raw = request(origin, clash_link, user_agent=agent)
+                assert status == 200, (agent, status)
+                if not gets_dns:
+                    assert raw == plain, agent
+                    continue
+                assert raw.startswith(plain), agent
+                dns = yaml.safe_load(raw)['dns']
+                assert dns['enhanced-mode'] == 'fake-ip' and dns['ipv6'] is False, dns
+                assert dns['nameserver'] == ['https://1.1.1.1/dns-query#节点选择', 'https://8.8.8.8/dns-query#节点选择'], dns
+                china = ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
+                assert dns['proxy-server-nameserver'] == china and dns['direct-nameserver'] == china, dns
+            status, _, raw = request(origin, '/sub/' + subscriptions['surge']['token'])
+            assert '\nencrypted-dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query\n' in raw.decode(), raw[:400]
+            status, _, raw = request(origin, '/sub/' + subscriptions['sing_box']['token'])
+            config = json.loads(raw)
+            assert config['dns'] == {'servers': [
+                {'type': 'https', 'tag': 'mainland', 'server': '223.5.5.5'},
+                {'type': 'https', 'tag': 'abroad', 'server': '1.1.1.1', 'detour': '节点选择'},
+            ], 'final': 'abroad'}, config['dns']
+            assert config['route']['default_domain_resolver'] == 'mainland', config['route'].keys()
+            for format_name in ('v2ray', 'shadowrocket', 'surge', 'sing_box'):
+                link = '/sub/' + subscriptions[format_name]['token']
+                assert request(origin, link, user_agent='clash-verge/v2.5.10')[2] == request(origin, link)[2], format_name
+            # The panel's preview shows what Clash Verge gets.
+            assert yaml.safe_load(preview['content'])['dns']['direct-nameserver'] == china, preview['content'][-400:]
 
             target = subscriptions['v2ray']
             old, new = target['token'], None
@@ -275,6 +324,11 @@ def main():
                 'rotation': {'old_status': 401, 'new_status_before_delete': 200, 'after_delete': 401},
                 'pool': {'chain': 'US home through HK SS', 'pool_change_reached_link': True},
                 'routing': {'custom_rule_first': True, 'youtube_group_first': 'US home', 'default': 'balanced'},
+                'dns': {
+                    'clash_with_dns': sorted(agent for agent, gets_dns in agents.items() if gets_dns),
+                    'clash_as_before': sorted(agent for agent, gets_dns in agents.items() if not gets_dns),
+                    'surge_encrypted_dns': True, 'sing_box_dns': True, 'preview_shows_dns': True,
+                },
             }
             text = json.dumps(summary, indent=2, sort_keys=True)
             print(text)

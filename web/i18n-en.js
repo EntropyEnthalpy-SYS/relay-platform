@@ -3625,6 +3625,7 @@ export default {
   "决定订阅里哪些网站直连、哪些走代理，内置三个模板，可复制后修改。": "Decide which sites subscriptions send directly and which through the proxy, with three built-in templates to copy and change.",
   "routing rules template geoip direct proxy clash shadowrocket 分流 分流规则 模板 直连 代理 国内 小火箭": "routing rules template geoip direct proxy clash shadowrocket split routing mainland china",
   "「{0}」指定的节点不在示例订阅里，预览中改用「节点选择」。": "\u201c{0}\u201d goes to a node the sample subscription does not have, so the preview uses the main group.",
+  "这是 Clash Verge 等 mihomo 客户端收到的内容。小火箭和其他客户端收到的相同，只是没有最后的 dns 部分。": "This is what Clash Verge and other mihomo clients get. Shadowrocket and other clients get the same without the dns section at the end.",
   "在小火箭中导入配置": "Import the config in Shadowrocket",
   "小火箭配置二维码": "Shadowrocket config QR code",
   "用 iPhone 自带的「相机」扫这个二维码（不是小火箭里的扫码），点弹出的提示在小火箭中打开。": "Scan this code with the iPhone's own Camera app (not the scanner inside Shadowrocket) and tap the prompt to open it in Shadowrocket.",
