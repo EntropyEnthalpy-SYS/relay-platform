@@ -481,9 +481,9 @@ See [Egress proxy](EGRESS_PROXY.md) (Chinese) for the details.
 | Format | Contents |
 | --- | --- |
 | V2Ray (Base64) and Shadowrocket | `ss://` links for Shadowsocks rules |
-| Clash / mihomo (Clash Meta) | YAML with proxies, the groups `节点选择` (main) and `自动选择` (fastest node), one group per routing category, and the routing template's rules; also managed protocols |
+| Clash / mihomo (Clash Meta) | YAML with proxies, the groups `节点选择` (main) and `自动选择` (fastest node, only when the app reaches two or more entries directly), one group per routing category, and the routing template's rules; also managed protocols |
 | sing-box | JSON outbounds, the same groups and the routing template's route rules; also managed protocols |
-| Surge | A complete managed profile that Surge refreshes daily, with the same groups plus Fallback, and the routing template's rules (Apple services also go direct) |
+| Surge | A complete managed profile that Surge refreshes daily, with the same groups plus Fallback (alongside `自动选择`), and the routing template's rules (Apple services also go direct) |
 
 A subscription can also **chain your own proxies**: add up to 8 SOCKS5 or Shadowsocks proxies, and the sing-box, Clash/mihomo and Surge formats export each as an entry the app reaches through a Relay server (app → Relay server → your proxy → website). V2Ray and Shadowrocket cannot express a chain and list these proxies as skipped.
 

@@ -864,15 +864,21 @@ pub(super) struct Plan<'a> {
     /// Where mainland China addresses go, matched after every other rule:
     /// it is the only rule that may look up a domain.
     pub china: Option<Policy>,
+    /// Whether clients get `自动选择`: only when they dial two or more
+    /// entries themselves, as testing one picks nothing. Without it, what
+    /// targets `自动选择` goes to `节点选择`.
+    pub auto: bool,
     /// Proxy targets this subscription does not have.
     pub skipped: Vec<Skipped>,
 }
 pub(super) fn plan<'a>(routing: &'a Routing, entries: &[Entry]) -> Plan<'a> {
+    // The entries `自动选择` tests: those without a front.
+    let auto = entries.iter().filter(|e| e.front.is_none()).count() > 1;
     let mut skipped = vec![];
     let mut resolve = |target: &Target, id: String, name: &str| match target {
         Target::Direct => Policy::Direct,
-        Target::Main => Policy::Main,
-        Target::Auto => Policy::Auto,
+        Target::Auto if auto => Policy::Auto,
+        Target::Main | Target::Auto => Policy::Main,
         Target::Proxy(proxy) => entries
             .iter()
             .position(|e| e.upstream.as_ref().is_some_and(|u| &u.name == proxy))
@@ -933,6 +939,7 @@ pub(super) fn plan<'a>(routing: &'a Routing, entries: &[Entry]) -> Plan<'a> {
         groups,
         rules,
         china,
+        auto,
         skipped,
     }
 }
@@ -943,11 +950,12 @@ pub fn id(category: Category) -> String {
         .unwrap_or_default()
 }
 /// The members of a category group: its target first, then the other
-/// choices a client may switch to.
-pub(super) fn members(first: Policy, main: &[usize]) -> Vec<Policy> {
+/// choices a client may switch to; `自动选择` only when `auto`.
+pub(super) fn members(first: Policy, main: &[usize], auto: bool) -> Vec<Policy> {
     let mut list = vec![first];
     for policy in [Policy::Main, Policy::Auto, Policy::Direct]
         .into_iter()
+        .filter(|&policy| auto || policy != Policy::Auto)
         .chain(main.iter().copied().map(Policy::Entry))
     {
         if !list.contains(&policy) {
@@ -1191,7 +1199,13 @@ mod tests {
             ("example.com", exit),
             ("8.8.8.8", exit),
         ];
-        let template = sample_template();
+        // A second node the client dials itself gives it 自动选择.
+        let mut template = sample_template();
+        template.upstreams.push(super::super::Upstream {
+            name: "示例 SS 2".into(),
+            server: "ss2.example.com".into(),
+            ..template.upstreams[0].clone()
+        });
         let content = |format| render(format, &template, &routing, &[]).unwrap();
         let (clash_profile, surge_profile, sing_profile) = (
             content(Format::Clash),
@@ -1205,6 +1219,22 @@ mod tests {
                 sing_box(&sing_profile.content, destination),
             ];
             assert_eq!(got, [want, want, want], "{destination}");
+        }
+        // With one, 自动选择 would test that node alone: no format has the
+        // group, and what targets it goes to 节点选择, whose default is the
+        // exit. A group or rule naming a missing group fails the profile.
+        let single = sample_template();
+        for format in [Format::Clash, Format::Surge, Format::SingBox] {
+            let content = render(format, &single, &routing, &[]).unwrap().content;
+            assert!(!content.contains("自动选择"), "{format:?}: {content}");
+            for destination in ["my.rocket.app", "chatgpt.com"] {
+                let got = match format {
+                    Format::Clash => clash(&content, destination),
+                    Format::Surge => surge(&content, destination),
+                    _ => sing_box(&content, destination),
+                };
+                assert_eq!(got, exit, "{format:?} {destination}");
+            }
         }
         for rendered in [&clash_profile, &surge_profile, &sing_profile] {
             assert_eq!(rendered.skipped.len(), 1, "{:?}", rendered.skipped);

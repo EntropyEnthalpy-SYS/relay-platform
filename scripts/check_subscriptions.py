@@ -180,8 +180,9 @@ def main():
                     proxy = config['proxies'][0]
                     assert proxy['type'] == 'ss' and proxy['server'] == 'edge.example.com' and proxy['port'] == 9000, proxy
                     assert proxy['cipher'] == '2022-blake3-aes-256-gcm' and proxy['udp'] is True, proxy
-                    # The main group offers the fastest node first, then each node.
-                    assert config['proxy-groups'][0]['proxies'] == ['自动选择', proxy['name']], config['proxy-groups'][0]
+                    # One node: no 自动选择 that could only ever pick it.
+                    assert config['proxy-groups'][0]['proxies'] == [proxy['name']], config['proxy-groups'][0]
+                    assert '自动选择' not in raw.decode(), raw.decode()[:600]
                     rules = config['rules']
                     assert rules[0] == 'DOMAIN-SUFFIX,local,DIRECT' and rules[-2:] == ['GEOIP,CN,国内服务', 'MATCH,节点选择'], rules
                     assert 'IP-CIDR,192.168.0.0/16,DIRECT,no-resolve' in rules and 'DOMAIN-SUFFIX,openai.com,AI' in rules, rules

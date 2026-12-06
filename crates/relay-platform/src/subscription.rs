@@ -683,7 +683,8 @@ fn free_name(base: &str, taken: &[&str]) -> String {
 struct Groups {
     main: String,
     via: String,
-    auto: String,
+    /// `自动选择`, when the plan has it; see [`Plan::auto`].
+    auto: Option<String>,
     /// The routing plan's category groups, in order.
     categories: Vec<String>,
 }
@@ -698,7 +699,7 @@ impl Groups {
         };
         let main = take("节点选择");
         let via = take("中转节点");
-        let auto = take("自动选择");
+        let auto = plan.auto.then(|| take("自动选择"));
         let categories = plan.groups.iter().map(|(name, _)| take(name)).collect();
         Self {
             main,
@@ -713,7 +714,7 @@ impl Groups {
         match policy {
             Policy::Direct => direct,
             Policy::Main => &self.main,
-            Policy::Auto => &self.auto,
+            Policy::Auto => self.auto.as_deref().unwrap_or(&self.main),
             Policy::Entry(index) => &names[index],
             Policy::Group(index) => &self.categories[index],
         }
@@ -1023,12 +1024,14 @@ fn clash(entries: &[Entry], plan: &Plan) -> Result<(String, String)> {
     let mut proxy_groups = vec![Value::Mapping(group(
         &groups.main,
         "select",
-        lists.main_group(&[&groups.auto]),
+        lists.main_group(groups.auto.as_deref().as_slice()),
     ))];
-    let mut auto = group(&groups.auto, "url-test", lists.dialed.clone());
-    auto.insert(Value::from("url"), Value::from(TEST_URL));
-    auto.insert(Value::from("interval"), Value::from(300));
-    proxy_groups.push(Value::Mapping(auto));
+    if let Some(name) = &groups.auto {
+        let mut auto = group(name, "url-test", lists.dialed.clone());
+        auto.insert(Value::from("url"), Value::from(TEST_URL));
+        auto.insert(Value::from("interval"), Value::from(300));
+        proxy_groups.push(Value::Mapping(auto));
+    }
     if lists.via_relay {
         proxy_groups.push(Value::Mapping(group(
             &groups.via,
@@ -1037,7 +1040,7 @@ fn clash(entries: &[Entry], plan: &Plan) -> Result<(String, String)> {
         )));
     }
     for (index, &(_, first)) in plan.groups.iter().enumerate() {
-        let members = routing::members(first, &lists.order)
+        let members = routing::members(first, &lists.order, plan.auto)
             .into_iter()
             .map(policy)
             .collect();
@@ -1086,11 +1089,14 @@ fn surge(entries: &[Entry], plan: &Plan) -> Result<String> {
     let groups = Groups::new(&names, plan);
     let taken: Vec<&str> = names
         .iter()
-        .chain([&groups.main, &groups.via, &groups.auto])
+        .chain([&groups.main, &groups.via])
+        .chain(&groups.auto)
         .chain(&groups.categories)
         .map(String::as_str)
         .collect();
-    let fallback = free_name("Fallback", &taken);
+    // Surge's other test group comes and goes with `自动选择`: neither has
+    // anything to choose from one entry.
+    let fallback = groups.auto.as_ref().map(|_| free_name("Fallback", &taken));
     // A complete profile: Surge's Rule, Global and Direct outbound modes all
     // work on it as is. Apple system traffic stays direct; the routing
     // template decides the rest, and what it leaves goes to the main group.
@@ -1142,13 +1148,23 @@ fn surge(entries: &[Entry], plan: &Plan) -> Result<String> {
     }
     let lists = selection(entries, &names);
     let policy = |policy: Policy| groups.policy(policy, &names, "DIRECT");
-    let dialed = lists.dialed.join(", ");
+    let tests: Vec<&str> = groups
+        .auto
+        .iter()
+        .chain(&fallback)
+        .map(String::as_str)
+        .collect();
     out.push_str(&format!(
-        "[Proxy Group]\n{} = select, {}\n{} = url-test, {dialed}\n{fallback} = fallback, {dialed}\n",
+        "[Proxy Group]\n{} = select, {}\n",
         groups.main,
-        lists.main_group(&[&groups.auto, &fallback]).join(", "),
-        groups.auto,
+        lists.main_group(&tests).join(", "),
     ));
+    if let (Some(auto), Some(fallback)) = (&groups.auto, &fallback) {
+        let dialed = lists.dialed.join(", ");
+        out.push_str(&format!(
+            "{auto} = url-test, {dialed}\n{fallback} = fallback, {dialed}\n"
+        ));
+    }
     if lists.via_relay {
         out.push_str(&format!(
             "{} = select, {}\n",
@@ -1157,7 +1173,7 @@ fn surge(entries: &[Entry], plan: &Plan) -> Result<String> {
         ));
     }
     for (index, &(_, first)) in plan.groups.iter().enumerate() {
-        let members: Vec<&str> = routing::members(first, &lists.order)
+        let members: Vec<&str> = routing::members(first, &lists.order, plan.auto)
             .into_iter()
             .map(policy)
             .collect();
@@ -1555,21 +1571,23 @@ fn sing_box_routing(
     let lists = selection(entries, names);
     let taken: Vec<&str> = names
         .iter()
-        .chain([&groups.main, &groups.via, &groups.auto])
+        .chain([&groups.main, &groups.via])
+        .chain(&groups.auto)
         .chain(&groups.categories)
         .map(String::as_str)
         .collect();
     let direct = free_name("DIRECT", &taken);
     let policy = |policy: Policy| groups.policy(policy, names, &direct);
-    outbounds.push(
-        json!({"type":"selector","tag":groups.main,"outbounds":lists.main_group(&[&groups.auto])}),
-    );
-    outbounds.push(json!({"type":"urltest","tag":groups.auto,"outbounds":lists.dialed}));
+    let main = lists.main_group(groups.auto.as_deref().as_slice());
+    outbounds.push(json!({"type":"selector","tag":groups.main,"outbounds":main}));
+    if let Some(auto) = &groups.auto {
+        outbounds.push(json!({"type":"urltest","tag":auto,"outbounds":lists.dialed}));
+    }
     if lists.via_relay {
         outbounds.push(json!({"type":"selector","tag":groups.via,"outbounds":lists.relay}));
     }
     for (index, &(_, first)) in plan.groups.iter().enumerate() {
-        let members: Vec<&str> = routing::members(first, &lists.order)
+        let members: Vec<&str> = routing::members(first, &lists.order, plan.auto)
             .into_iter()
             .map(policy)
             .collect();
@@ -1830,13 +1848,13 @@ mod tests {
         assert!(surge.content.contains("udp-relay=true"));
         assert!(surge.skipped[0].reason.contains("not a Shadowsocks"));
         // A complete profile: Surge has no MATCH rule, and FINAL must come last.
+        // With one entry there is nothing to test, so no 自动选择 or Fallback.
         assert!(surge.content.starts_with("[General]\n"));
         assert!(
             surge.content.contains(
-                "[Proxy Group]\n节点选择 = select, 自动选择, Fallback, My edge · Tokyo\n\
-             自动选择 = url-test, My edge · Tokyo\nFallback = fallback, My edge · Tokyo\n\
-             AI = select, 节点选择, 自动选择, DIRECT, My edge · Tokyo\n\
-             国内服务 = select, DIRECT, 节点选择, 自动选择, My edge · Tokyo\n[Rule]\n\
+                "[Proxy Group]\n节点选择 = select, My edge · Tokyo\n\
+             AI = select, 节点选择, DIRECT, My edge · Tokyo\n\
+             国内服务 = select, DIRECT, 节点选择, My edge · Tokyo\n[Rule]\n\
              RULE-SET,SYSTEM,DIRECT\nDOMAIN-SUFFIX,local,DIRECT\nIP-CIDR,127.0.0.0/8,DIRECT,no-resolve\n"
             ),
             "{}",
@@ -2016,7 +2034,9 @@ mod tests {
                 .any(|p| p["name"] == main || p["name"] == via),
             "groups and proxies share one namespace"
         );
-        assert_eq!(members(main), ["Home", "节点选择", "自动选择", front]);
+        // Both proxies ride the relay entry, the only entry dialed directly,
+        // so there is no 自动选择.
+        assert_eq!(members(main), ["Home", "节点选择", front]);
         assert_eq!(members(via), [front]);
 
         let sing = render(Format::SingBox, &template, &candidates()).unwrap();
@@ -2037,7 +2057,7 @@ mod tests {
         let main = json["route"]["final"].as_str().unwrap();
         assert_eq!(
             tagged(main)["outbounds"],
-            serde_json::json!(["Home", "节点选择", "自动选择", front])
+            serde_json::json!(["Home", "节点选择", front])
         );
 
         let surge = render(Format::Surge, &template, &candidates()).unwrap();
@@ -2046,10 +2066,9 @@ mod tests {
             "\n节点选择 = ss, 203.0.113.9, 8388, encrypt-method=aes-256-gcm, password=pw, udp-relay=true, underlying-proxy=中转节点\n",
             // An entry named like the main group pushes the group to `节点选择_`;
             // the groups and FINAL follow the rename.
-            "[Proxy Group]\n节点选择_ = select, Home, 节点选择, 自动选择, Fallback, edge · Tokyo\n\
-             自动选择 = url-test, edge · Tokyo\nFallback = fallback, edge · Tokyo\n中转节点 = select, edge · Tokyo\n\
-             AI = select, 节点选择_, 自动选择, DIRECT, Home, 节点选择, edge · Tokyo\n\
-             国内服务 = select, DIRECT, 节点选择_, 自动选择, Home, 节点选择, edge · Tokyo\n[Rule]\n\
+            "[Proxy Group]\n节点选择_ = select, Home, 节点选择, edge · Tokyo\n中转节点 = select, edge · Tokyo\n\
+             AI = select, 节点选择_, DIRECT, Home, 节点选择, edge · Tokyo\n\
+             国内服务 = select, DIRECT, 节点选择_, Home, 节点选择, edge · Tokyo\n[Rule]\n\
              RULE-SET,SYSTEM,DIRECT\nDOMAIN-SUFFIX,local,DIRECT\n",
             "\nGEOIP,CN,国内服务\nFINAL,节点选择_,dns-failed\n",
         ] {
@@ -2154,18 +2173,15 @@ mod tests {
         };
         assert_eq!(
             members("节点选择"),
-            ["US home", "自动选择", "HK SS"],
+            ["US home", "HK SS"],
             "the chain is the default"
         );
-        // The fastest of the proxies the client dials itself.
-        assert_eq!(members("自动选择"), ["HK SS"]);
-        assert_eq!(
-            members("AI"),
-            ["节点选择", "自动选择", "DIRECT", "US home", "HK SS"]
-        );
+        // The client dials only the front itself, so there is no 自动选择.
+        assert!(groups.iter().all(|g| g["name"] != "自动选择"));
+        assert_eq!(members("AI"), ["节点选择", "DIRECT", "US home", "HK SS"]);
         assert_eq!(
             members("国内服务"),
-            ["DIRECT", "节点选择", "自动选择", "US home", "HK SS"]
+            ["DIRECT", "节点选择", "US home", "HK SS"]
         );
         assert!(
             groups.iter().all(|g| g["name"] != "中转节点"),
@@ -2215,7 +2231,7 @@ mod tests {
         for line in [
             "\nUS home = socks5, 198.51.100.20, 1080, user, socks-pass, udp-relay=true, underlying-proxy=HK SS\n",
             "\nHK SS = ss, hk.example.net, 8388, encrypt-method=aes-256-gcm, password=ss-pass, udp-relay=true\n",
-            "\n节点选择 = select, US home, 自动选择, Fallback, HK SS\n自动选择 = url-test, HK SS\nFallback = fallback, HK SS\nAI = select,",
+            "\n节点选择 = select, US home, HK SS\nAI = select,",
         ] {
             assert!(surge.content.contains(line), "{line}\n{}", surge.content);
         }
@@ -2298,7 +2314,7 @@ mod tests {
             .iter()
             .map(|g| g["name"].as_str().unwrap())
             .collect();
-        assert_eq!(groups, ["节点选择", "自动选择"]);
+        assert_eq!(groups, ["节点选择"]);
         let rules: Vec<&str> = parsed["rules"]
             .as_sequence()
             .unwrap()

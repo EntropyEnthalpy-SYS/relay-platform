@@ -707,7 +707,8 @@ async fn client_from(
 }
 /// Drops a rendered Clash or sing-box profile's speed-test group, which
 /// fetches a test page through every node, so the client sends only the
-/// test's own traffic and the agent's byte counts stay exact.
+/// test's own traffic and the agent's byte counts stay exact. A profile
+/// whose client dials only one node has none.
 fn without_speed_tests(document: &mut serde_json::Value) {
     let (list, name, members, kind) = if document.get("proxy-groups").is_some() {
         ("proxy-groups", "name", "proxies", "url-test")
@@ -720,7 +721,6 @@ fn without_speed_tests(document: &mut serde_json::Value) {
         .filter(|g| g["type"] == kind)
         .map(|g| g[name].clone())
         .collect();
-    assert!(!dropped.is_empty(), "no {kind} group to drop");
     groups.retain(|g| g["type"] != kind);
     for group in groups {
         if let Some(members) = group.get_mut(members).and_then(|m| m.as_array_mut()) {
