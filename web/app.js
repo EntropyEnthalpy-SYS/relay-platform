@@ -3509,9 +3509,9 @@ async function previewSubscription(item) {
   const details = el('details'); details.append(el('summary', translate('查看生成内容')), ...mihomoDnsNote(item.format), el('pre', preview.content, 'subscription-preview')); body.append(details);
   modal(msg`预览 · ${item.name}`, body);
 }
-// Only mihomo clients get a Clash profile's `dns` section; previews show it.
+// A Clash profile depends on the client that fetches it; previews show Clash Verge's.
 function mihomoDnsNote(format) {
-  return format === 'clash' ? [el('p', translate('这是 Clash Verge 等 mihomo 客户端收到的内容。小火箭和其他客户端收到的相同，只是没有最后的 dns 部分。'), 'fine')] : [];
+  return format === 'clash' ? [el('p', translate('这是 Clash Verge 收到的内容，FlClash 和 Clash Meta for Android 相同。它们的旧版本和其他 mihomo 客户端收到的用一长串国内域名代替 GEOSITE,cn；小火箭和其他客户端收到的没有 GEOSITE,cn，也没有最后的 dns 部分。'), 'fine')] : [];
 }
 async function rotateSubscription(item) {
   const form = el('form'), grid = el('div', undefined, 'form-grid');

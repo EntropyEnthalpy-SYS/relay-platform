@@ -423,6 +423,7 @@ The routing templates' category lists in `crates/relay-platform/src/subscription
 - [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community), MIT License, Copyright (c) 2018-2019 V2Ray: the domain lists were checked against it.
 - Mainland China address ranges for sing-box profiles (`crates/relay-platform/src/subscription/china_ips.txt`): APNIC's delegation file [`delegated-apnic-latest`](https://ftp.apnic.net/stats/apnic/delegated-apnic-latest), serial 20261206, merged by `scripts/update_china_ips.py`. APNIC makes the file freely available for download and use.
 - Telegram's server address ranges: [core.telegram.org/resources/cidr.txt](https://core.telegram.org/resources/cidr.txt), fetched 2026-12-05.
+- Mainland China domains for the Clash profiles of mihomo clients without a bundled geosite.dat (`crates/relay-platform/src/subscription/china_domains.txt`, 0.154.0): derived from v2fly/domain-list-community's `cn` list at commit `3b638b55da25c985a89e9e00fe124030dea87eab` (2026-12-05), MIT License, Copyright (c) 2018-2019 V2Ray, by `scripts/update_china_domains.py`, which keeps its `domain:` rules without `@!cn` and drops the others. The file's header repeats the source and copyright notice.
 
 The MIT License of miaomiaowu and domain-list-community:
 

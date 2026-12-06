@@ -197,33 +197,56 @@ def main():
                     assert proxy['type'] == 'shadowsocks' and proxy['server'] == 'edge.example.com' and proxy['server_port'] == 9000, proxy
 
             # DNS: Surge and sing-box always carry it; the Clash profile
-            # carries it only for clients known to run mihomo. Shadowrocket,
+            # carries it only for clients known to run mihomo, with far more
+            # mainland sites by name just before the mainland address rule:
+            # from the geosite.dat Clash Verge, FlClash and Clash Meta for
+            # Android ship, listed in the profile for the others. Shadowrocket,
             # with its own User-Agent or a browser's, gets the profile as before.
             clash_link = '/sub/' + subscriptions['clash']['token']
             agents = {
-                'clash-verge/v2.5.10': True,
-                'FlClash/v0.9.5 clash-verge Platform/android': True,
-                'ClashMetaForAndroid/2.11.37.Meta': True,
-                'clash.meta/v1.19.34': True,
-                'Shadowrocket/2070 CFNetwork/1568.100.1 Darwin/24.0.0 iPhone14,2': False,
-                'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1': False,
-                'clash-nyanpasu/v2.0.1': False,
+                'clash-verge/v2.5.10': 'geosite',
+                'FlClash/v0.9.5 clash-verge Platform/android': 'geosite',
+                'ClashMetaForAndroid/2.11.37.Meta': 'geosite',
+                'clash-verge/v2.0.1': 'list',
+                'clash.meta/v1.19.34': 'list',
+                'Shadowrocket/2070 CFNetwork/1568.100.1 Darwin/24.0.0 iPhone14,2': None,
+                'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1': None,
+                'clash-nyanpasu/v2.0.1': None,
             }
             import yaml
             status, _, plain = request(origin, clash_link)
-            assert status == 200 and 'dns' not in yaml.safe_load(plain), plain[-300:]
-            for agent, gets_dns in agents.items():
+            plain_config = yaml.safe_load(plain)
+            assert status == 200 and 'dns' not in plain_config, plain[-300:]
+            plain_rules = plain_config['rules']
+            address_rule = plain_rules.index('GEOIP,CN,国内服务')
+            assert not any(rule.startswith('GEOSITE') for rule in plain_rules), plain_rules
+            china = ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
+            sizes = {}
+            for agent, mainland in agents.items():
                 status, _, raw = request(origin, clash_link, user_agent=agent)
                 assert status == 200, (agent, status)
-                if not gets_dns:
+                sizes[agent] = len(raw)
+                if not mainland:
                     assert raw == plain, agent
                     continue
-                assert raw.startswith(plain), agent
-                dns = yaml.safe_load(raw)['dns']
+                config = yaml.safe_load(raw)
+                rules, dns = config.pop('rules'), config.pop('dns')
+                assert config == {key: value for key, value in plain_config.items() if key != 'rules'}, agent
+                added = len(rules) - len(plain_rules)
+                assert rules[:address_rule] == plain_rules[:address_rule], agent
+                assert rules[address_rule + added:] == plain_rules[address_rule:], agent
+                if mainland == 'geosite':
+                    assert rules[address_rule:address_rule + added] == ['GEOSITE,cn,国内服务'], agent
+                    assert dns['nameserver-policy'] == {'geosite:cn': china}, dns
+                else:
+                    listed = rules[address_rule:address_rule + added]
+                    assert added > 5000 and all(rule.startswith('DOMAIN-SUFFIX,') and rule.endswith(',国内服务') for rule in listed), (agent, added)
+                    assert 'DOMAIN-SUFFIX,eastmoney.com,国内服务' in listed, agent
+                    assert 'nameserver-policy' not in dns, dns
                 assert dns['enhanced-mode'] == 'fake-ip' and dns['ipv6'] is False, dns
                 assert dns['nameserver'] == ['https://1.1.1.1/dns-query#节点选择', 'https://8.8.8.8/dns-query#节点选择'], dns
-                china = ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
                 assert dns['proxy-server-nameserver'] == china and dns['direct-nameserver'] == china, dns
+                assert dns['fake-ip-filter'][-6:] == ['time.*.com', 'ntp.*.com', '+.ntp.org', '+.stun.*.*', '+.stun.*.*.*', 'localhost.ptlogin2.qq.com'], dns
             status, _, raw = request(origin, '/sub/' + subscriptions['surge']['token'])
             assert '\nencrypted-dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query\n' in raw.decode(), raw[:400]
             status, _, raw = request(origin, '/sub/' + subscriptions['sing_box']['token'])
@@ -237,7 +260,8 @@ def main():
                 link = '/sub/' + subscriptions[format_name]['token']
                 assert request(origin, link, user_agent='clash-verge/v2.5.10')[2] == request(origin, link)[2], format_name
             # The panel's preview shows what Clash Verge gets.
-            assert yaml.safe_load(preview['content'])['dns']['direct-nameserver'] == china, preview['content'][-400:]
+            shown = yaml.safe_load(preview['content'])
+            assert shown['dns']['direct-nameserver'] == china and 'GEOSITE,cn,国内服务' in shown['rules'], preview['content'][-400:]
 
             target = subscriptions['v2ray']
             old, new = target['token'], None
@@ -326,9 +350,11 @@ def main():
                 'pool': {'chain': 'US home through HK SS', 'pool_change_reached_link': True},
                 'routing': {'custom_rule_first': True, 'youtube_group_first': 'US home', 'default': 'balanced'},
                 'dns': {
-                    'clash_with_dns': sorted(agent for agent, gets_dns in agents.items() if gets_dns),
-                    'clash_as_before': sorted(agent for agent, gets_dns in agents.items() if not gets_dns),
-                    'surge_encrypted_dns': True, 'sing_box_dns': True, 'preview_shows_dns': True,
+                    'clash_with_geosite': sorted(agent for agent, mainland in agents.items() if mainland == 'geosite'),
+                    'clash_with_listed_domains': sorted(agent for agent, mainland in agents.items() if mainland == 'list'),
+                    'clash_as_before': sorted(agent for agent, mainland in agents.items() if not mainland),
+                    'clash_bytes': {agent: sizes[agent] for agent in sorted(sizes)},
+                    'surge_encrypted_dns': True, 'sing_box_dns': True, 'preview_shows_clash_verge': True,
                 },
             }
             text = json.dumps(summary, indent=2, sort_keys=True)

@@ -349,19 +349,71 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
     let yaml: serde_yaml::Value = serde_yaml::from_str(&body).unwrap();
     assert_eq!(yaml["proxies"][0]["server"], "edge.example.com");
     assert!(yaml.get("dns").is_none());
-    // Clients known to run mihomo get the same profile with DNS settings at
-    // the end; Shadowrocket, which reads the format too, gets it as before.
+    // Clients known to run mihomo get DNS settings and, just before the
+    // mainland address rule, far more mainland sites by name: from the
+    // geosite.dat Clash Verge, FlClash and Clash Meta for Android ship, or
+    // listed in the profile for the others. Shadowrocket, which reads the
+    // format too, gets it as before.
     let fetch = |agent: &'static str| {
         let request = client
             .get(format!("{origin}/sub/{token}"))
             .header("user-agent", agent);
         async move { request.send().await.unwrap().text().await.unwrap() }
     };
+    let rules = |profile: &serde_yaml::Value| -> Vec<String> {
+        let rules = profile["rules"].as_sequence().unwrap().iter();
+        rules
+            .map(|rule| rule.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let before = rules(&yaml);
+    let address_rule = before.iter().position(|rule| rule == "GEOIP,CN,国内服务");
+    let address_rule = address_rule.unwrap();
+    // The rest of the profile stays as it was.
+    let others = |profile: &serde_yaml::Value| {
+        let mut profile = profile.clone();
+        let mapping = profile.as_mapping_mut().unwrap();
+        mapping.remove("rules");
+        mapping.remove("dns");
+        profile
+    };
     let verge = fetch("clash-verge/v2.5.10").await;
-    assert!(verge.starts_with(&body) && verge.len() > body.len());
-    let dns = &serde_yaml::from_str::<serde_yaml::Value>(&verge).unwrap()["dns"];
+    for agent in [
+        "FlClash/v0.9.5 clash-verge Platform/android",
+        "ClashMetaForAndroid/2.11.37.Meta",
+    ] {
+        assert_eq!(fetch(agent).await, verge, "{agent}");
+    }
+    let verge_yaml: serde_yaml::Value = serde_yaml::from_str(&verge).unwrap();
+    let mut expected = before.clone();
+    expected.insert(address_rule, "GEOSITE,cn,国内服务".into());
+    assert_eq!(rules(&verge_yaml), expected);
+    assert_eq!(others(&verge_yaml), others(&yaml));
+    let dns = &verge_yaml["dns"];
     assert_eq!(dns["direct-nameserver"][0], "https://223.5.5.5/dns-query");
     assert_eq!(dns["nameserver"][0], "https://1.1.1.1/dns-query#节点选择");
+    assert_eq!(
+        dns["nameserver-policy"]["geosite:cn"][0],
+        "https://223.5.5.5/dns-query"
+    );
+    // mihomo itself, and Clash Verge releases that may lack geosite.dat.
+    for agent in ["clash.meta/v1.19.34", "clash-verge/v2.0.1"] {
+        let listed: serde_yaml::Value = serde_yaml::from_str(&fetch(agent).await).unwrap();
+        let listed_rules = rules(&listed);
+        let added = listed_rules.len() - before.len();
+        assert!(added > 5000, "{agent}: {added}");
+        assert_eq!(listed_rules[..address_rule], before[..address_rule]);
+        assert_eq!(listed_rules[address_rule + added..], before[address_rule..]);
+        let list = &listed_rules[address_rule..address_rule + added];
+        assert!(
+            list.iter()
+                .all(|rule| rule.starts_with("DOMAIN-SUFFIX,") && rule.ends_with(",国内服务"))
+        );
+        assert!(list.contains(&"DOMAIN-SUFFIX,eastmoney.com,国内服务".to_owned()));
+        assert_eq!(others(&listed), others(&yaml));
+        assert_eq!(listed["dns"]["nameserver"], dns["nameserver"]);
+        assert!(listed["dns"].get("nameserver-policy").is_none());
+    }
     assert_eq!(
         fetch("Shadowrocket/2070 CFNetwork/1568.100.1 Darwin/24.0.0 iPhone14,2").await,
         body

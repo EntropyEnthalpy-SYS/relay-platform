@@ -1417,11 +1417,17 @@ fn fixture_dns(document: &mut serde_json::Value, local: SocketAddr, abroad: Sock
             .into();
         }
     }
+    // Clash Verge's: the mainland servers for names in geosite:cn.
+    if let Some(policy) = dns.get_mut("nameserver-policy") {
+        for servers in policy.as_object_mut().unwrap().values_mut() {
+            *servers = json!([format!("udp://{local}")]);
+        }
+    }
     dns["default-nameserver"] = json!([format!("udp://{local}")]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires mihomo and sing-box clients and a GeoIP database for mihomo; set RELAY_TEST_MIHOMO, RELAY_TEST_PROTOCOL_ENGINE and RELAY_TEST_MIHOMO_GEOIP"]
+#[ignore = "requires mihomo and sing-box clients and the GeoIP and GeoSite databases Clash Verge gives mihomo; set RELAY_TEST_MIHOMO, RELAY_TEST_PROTOCOL_ENGINE, RELAY_TEST_MIHOMO_GEOIP and RELAY_TEST_MIHOMO_GEOSITE"]
 async fn routing_templates_send_test_sites_direct_or_through_the_chain_in_real_clients() {
     use relay_platform::{
         shadowsocks::{self, Method},
@@ -1429,11 +1435,14 @@ async fn routing_templates_send_test_sites_direct_or_through_the_chain_in_real_c
     };
     let mihomo = PathBuf::from(std::env::var_os("RELAY_TEST_MIHOMO").unwrap());
     let sing_box = PathBuf::from(std::env::var_os("RELAY_TEST_PROTOCOL_ENGINE").unwrap());
-    // Clash Verge copies its bundled GeoIP database into mihomo's home
-    // directory before the core starts, so GEOIP,CN loads without a download.
+    // Clash Verge copies its bundled GeoIP and GeoSite databases into
+    // mihomo's home directory before the core starts, so GEOIP,CN and
+    // GEOSITE,cn load without a download.
     let geoip = PathBuf::from(
         std::env::var_os("RELAY_TEST_MIHOMO_GEOIP").expect("a geoip.metadb or Country.mmdb"),
     );
+    let geosite =
+        PathBuf::from(std::env::var_os("RELAY_TEST_MIHOMO_GEOSITE").expect("a geosite.dat"));
     // The user's front, played by a native Shadowsocks rule whose outbound
     // leaves from 127.0.0.2; the exit records what reaches it and from where.
     let mut front = rule("127.0.0.1:9".parse().unwrap(), Protocol::Tcp);
@@ -1494,31 +1503,45 @@ async fn routing_templates_send_test_sites_direct_or_through_the_chain_in_real_c
     let abroad: SocketAddr = "192.0.2.53:53".parse().unwrap();
     for (id, _, routing) in routing::builtins() {
         let proxied_china = id == routing::ALL_PROXY;
-        let expected = [
-            ("baidu.com", proxied_china),
-            ("www.qq.com", proxied_china),
-            ("google.com", true),
-            ("www.youtube.com", true),
-            ("chatgpt.com", true),
-            ("telegram.org", true),
-            // On no list: mihomo looks it up, abroad, for the mainland China
-            // address rule; sing-box's matches connections to an address.
-            ("example.org", true),
-            // Telegram's apps connect to its addresses.
-            ("91.108.4.10", true),
-            ("127.0.0.1", false),
-        ];
-        for client in ["mihomo", "sing-box"] {
-            let (mut process, local) = if client == "mihomo" {
-                // As Clash Verge gets it.
+        // Clash Verge's profile names its geosite.dat; the one mihomo fetches
+        // itself carries the mainland list.
+        for client in ["Clash Verge", "mihomo", "sing-box"] {
+            let expected = [
+                ("baidu.com", proxied_china),
+                ("www.qq.com", proxied_china),
+                // Mainland, and in no category: on the mainland list mihomo
+                // clients get, by name, but not in sing-box's profile.
+                ("www.eastmoney.com", proxied_china || client == "sing-box"),
+                ("google.com", true),
+                ("www.youtube.com", true),
+                ("chatgpt.com", true),
+                ("telegram.org", true),
+                // On no list: mihomo looks it up, abroad, for the mainland China
+                // address rule; sing-box's matches connections to an address.
+                ("example.org", true),
+                // Telegram's apps connect to its addresses.
+                ("91.108.4.10", true),
+                ("127.0.0.1", false),
+            ];
+            let (mut process, local) = if client != "sing-box" {
+                let name = geoip.file_name().unwrap().to_str().unwrap();
+                let mut files = vec![(name, geoip.as_path())];
+                let agent = if client == "Clash Verge" {
+                    files.push(("geosite.dat", geosite.as_path()));
+                    "clash-verge/v2.5.10"
+                } else {
+                    "clash.meta/v1.19.34"
+                };
                 let rendered = subscription::render(Format::Clash, &template, &routing, &[])
                     .unwrap()
-                    .with_mihomo_dns();
+                    .for_client(subscription::Client::from_user_agent(agent))
+                    .unwrap();
+                let geosite_rule = rendered.content.contains("GEOSITE,cn,");
+                assert_eq!(geosite_rule, client == "Clash Verge" && !proxied_china);
                 let yaml: serde_yaml::Value = serde_yaml::from_str(&rendered.content).unwrap();
                 let mut document = serde_json::to_value(yaml).unwrap();
                 fixture_dns(&mut document, dns, abroad);
-                let name = geoip.file_name().unwrap().to_str().unwrap();
-                start_mihomo(&mihomo, temp.path(), document, &[(name, &geoip)]).await
+                start_mihomo(&mihomo, temp.path(), document, &files).await
             } else {
                 let rendered =
                     subscription::render(Format::SingBox, &template, &routing, &[]).unwrap();
@@ -1564,7 +1587,7 @@ async fn routing_templates_send_test_sites_direct_or_through_the_chain_in_real_c
                     assert!(abroad_names.is_empty(), "{message}: {abroad_names:?}");
                 }
                 if site == "example.org" {
-                    let geoip_rule = client == "mihomo" && id != routing::ALL_PROXY;
+                    let geoip_rule = client != "sing-box" && id != routing::ALL_PROXY;
                     assert_eq!(named(&abroad_names), geoip_rule, "{message}");
                 }
                 // Lookups abroad cross the front like any proxied site.

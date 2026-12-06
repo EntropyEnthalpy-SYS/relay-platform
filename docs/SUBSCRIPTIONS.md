@@ -235,8 +235,8 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 
 ### 兼容性
 
-- 只用 Shadowrocket 也能读取的规则类型（[社区使用手册](https://lowertop.github.io/Shadowrocket/)「规则」）：`DOMAIN-SUFFIX`、`DOMAIN-KEYWORD`、`IP-CIDR`、`GEOIP`，以及 Clash 的 `MATCH`、Surge 的 `FINAL`。Clash 格式中 IPv6 网段同样写作 `IP-CIDR`，mihomo 和 Shadowrocket 都接受；Surge 格式写作 `IP-CIDR6`。`IP-CIDR` 规则都带 `no-resolve`，只有下面的 `GEOIP,CN` 不带。
-- 不使用 `GEOSITE`、`rule-providers`、远程规则集或 Surge 的 `RULE-SET,LAN`，客户端第一次启动时不需要下载规则。Surge 只保留内置的 `RULE-SET,SYSTEM`。
+- 模板的规则只用 Shadowrocket 也能读取的规则类型（[社区使用手册](https://lowertop.github.io/Shadowrocket/)「规则」）：`DOMAIN-SUFFIX`、`DOMAIN-KEYWORD`、`IP-CIDR`、`GEOIP`，以及 Clash 的 `MATCH`、Surge 的 `FINAL`。Clash 格式中 IPv6 网段同样写作 `IP-CIDR`，mihomo 和 Shadowrocket 都接受；Surge 格式写作 `IP-CIDR6`。`IP-CIDR` 规则都带 `no-resolve`，只有下面的 `GEOIP,CN` 不带。
+- 不使用 `rule-providers`、远程规则集或 Surge 的 `RULE-SET,LAN`，客户端第一次启动时不需要下载规则。Surge 只保留内置的 `RULE-SET,SYSTEM`。`GEOSITE` 只给确认自带 geosite.dat 的 mihomo 客户端，见「[更多国内网站按域名直连](#更多国内网站按域名直连)」。
 - **中国大陆 IP**：Clash 和 Surge 用 `GEOIP,CN`，排在所有域名规则之后。它是唯一会先在本机解析域名的规则，常见国内网站已由域名规则直连。`GEOIP` 需要客户端自带的 IP 数据库。Clash Verge 启动时把资源目录里的 `Country.mmdb` 复制到应用数据目录（[`init_resources`](https://github.com/clash-verge-rev/clash-verge-rev/blob/dev/src-tauri/src/utils/init.rs)），再用 `-d` 把这个目录交给内核（[`start_core_by_sidecar`](https://github.com/clash-verge-rev/clash-verge-rev/blob/dev/src-tauri/src/core/manager/state.rs)）；这是读源码得出的，尚未在 Clash Verge 应用中实测。Surge 和 Shadowrocket 也自带。单独运行的 mihomo 找不到数据库时会从 GitHub 下载，下载失败就无法启动。
 - **sing-box** 没有内置 IP 数据库，规则集又要下载，所以模板把 APNIC 公布的中国大陆网段直接写进配置的 `ip_cidr`。当前为 5,499 条 IPv4 和 2,019 条 IPv6，由 `scripts/update_china_ips.py` 生成到 `crates/relay-platform/src/subscription/china_ips.txt`。这条规则只匹配直接连 IP 的连接：sing-box 的规则不解析域名，因为 `resolve` 动作会把域名换成 IP 再交给代理，出口节点就拿不到域名了。
 - sing-box 格式 0.153.0 起带同样的规则：`route.rules` 按模板顺序排列，连续同一去向的规则合成一条（同一条规则中域名、关键字和网段任一匹配即生效），`final` 为 `节点选择`，直连出站名为 `DIRECT`。0.152.0 及更早版本的 sing-box 订阅没有规则，所有流量都走第一个出站。
@@ -254,7 +254,7 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 ### 在手机和电脑上检查分流
 
 - **Shadowrocket（小火箭）**：在「配置」页找到「测试规则」（也在「配置」→ 点配置文件 →「编辑配置」→「测试规则」），它按当前配置显示一个请求匹配的规则和最终策略（[社区使用手册](https://lowertop.github.io/Shadowrocket/)「测试规则」）。`baidu.com` 和 `qq.com` 应该直连：策略是 `国内服务` 组，它默认选 `DIRECT`；`google.com`、`youtube.com`、`chatgpt.com`、`telegram.org` 应该走代理：策略是 `Google`、`YouTube`、`AI`、`Telegram` 组，它们默认选 `节点选择`。用「全部走代理」模板时，`baidu.com` 和 `qq.com` 也走 `节点选择`。也可以在「数据」→「代理」中打开「启用日志记录」，访问网站后回到这一页，查看每个请求匹配的规则和策略。
-- **Clash Verge**：在浏览器中打开同样的网站，再看「连接」页每个连接的「规则」和「链路」两列。直连的网站链路以 `DIRECT` 结尾（例如 `国内服务` → `DIRECT`）；走代理的网站链路显示经过的分组和节点，经代理链的连接还会显示前置节点。
+- **Clash Verge**：在浏览器中打开同样的网站，再看「连接」页每个连接的「规则」和「链路」两列。直连的网站链路以 `DIRECT` 结尾（例如 `国内服务` → `DIRECT`）；走代理的网站链路显示经过的分组和节点，经代理链的连接还会显示前置节点。再打开 `eastmoney.com`（东方财富，不在「国内服务」分类里）：规则应是 `GEOSITE`，链路以 `DIRECT` 结尾（见「[更多国内网站按域名直连](#更多国内网站按域名直连)」）。
 
 ## DNS
 
@@ -269,7 +269,7 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 
 ### Clash：只给 mihomo 客户端
 
-公开链接按请求的 `User-Agent` 决定是否在 Clash 配置末尾加上 `dns`，含以下任一段（不区分大小写）时加：`clash-verge`（Clash Verge Rev 发送 `clash-verge/v2.5.10`，见[源码](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/utils/network.rs#L252)；FlClash 的 `FlClash/v0.9.5 clash-verge Platform/android` 也含这一段）、`flclash`、`clashmetaforandroid`（Clash Meta for Android）、`clash.meta` 或 `mihomo`（mihomo 内核自己拉取时）。其他客户端收到的配置与之前逐字节相同，包括：
+公开链接按请求的 `User-Agent` 判断客户端是否运行 mihomo，含以下任一段（不区分大小写）时是：`clash-verge`（Clash Verge Rev 发送 `clash-verge/v2.5.10`，见[源码](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/utils/network.rs#L252)；FlClash 的 `FlClash/v0.9.5 clash-verge Platform/android` 也含这一段）、`flclash`、`clashmetaforandroid`（Clash Meta for Android）、`clash.meta` 或 `mihomo`（mihomo 内核自己拉取时）。这些客户端的 Clash 配置末尾加上 `dns`，规则中多一段按域名直连的国内网站（见「[更多国内网站按域名直连](#更多国内网站按域名直连)」）。其他客户端收到的配置没有这两部分，包括：
 
 - **Shadowrocket**：不开源，官方更新说明只提到它导入 Clash 配置时读取 `dns.fake-ip-filter`（[官方频道](https://t.me/ShadowrocketNews/420)），其余键怎么处理没有文档，所以不给它。打开「隐藏用户代理」后它发送浏览器的 User-Agent，同样不给。
 - Clash Nyanpasu（`clash-nyanpasu/…`）等可能运行其他内核的客户端。
@@ -285,6 +285,12 @@ dns:
   - +.local
   - +.msftconnecttest.com
   - +.msftncsi.com
+  - time.*.com
+  - ntp.*.com
+  - +.ntp.org
+  - +.stun.*.*
+  - +.stun.*.*.*
+  - localhost.ptlogin2.qq.com
   nameserver:
   - https://1.1.1.1/dns-query#节点选择
   - https://8.8.8.8/dns-query#节点选择
@@ -294,6 +300,11 @@ dns:
   direct-nameserver:
   - https://223.5.5.5/dns-query
   - https://1.12.12.12/dns-query
+  # 只给自带 geosite.dat 的客户端，见「更多国内网站按域名直连」
+  nameserver-policy:
+    geosite:cn:
+    - https://223.5.5.5/dns-query
+    - https://1.12.12.12/dns-query
 ```
 
 各项的作用（[mihomo 文档](https://wiki.metacubex.one/en/config/dns/)）：
@@ -301,18 +312,36 @@ dns:
 - 走代理的网站：域名原样交给节点，由出口节点解析，本机不查询。
 - 直连的网站：mihomo 连接前用 `direct-nameserver` 解析，即国内加密 DNS。这个键是 mihomo [v1.18.10](https://github.com/MetaCubeX/mihomo/releases/tag/v1.18.10) 加的，更早的版本不认识它，改用 `nameserver`。
 - 节点服务器的域名：用 `proxy-server-nameserver` 解析，即国内加密 DNS，直接连接，不经代理。
-- 不在任何分流列表里的网站：`GEOIP,CN` 规则要先知道 IP，mihomo 用 `nameserver` 查一次，经 `节点选择` 发往国外加密 DNS；是中国大陆 IP 就直连，否则走 `节点选择`。没有列出的国内网站如果查到海外 CDN 的地址，会走代理；避免这一点要用 GEOSITE 数据，不是每个客户端都自带，所以不用。「全部走代理」没有 `GEOIP,CN`，不查。
-- `enhanced-mode: fake-ip`：TUN 模式下应用查 DNS 时立即得到 `198.18.0.0/16` 内的占位地址，mihomo 再按域名决定去向，走代理的网站在本机完全不查询。`fake-ip-filter` 列出需要真实地址的名字：局域网（`.lan`、`.local`），以及 Windows 判断是否联网时解析的两个域名，拿到占位地址时 Windows 会显示「无 Internet」。这个列表替换 mihomo 默认的列表。
-- `ipv6: false`：只解析 IPv4，AAAA 查询返回空结果，与 mihomo 的默认值相同。
+- 不在任何分流列表里的网站：`GEOIP,CN` 规则要先知道 IP，mihomo 用 `nameserver` 查一次，经 `节点选择` 发往国外加密 DNS；是中国大陆 IP 就直连，否则走 `节点选择`。没有列出的国内网站如果查到海外 CDN 的地址，会走代理，所以 mihomo 客户端另有一段按域名直连的国内网站（见下）。「全部走代理」没有 `GEOIP,CN`，不查。
+- `enhanced-mode: fake-ip`：TUN 模式下应用查 DNS 时立即得到 `198.18.0.0/16` 内的占位地址，mihomo 再按域名决定去向，走代理的网站在本机完全不查询。`fake-ip-filter` 列出需要真实地址的名字：局域网（`.lan`、`.local`）；Windows 判断是否联网时解析的两个域名，拿到占位地址时 Windows 会显示「无 Internet」；时间服务器（`time.*.com`、`ntp.*.com`、`.ntp.org`）；STUN 服务器（`stun.` 后面再有两到三级的域名，及其子域名），通话、视频和游戏用它探测网络、建立直连；以及 QQ 网页快捷登录访问本机程序用的 `localhost.ptlogin2.qq.com`。后三类也在 Clash Verge 自己的默认列表里（[`init.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/utils/init.rs#L333-L428)）。`*` 只代表一级，`+.` 包括域名本身和所有子域名。这个列表替换 mihomo 默认的列表。
+- `ipv6: false`：mihomo 的 DNS 服务（TUN 模式下接管的应用查询）对 AAAA 查询返回空结果，与 mihomo 的默认值相同。这不等于只用 IPv4：`dns.ipv6` 只影响 DNS 服务的应答（[`middleware.go`](https://github.com/MetaCubeX/mihomo/blob/v1.19.34/dns/middleware.go#L199-L208)）；直连的网站和节点服务器的域名由 mihomo 自己解析，是否用 IPv6 由顶层的 `ipv6` 决定（[`executor.go`](https://github.com/MetaCubeX/mihomo/blob/v1.19.34/hub/executor/executor.go#L396)），订阅不写这个键，mihomo 默认是 `true`。Clash Verge 还会改写这两项，见下。
 - `#节点选择` 是主组名；主组因与条目重名而改名时，这里一起改。
+
+#### 更多国内网站按域名直连
+
+0.154.0 起 mihomo 客户端的 Clash 配置在 `GEOIP,CN` 之前多一段规则，按域名认出远多于「国内服务」分类（137 条）的中国大陆网站，去向与 `GEOIP,CN` 相同，也就是 `国内服务` 组；「全部走代理」没有这一段。这些网站按域名直连、用国内加密 DNS 解析，不再为判断 IP 先到国外查一次；不在其中的网站照旧按 `GEOIP,CN` 处理。分类和自定义规则排在前面，先生效。Shadowrocket 等其他客户端，以及 sing-box 和 Surge 格式，规则不变。
+
+| 客户端 | 收到的规则 |
+| --- | --- |
+| Clash Verge Rev 2.0.2 及以上（`clash-verge/v2.0.2`）、FlClash 0.8.9 及以上（`FlClash/v0.8.9 …`）、Clash Meta for Android 2.9.0 及以上（`ClashMetaForAndroid/2.9.0.Meta`） | 一条 `GEOSITE,cn,国内服务`；`dns` 另加 `nameserver-policy`，mihomo 自己解析 `geosite:cn` 中的域名时（例如 `fake-ip-filter` 里国内的 STUN 服务器）也用国内加密 DNS |
+| 其他 mihomo 客户端：上面三个应用更早的版本、mihomo 内核自己拉取 | 直接写在配置里的 6,353 条 `DOMAIN-SUFFIX` 规则，配置因此多约 260 KB |
+
+- `GEOSITE,cn` 用客户端自带的 geosite.dat，三个应用都在内核加载配置之前把它复制到内核的目录，不需要下载。它们当前版本所带文件的 `cn` 分类都有 11 万多条域名。
+  - Clash Verge Rev 打包 MetaCubeX/meta-rules-dat 的文件（[`prebuild.mjs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/scripts/prebuild.mjs#L705-L709)），启动时先复制、再启动内核（[`init.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/utils/init.rs#L507-L547)、[`resolve/mod.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/utils/resolve/mod.rs#L54-L98)），服务模式下再复制到服务的运行目录。2.0.0 和 2.0.1 在 Linux 上不复制（[`init.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.0.0/src-tauri/src/utils/init.rs#L196-L201)）；1.x 的 User-Agent 与原版 Clash Verge 相同，原版可以选用 Clash Premium 内核。这些版本按列表处理。
+  - FlClash 从 0.8.9 起打包，初始化内核前复制（[`controller.dart`](https://github.com/concord-net/FlClash/blob/v0.9.5/lib/core/controller.dart#L39-L84)）。它的 0.9.5-rs 测试版改用另一个内核 Concord，同样自带并复制这个文件、能读取 `GEOSITE` 规则，未实测。
+  - Clash Meta for Android 从 2.9.0 起打包，应用的每个进程启动时先复制（[`MainApplication.kt`](https://github.com/MetaCubeX/ClashMetaForAndroid/blob/v2.11.37/app/src/main/java/com/github/kr328/clash/MainApplication.kt#L23-L81)）。
+- mihomo 找不到 geosite.dat 时先下载（默认从 GitHub，[`init.go`](https://github.com/MetaCubeX/mihomo/blob/v1.19.34/component/geodata/init.go#L71-L115)），下载失败时整份配置无法加载：断网时 `mihomo -t` 报 `can't initial GeoSite`，判定配置无效。所以只给确认自带这个文件的版本，认不出版本号时按列表处理。用户自己换掉 geosite.dat（Clash Meta for Android 的「导入 GeoSite 数据库」，或在 FlClash「资源」页改了下载地址后同步），而新文件没有 `cn` 分类时，配置同样无法加载。
+- 列表来自 [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community) 的 `cn` 列表（MIT 许可），由 `scripts/update_china_domains.py` 生成到 `crates/relay-platform/src/subscription/china_domains.txt`：只取匹配域名及其子域名的 `domain:` 规则，去掉标为 `@!cn`（在中国大陆没有接入点）的、`full:`、`keyword:`、`regexp:` 规则，以及上级域名已在列表里的子域名。文件开头记录来源提交；更新时重新运行脚本，核对差异后提交。
 
 Clash Verge（以 v2.5.10 源码为准）：
 
-- 「DNS 覆写」默认关闭（[`verge.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/config/verge.rs#L422)），订阅的 `dns` 原样生效。订阅的 `dns` 含非空的 `proxy-server-nameserver`、`proxy-server-nameserver-policy` 或 `nameserver-policy` 时，即使打开了 DNS 覆写，Clash Verge 也对这个订阅关闭它并提示「检测到当前订阅包含自定义 DNS 配置，已自动关闭 DNS 覆写。」，除非用户确认对这份设置继续覆写（[`dns.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/config/dns.rs#L19-L23)）。本订阅含 `proxy-server-nameserver`。
+- 「DNS 覆写」默认关闭（[`verge.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/config/verge.rs#L422)），订阅的 `dns` 原样生效。订阅的 `dns` 含非空的 `proxy-server-nameserver`、`proxy-server-nameserver-policy` 或 `nameserver-policy` 时，即使打开了 DNS 覆写，Clash Verge 也对这个订阅关闭它并提示「检测到当前订阅包含自定义 DNS 配置，已自动关闭 DNS 覆写。」，除非用户确认对这份设置继续覆写（[`dns.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/config/dns.rs#L19-L23)）。本订阅含 `proxy-server-nameserver`，给自带 geosite.dat 的版本还含 `nameserver-policy`。
+- 打开 DNS 覆写时 Clash Verge 会问「是否开启 DNS 覆写？」，**不要选「仍然开启」**。选了以后，Clash Verge 自己 DNS 设置中有值的键整体替换订阅的同名键（[`enhance/mod.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/enhance/mod.rs#L828-L856)）。按它的默认设置，`nameserver` 换成以明文的 `8.8.8.8` 开头的列表（[`init.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/utils/init.rs#L364-L381)），直接发出、不经代理，运营商能看到也能篡改这些查询；`fake-ip-filter`、`default-nameserver` 等同样换成它的，`dns.ipv6` 变为 `true`。订阅的 `nameserver-policy`、`proxy-server-nameserver` 和 `direct-nameserver` 保留。这个选择按指纹记住：订阅 id 加上面三个键的值（[`dns.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/config/dns.rs#L19-L76)）。0.154.0 给 Clash Verge 的 `dns` 加了 `nameserver-policy`，指纹随之改变，以前选过「仍然开启」的，下次更新订阅后 Clash Verge 会再次自动关闭覆写并显示上面的提示。
+- IPv6：Clash Verge 不用订阅的顶层 `ipv6`，总是写入它自己「IPv6」开关的值（新安装默认打开，[`clash.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/config/clash.rs#L56-L114)；[`enhance/mod.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/enhance/mod.rs#L307-L328)）。系统代理模式下订阅的 `dns.ipv6: false` 原样生效。
 - 系统代理模式：遵守系统代理的应用（例如浏览器）把域名交给 mihomo，按上面处理；不遵守系统代理的应用自己用系统 DNS，订阅管不到。
-- TUN 模式：对 `fake-ip` 配置，Clash Verge 保持 `dns.enable: true`，把 `dns.ipv6` 改成与 Clash Verge 的 IPv6 设置相同，IPv6 打开时补上 `fake-ip-range6`，不改 DNS 服务器（[`tun.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/enhance/tun.rs#L10-L55)）。
+- TUN 模式：对 `fake-ip` 配置，Clash Verge 保持 `dns.enable: true`，把 `dns.ipv6` 改成与 Clash Verge 的 IPv6 设置相同（默认打开，这时应用也拿到 IPv6 的占位地址），IPv6 打开时补上 `fake-ip-range6`，不改 DNS 服务器（[`tun.rs`](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src-tauri/src/enhance/tun.rs#L10-L55)）。
 
-面板的订阅预览和分流模板预览显示 Clash Verge 收到的内容，并注明其他客户端收到的没有最后的 `dns` 部分。
+面板的订阅预览和分流模板预览显示 Clash Verge 收到的内容，并注明其他客户端收到的有什么不同。
 
 ### Surge
 
@@ -512,7 +541,7 @@ python3 scripts/check_subscriptions.py --binary target/release/relay \
   --output artifacts/subscription-check.json
 ```
 
-脚本启动真实控制器和临时状态，发布一条 Shadowsocks 规则与一条普通 TCP 规则，创建五种格式的订阅并访问公开端点；用 Python `PyYAML` 独立解析 Clash、用标准库 Base64 解码 V2Ray，核对 Surge/Shadowrocket/sing-box 内容、预览跳过普通规则、轮换后旧链接 401、删除后 401。DNS 一步用不同的 User-Agent 拉取同一个 Clash 链接：Clash Verge、FlClash、Clash Meta for Android 和 mihomo 收到的是原内容加上 `dns`，服务器与「[DNS](#dns)」相同；Shadowrocket、浏览器、Clash Nyanpasu 和不带 User-Agent 的请求收到的内容逐字节相同、没有 `dns`；Surge 和 sing-box 带各自的 DNS 设置，其他格式不随 User-Agent 变化；预览显示 `dns`。它还把一个 SS 和一个 SOCKS5 节点加入节点池，建一条勾选两者、SOCKS5 经 SS 连接的订阅，核对 Clash 内容中的 `dialer-proxy`，并确认修改节点池中的服务器后同一链接立即下发新地址。最后建一个自己的分流模板，让一条新订阅选择它，核对下发的规则（自定义规则在最前、YouTube 组的第一项是指定的节点、没有 `GEOIP`）、模板列表中的使用情况、默认模板和 Surge 预览。它不启动真实客户端，也不访问外网。结果记录在 `docs/VALIDATION.md`。
+脚本启动真实控制器和临时状态，发布一条 Shadowsocks 规则与一条普通 TCP 规则，创建五种格式的订阅并访问公开端点；用 Python `PyYAML` 独立解析 Clash、用标准库 Base64 解码 V2Ray，核对 Surge/Shadowrocket/sing-box 内容（Clash 订阅只有一个节点，主组里没有 `自动选择`）、预览跳过普通规则、轮换后旧链接 401、删除后 401。DNS 一步用不同的 User-Agent 拉取同一个 Clash 链接：Clash Verge 2.5.10、FlClash 和 Clash Meta for Android 收到的是原内容在 `GEOIP,CN` 前加一条 `GEOSITE,cn,国内服务`、末尾加上带 `nameserver-policy` 的 `dns`；Clash Verge 2.0.1 和 mihomo 收到的是在同一位置加上域名列表（5,000 条以上，含 `eastmoney.com`）、末尾加上不带 `nameserver-policy` 的 `dns`；其余部分与原内容相同，服务器和 `fake-ip-filter` 与「[DNS](#dns)」相同。Shadowrocket、浏览器、Clash Nyanpasu 和不带 User-Agent 的请求收到的内容逐字节相同、没有这两部分；Surge 和 sing-box 带各自的 DNS 设置，其他格式不随 User-Agent 变化；预览显示 Clash Verge 收到的内容。它还把一个 SS 和一个 SOCKS5 节点加入节点池，建一条勾选两者、SOCKS5 经 SS 连接的订阅，核对 Clash 内容中的 `dialer-proxy`，并确认修改节点池中的服务器后同一链接立即下发新地址。最后建一个自己的分流模板，让一条新订阅选择它，核对下发的规则（自定义规则在最前、YouTube 组的第一项是指定的节点、没有 `GEOIP`）、模板列表中的使用情况、默认模板和 Surge 预览。它不启动真实客户端，也不访问外网。结果记录在 `docs/VALIDATION.md`。
 
 代理链另有一项默认忽略的端到端测试，使用真实的 mihomo 和 sing-box：
 
@@ -524,17 +553,17 @@ RELAY_TEST_MIHOMO=/path/to/mihomo RELAY_TEST_PROTOCOL_ENGINE=/path/to/sing-box \
 
 测试用 Relay 的原生规则扮演用户的两台服务器：一条 Shadowsocks 规则（前置节点，出站地址 127.0.0.2）和一条带用户名密码的 SOCKS5 规则（出口，只接受 127.0.0.2 的连接）。两台服务器作为节点池节点，订阅勾选两者、不含中转条目，SOCKS5 出口经 SS 前置节点连接。真实的 mihomo 和 sing-box 分别加载生成的配置，用默认选择经代理链访问回显服务（回显服务在本机回环地址上，按规则会直连，所以 mihomo 的测试配置把全部流量交给主组）；同一出口改为直连时连接被拒绝；两条规则的流量计数证明流量先过前置节点、再过出口。去掉 `dialer-proxy` 或 `detour` 时测试失败。
 
-分流模板另有一项默认忽略的端到端测试，同样使用真实的 mihomo 和 sing-box，并需要 mihomo 的 IP 数据库（Clash Verge 自带的 `Country.mmdb` 或 `geoip.metadb`）：
+分流模板另有一项默认忽略的端到端测试，同样使用真实的 mihomo 和 sing-box，并需要 Clash Verge 给 mihomo 的两个数据文件：IP 数据库（`Country.mmdb` 或 `geoip.metadb`）和 `geosite.dat`：
 
 ```sh
 RELAY_TEST_MIHOMO=/path/to/mihomo RELAY_TEST_PROTOCOL_ENGINE=/path/to/sing-box \
-  RELAY_TEST_MIHOMO_GEOIP=/path/to/geoip.metadb \
+  RELAY_TEST_MIHOMO_GEOIP=/path/to/geoip.metadb RELAY_TEST_MIHOMO_GEOSITE=/path/to/geosite.dat \
   cargo test -p relay-platform --test managed_gateways -- --ignored --exact \
   routing_templates_send_test_sites_direct_or_through_the_chain_in_real_clients
 ```
 
-测试为三个内置模板分别生成 Clash（Clash Verge 收到的、带 `dns` 的版本）和 sing-box 配置（SOCKS5 出口经 SS 前置节点，前置节点按域名填写），由真实客户端按域名访问 `baidu.com`、`www.qq.com`、`google.com`、`www.youtube.com`、`chatgpt.com`、`telegram.org`、不在任何列表里的 `example.org`，以及 Telegram 的一个服务器地址和本机地址。出口是一个记录请求的 SOCKS5 服务。走代理的网站必须经前置节点到达出口（来源 127.0.0.2），并且出口收到的是域名而不是 IP；直连的网站不能出现在出口。均衡规则和精简规则让两个国内网站直连，全部走代理让它们也经代理链；其余网站在三个模板中都经代理链，本机地址都直连。
+测试为三个内置模板分别生成三份配置（SOCKS5 出口经 SS 前置节点，前置节点按域名填写）：Clash Verge 收到的 Clash 配置（`GEOSITE,cn`，数据目录放 `geosite.dat`）、mihomo 自己拉取时收到的 Clash 配置（域名列表，数据目录没有 `geosite.dat`）和 sing-box 配置。真实客户端按域名访问 `baidu.com`、`www.qq.com`、`www.eastmoney.com`、`google.com`、`www.youtube.com`、`chatgpt.com`、`telegram.org`、不在任何列表里的 `example.org`，以及 Telegram 的一个服务器地址和本机地址。出口是一个记录请求的 SOCKS5 服务。走代理的网站必须经前置节点到达出口（来源 127.0.0.2），并且出口收到的是域名而不是 IP；直连的网站不能出现在出口。均衡规则和精简规则让两个国内网站直连，全部走代理让它们也经代理链；`www.eastmoney.com` 不在「国内服务」分类里，在两份 Clash 配置中同样直连，在 sing-box 中经代理链；其余网站在三个模板中都经代理链，本机地址都直连。
 
-配置中的 DNS 设置保留，只把服务器换成测试的：国内的两个服务器换成本机的一个 DNS 服务器，它同时扮演运营商的 DNS（mihomo 的 `default-nameserver` 也指向它），把所有域名解析到本机的回显服务；国外的服务器换成只有出口能应答的地址（`192.0.2.53:53`），出口在 53 端口上像国外 DNS 一样应答。测试要求：走代理的网站（包括 `example.org`）从不出现在本机 DNS 中；直连的国内网站由本机 DNS 解析，从不发往国外；mihomo 为 `GEOIP,CN` 查询 `example.org` 时经前置节点发往国外（「全部走代理」不查，sing-box 不查）；前置节点的域名由本机 DNS 解析。去掉 `#节点选择`、去掉 `direct-nameserver`、让 `proxy-server-nameserver` 经代理，或让 sing-box 的 `default_domain_resolver` 指向国外服务器时，测试都会失败。测试不访问外网。
+配置中的 DNS 设置保留，只把服务器换成测试的：国内的两个服务器换成本机的一个 DNS 服务器，它同时扮演运营商的 DNS（mihomo 的 `default-nameserver` 也指向它），把所有域名解析到本机的回显服务；国外的服务器换成只有出口能应答的地址（`192.0.2.53:53`），出口在 53 端口上像国外 DNS 一样应答。测试要求：走代理的网站（包括 `example.org`）从不出现在本机 DNS 中；直连的国内网站由本机 DNS 解析，从不发往国外；mihomo 为 `GEOIP,CN` 查询 `example.org` 时经前置节点发往国外（「全部走代理」不查，sing-box 不查）；Clash Verge 的 `nameserver-policy` 也换成本机的 DNS 服务器；前置节点的域名由本机 DNS 解析。去掉 `#节点选择`、去掉 `direct-nameserver`、让 `proxy-server-nameserver` 经代理，或让 sing-box 的 `default_domain_resolver` 指向国外服务器时，测试都会失败。测试不访问外网。
 
-另外，三个内置模板和一个自建模板经预览接口生成的配置在断网环境中通过了 `mihomo -t`（数据目录中放有 IP 数据库，与 Clash Verge 相同）和 `sing-box check`；Clash 与 Surge 的规则逐条相同，sing-box 合并后的规则顺序与它们一致。带 DNS 设置后，三个内置模板的 Clash（含 `dns`）和 sing-box 配置同样在断网环境中通过了 `mihomo -t` 和 `sing-box check`；去掉 `route.default_domain_resolver` 时 sing-box 1.14.4 的检查失败。
+另外，三个内置模板和一个自建模板经预览接口生成的配置在断网环境中通过了 `mihomo -t`（数据目录中放有 IP 数据库，与 Clash Verge 相同）和 `sing-box check`；Clash 与 Surge 的规则逐条相同，sing-box 合并后的规则顺序与它们一致。带 DNS 设置后，三个内置模板的 Clash（含 `dns`）和 sing-box 配置同样在断网环境中通过了 `mihomo -t` 和 `sing-box check`；去掉 `route.default_domain_resolver` 时 sing-box 1.14.4 的检查失败。0.154.0 的三个内置模板，在只有一个和有两个直接连接节点的订阅中（都含 SOCKS5 经 SS 的代理链），Clash Verge、mihomo 和 Shadowrocket 各自收到的 Clash 配置，以及 sing-box 配置，都在断网环境中通过了 `mihomo -t`（Clash Verge 的数据目录另放 `geosite.dat`）和 `sing-box check`；`自动选择` 只出现在有两个直接连接节点的 Clash 和 Surge 配置中；Clash Verge 的配置在数据目录没有 `geosite.dat` 时检查失败，报 `can't initial GeoSite`。

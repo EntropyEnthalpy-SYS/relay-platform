@@ -586,6 +586,14 @@ pub fn china_networks() -> impl Iterator<Item = &'static str> {
         .lines()
         .filter(|line| !line.starts_with('#') && !line.is_empty())
 }
+/// Mainland China domains, matched with their subdomains, for mihomo clients
+/// without a bundled geosite.dat, from v2fly/domain-list-community; see
+/// `scripts/update_china_domains.py`.
+pub fn china_domains() -> impl Iterator<Item = &'static str> {
+    include_str!("china_domains.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+}
 
 /// Where a category or custom rule sends its traffic.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

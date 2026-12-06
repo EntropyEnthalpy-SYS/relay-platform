@@ -793,20 +793,21 @@ pub struct Rendered {
     /// Verge name the imported profile after it.
     #[serde(skip)]
     pub title: Option<String>,
-    /// The Clash profile's `dns` section; see [`Rendered::with_mihomo_dns`].
+    /// The routing `content` follows, for [`Rendered::for_client`].
     #[serde(skip)]
-    mihomo_dns: Option<String>,
+    routing: Routing,
 }
 impl Rendered {
-    /// The Clash profile with its `dns` section, for clients that
-    /// [`reads_mihomo_dns`] and for previews. Shadowrocket imports the same
-    /// profile but documents none of these keys, so it and every client not
-    /// known to run mihomo get the profile without the section, as before.
-    pub fn with_mihomo_dns(mut self) -> Self {
-        if let Some(dns) = self.mihomo_dns.take() {
-            self.content.push_str(&dns);
+    /// The profile as `client` gets it: a Clash profile for a mihomo client
+    /// also carries DNS settings and far more mainland China sites by name.
+    /// Shadowrocket imports the same format but documents neither, so it and
+    /// every client not known to run mihomo get `content` as rendered.
+    pub fn for_client(mut self, client: Client) -> Result<Self> {
+        if self.format == Format::Clash && client != Client::Other {
+            let plan = routing::plan(&self.routing, &self.entries);
+            self.content = clash(&self.entries, &plan, client)?;
         }
-        self
+        Ok(self)
     }
     /// Surge keeps a profile updated only while its first line names the URL
     /// it came from; other formats are refreshed by the client's own setting.
@@ -902,23 +903,65 @@ const ABROAD_DNS: [&str; 2] = ["1.1.1.1", "8.8.8.8"];
 fn doh(address: &str) -> String {
     format!("https://{address}/dns-query")
 }
-/// Whether the client fetching with `user_agent` runs mihomo and so reads
-/// the Clash profile's `dns` section: Clash Verge Rev (`clash-verge/v2.5.10`),
-/// FlClash (`FlClash/v0.9.5 clash-verge Platform/android`), Clash Meta for
-/// Android (`ClashMetaForAndroid/2.11.37.Meta`) and mihomo itself
-/// (`clash.meta/v1.19.34`). A client sending none of these, as Shadowrocket
-/// does, may read the section differently or run another core.
-pub fn reads_mihomo_dns(user_agent: &str) -> bool {
-    let agent = user_agent.to_ascii_lowercase();
-    [
-        "clash-verge",
-        "flclash",
-        "clashmetaforandroid",
-        "clash.meta",
-        "mihomo",
-    ]
-    .iter()
-    .any(|name| agent.contains(name))
+/// Who fetches a Clash profile, as far as its content depends on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Client {
+    /// Shadowrocket and every client not known to run mihomo.
+    Other,
+    /// A client known to run mihomo, which reads the profile's `dns`
+    /// section. `geosite`: it puts the geosite.dat it ships in the core's
+    /// directory before a profile loads, so a `GEOSITE` rule loads without
+    /// the download that fails the whole profile when it fails.
+    Mihomo { geosite: bool },
+}
+impl Client {
+    /// What Clash Verge gets, which the panel's previews show.
+    pub const CLASH_VERGE: Self = Self::Mihomo { geosite: true };
+    /// The client fetching with `user_agent`. Clients run mihomo when they
+    /// send Clash Verge Rev's `clash-verge/v2.5.10`, FlClash's
+    /// `FlClash/v0.9.5 clash-verge Platform/android`, Clash Meta for
+    /// Android's `ClashMetaForAndroid/2.11.37.Meta` or mihomo's own
+    /// `clash.meta/v1.19.34`. The three apps ship a geosite.dat and copy it
+    /// into the core's directory before a profile loads from the releases
+    /// below on. Clash Verge Rev 2.0.0 and 2.0.1 skip the copy on Linux, and
+    /// its 1.x versions share the agent with the original Clash Verge, which
+    /// could run a core without GEOSITE.
+    pub fn from_user_agent(user_agent: &str) -> Self {
+        let agent = user_agent.to_ascii_lowercase();
+        let mihomo = [
+            "clash-verge",
+            "flclash",
+            "clashmetaforandroid",
+            "clash.meta",
+            "mihomo",
+        ]
+        .iter()
+        .any(|name| agent.contains(name));
+        if !mihomo {
+            return Self::Other;
+        }
+        let geosite = [
+            ("clash-verge/v", (2, 0, 2)),
+            ("flclash/v", (0, 8, 9)),
+            ("clashmetaforandroid/", (2, 9, 0)),
+        ]
+        .into_iter()
+        .any(|(prefix, first)| {
+            agent
+                .strip_prefix(prefix)
+                .and_then(version)
+                .is_some_and(|version| version >= first)
+        });
+        Self::Mihomo { geosite }
+    }
+}
+/// The first three numbers of a version such as `2.4.3+autobuild.1122`.
+fn version(text: &str) -> Option<(u32, u32, u32)> {
+    let mut numbers = text.split('.').map(|part| {
+        let digits = part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        part[..digits].parse().ok()
+    });
+    Some((numbers.next()??, numbers.next()??, numbers.next()??))
 }
 /// The Clash profile's `dns` section, which only mihomo reads. Apps under
 /// Clash Verge's TUN mode get a placeholder address at once (`fake-ip`), so
@@ -927,8 +970,9 @@ pub fn reads_mihomo_dns(user_agent: &str) -> bool {
 /// uses the mainland servers, or to match `GEOIP,CN` for a site no rule
 /// lists, which asks the servers abroad through `main`. Naming the proxy
 /// servers' resolver also makes Clash Verge turn off its own DNS override
-/// for the profile.
-fn mihomo_dns(main: &str) -> Result<String> {
+/// for the profile. With `geosite`, names the client looks up itself in
+/// `geosite:cn` go to the mainland servers too.
+fn mihomo_dns(main: &str, geosite: bool) -> Result<String> {
     use serde_yaml::{Mapping, Value};
     fn list<T: Into<Value>>(items: impl IntoIterator<Item = T>) -> Value {
         Value::Sequence(items.into_iter().map(Into::into).collect())
@@ -939,8 +983,10 @@ fn mihomo_dns(main: &str) -> Result<String> {
         ("ipv6", Value::from(false)),
         ("enhanced-mode", Value::from("fake-ip")),
         ("fake-ip-range", Value::from("198.18.0.1/16")),
-        // Names that need their real address: the local network, and the
-        // ones Windows resolves to decide whether it is online.
+        // Names that need their real address: the local network, the ones
+        // Windows resolves to decide whether it is online, time servers,
+        // STUN servers, through which calls and games find a direct path,
+        // and QQ's sign-in helper on the device itself (127.0.0.1).
         (
             "fake-ip-filter",
             list([
@@ -948,6 +994,12 @@ fn mihomo_dns(main: &str) -> Result<String> {
                 "+.local",
                 "+.msftconnecttest.com",
                 "+.msftncsi.com",
+                "time.*.com",
+                "ntp.*.com",
+                "+.ntp.org",
+                "+.stun.*.*",
+                "+.stun.*.*.*",
+                "localhost.ptlogin2.qq.com",
             ]),
         ),
         (
@@ -959,12 +1011,17 @@ fn mihomo_dns(main: &str) -> Result<String> {
     ] {
         dns.insert(Value::from(key), value);
     }
+    if geosite {
+        let mut policy = Mapping::new();
+        policy.insert(Value::from("geosite:cn"), list(CHINA_DNS.map(doh)));
+        dns.insert(Value::from("nameserver-policy"), Value::Mapping(policy));
+    }
     let mut root = Mapping::new();
     root.insert(Value::from("dns"), Value::Mapping(dns));
     Ok(serde_yaml::to_string(&Value::Mapping(root))?)
 }
-/// The Clash profile, and its `dns` section for mihomo clients.
-fn clash(entries: &[Entry], plan: &Plan) -> Result<(String, String)> {
+/// The Clash profile as `client` gets it.
+fn clash(entries: &[Entry], plan: &Plan, client: Client) -> Result<String> {
     use serde_yaml::{Mapping, Value};
     let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
     let groups = Groups::new(&names, plan);
@@ -1057,7 +1114,18 @@ fn clash(entries: &[Entry], plan: &Plan) -> Result<(String, String)> {
         .map(|(matcher, target)| routing::line(matcher, policy(*target), "IP-CIDR"))
         .collect();
     if let Some(china) = plan.china {
-        rules.push(format!("GEOIP,CN,{}", policy(china)));
+        let china = policy(china);
+        // Far more mainland sites by name, for mihomo alone and before the
+        // address rule, which would look them up abroad: the client's own
+        // geosite.dat where it ships one, the inline list elsewhere.
+        match client {
+            Client::Mihomo { geosite: true } => rules.push(format!("GEOSITE,cn,{china}")),
+            Client::Mihomo { geosite: false } => rules.extend(
+                routing::china_domains().map(|domain| format!("DOMAIN-SUFFIX,{domain},{china}")),
+            ),
+            Client::Other => {}
+        }
+        rules.push(format!("GEOIP,CN,{china}"));
     }
     rules.push(format!("MATCH,{}", groups.main));
     let mut root = Mapping::new();
@@ -1069,10 +1137,11 @@ fn clash(entries: &[Entry], plan: &Plan) -> Result<(String, String)> {
         Value::from("rules"),
         Value::Sequence(rules.into_iter().map(Value::from).collect()),
     );
-    Ok((
-        serde_yaml::to_string(&Value::Mapping(root))?,
-        mihomo_dns(&groups.main)?,
-    ))
+    let mut profile = serde_yaml::to_string(&Value::Mapping(root))?;
+    if let Client::Mihomo { geosite } = client {
+        profile.push_str(&mihomo_dns(&groups.main, geosite)?);
+    }
+    Ok(profile)
 }
 fn surge(entries: &[Entry], plan: &Plan) -> Result<String> {
     let mut names = Vec::with_capacity(entries.len());
@@ -1495,7 +1564,6 @@ pub fn render(
     if matches!(format, Format::SingBox | Format::Clash | Format::Surge) {
         skipped.extend(plan.skipped.iter().cloned());
     }
-    let mut mihomo_dns = None;
     let content = match format {
         Format::SingBox => {
             let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
@@ -1528,11 +1596,7 @@ pub fn render(
                 sing_box_routing(&entries, &names, &groups, &plan, &mut outbounds)?
             }
         }
-        Format::Clash => {
-            let (profile, dns) = clash(&entries, &plan)?;
-            mihomo_dns = Some(dns);
-            profile
-        }
+        Format::Clash => clash(&entries, &plan, Client::Other)?,
         Format::Surge => surge(&entries, &plan)?,
         Format::V2ray => {
             let lines = entries.iter().map(uri).collect::<Result<Vec<_>>>()?;
@@ -1552,7 +1616,7 @@ pub fn render(
         format,
         usage: Usage::default(),
         title: None,
-        mihomo_dns,
+        routing: routing.clone(),
     })
 }
 /// The sing-box groups and route after the entries' outbounds, the same
@@ -2839,5 +2903,36 @@ mod tests {
         assert!(expiry(now(), 1).unwrap() > now());
         assert!(expiry(now(), 0).is_err());
         assert!(expiry(now(), MAX_EXPIRY_DAYS + 1).is_err());
+    }
+
+    #[test]
+    fn geosite_rules_go_only_to_clients_that_ship_the_database() {
+        let with = Client::Mihomo { geosite: true };
+        let without = Client::Mihomo { geosite: false };
+        for (agent, client) in [
+            ("clash-verge/v2.5.10", with),
+            ("clash-verge/v2.0.2", with),
+            ("clash-verge/v2.0.10", with),
+            ("clash-verge/v2.4.3+autobuild.1122.f2b8c1d", with),
+            ("FlClash/v0.9.5 clash-verge Platform/android", with),
+            ("FlClash/v0.8.33 clash-verge/v1.6.6 Platform/windows", with),
+            ("ClashMetaForAndroid/2.11.37.Meta", with),
+            ("ClashMetaForAndroid/2.9.0.Alpha", with),
+            // Linux builds of 2.0.0 and 2.0.1 left geosite.dat out.
+            ("clash-verge/v2.0.1", without),
+            ("clash-verge/v1.7.7", without),
+            ("clash-verge/unknown", without),
+            ("ClashMetaForAndroid/2.8.9.Meta", without),
+            // mihomo itself, and FlClash before 0.8.33.
+            ("clash.meta/v1.19.34", without),
+            ("clash.meta", without),
+            (
+                "Shadowrocket/2070 CFNetwork/1568.100.1 Darwin/24.0.0",
+                Client::Other,
+            ),
+            ("", Client::Other),
+        ] {
+            assert_eq!(Client::from_user_agent(agent), client, "{agent}");
+        }
     }
 }

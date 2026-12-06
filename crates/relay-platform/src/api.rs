@@ -3237,7 +3237,7 @@ async fn preview_routing(
             &routing,
             &[],
         )?
-        .with_mihomo_dns(),
+        .for_client(crate::subscription::Client::CLASH_VERGE)?,
     ))
 }
 async fn subscription(
@@ -3313,7 +3313,7 @@ async fn preview_subscription(
     Ok(Json(
         database(state.store, move |db| db.render_subscription(&actor, &id))
             .await?
-            .with_mihomo_dns(),
+            .for_client(crate::subscription::Client::CLASH_VERGE)?,
     ))
 }
 async fn public_subscription(
@@ -3339,13 +3339,14 @@ async fn public_subscription(
     if let Some(url) = url {
         rendered = rendered.with_update_url(&url);
     }
-    if headers
+    let client = headers
         .get(header::USER_AGENT)
         .and_then(|agent| agent.to_str().ok())
-        .is_some_and(crate::subscription::reads_mihomo_dns)
-    {
-        rendered = rendered.with_mihomo_dns();
-    }
+        .map_or(
+            crate::subscription::Client::Other,
+            crate::subscription::Client::from_user_agent,
+        );
+    rendered = rendered.for_client(client)?;
     let mut response = Response::new(Body::from(rendered.content));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
