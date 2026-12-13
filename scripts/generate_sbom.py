@@ -71,6 +71,8 @@ def generate(repo):
         bom['dependencies'].append({'ref':engine_ref})
         report += f"\n## Optional protocol engine\n\nsing-box {engine['version']} runs as a separate process. Source archive SHA-256: `{engine['source']['sha256']}`. {engine['license_notice']} Source, dependency declarations/checksums and licenses are in `third_party/sing-box/`. Go transitive dependencies are not expanded in this Cargo inventory. See `docs/PROTOCOL_GATEWAYS.md` for build and staging instructions.\n"
     report += '\n' + (repo / 'docs/THIRD_PARTY_NOTICES.md').read_text(encoding='utf-8')
+    # The distributable includes this report, not the vendored source tree.
+    report += '\n## russh license\n\n```text\n' + (repo / 'third_party/russh/LICENSE.txt').read_text(encoding='utf-8') + '\n```\n'
     return bom, report
 
 

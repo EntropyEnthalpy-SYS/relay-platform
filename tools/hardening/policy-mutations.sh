@@ -6,7 +6,8 @@ echo "Policy mutation copies and logs: $base"
 mutate() {
     name=$1 suite=$2 filter=$3 file=$4 edit=$5
     dir=$base/$name
-    mkdir "$dir"
+    mkdir -p "$dir/third_party"
+    cp -r third_party/russh "$dir/third_party/"
     cp -r Cargo.toml Cargo.lock crates web clippy.toml "$dir/"
     src=$dir/crates/relay-platform/src
     sed -i "$edit" "$src/$file.rs"

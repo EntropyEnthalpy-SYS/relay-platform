@@ -4,7 +4,8 @@ base=$(mktemp -d "${TMPDIR:-/tmp}/relay-mutations.XXXXXX")
 echo "Mutation logs and copies: $base"
 for n in tcp upstream socks ss canonical; do
     dir=$base/mut-$n
-    mkdir "$dir"
+    mkdir -p "$dir/third_party"
+    cp -r third_party/russh "$dir/third_party/"
     cp -r Cargo.toml Cargo.lock crates web clippy.toml "$dir/"
     src=$dir/crates/relay-platform/src
     suite=connections

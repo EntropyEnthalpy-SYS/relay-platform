@@ -1,0 +1,13 @@
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -318,7 +318,9 @@
+             if data.len() as u32 <= channel.sender_window_size {
+                 channel.sender_window_size -= data.len() as u32;
+             }
+-            if channel.sender_window_size < target / 2 {
++            // Relay modification: return credit after consuming over one eighth
++            // so the peer can keep sending while the adjustment is in flight.
++            if channel.sender_window_size < target - target / 8 {
+                 debug!(
+                     "sender_window_size {:?}, target {:?}",
+                     channel.sender_window_size, target

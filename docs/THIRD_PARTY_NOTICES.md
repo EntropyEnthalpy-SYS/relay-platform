@@ -1,3 +1,7 @@
+## Patched russh (0.155.0)
+
+Relay bundles [russh 0.65.1](https://crates.io/crates/russh/0.65.1) under Apache-2.0. Copyright 2016 Pierre-Étienne Meunier and other upstream contributors. Relay modified `src/session.rs` to send channel window adjustments earlier without increasing the window. The original crate, modified source, patch and [upstream license](https://github.com/warp-tech/russh/blob/b33092aad1e51c66258a12e8b83fc473a68d9d34/LICENSE.txt) are in `third_party/russh/`.
+
 ## Optional Relay SS compatibility client (0.119.0)
 
 A separately named patched client is built from the already bundled sing-box 1.14.4 source and pinned sing-shadowsocks2 revision `a69d1086332b`. The dependency source, original GPL-3.0-or-later license, exact half-close patch and checksums are in `third_party/relay-ss-client/`. `scripts/build_ss_compat_client.py` preserves source and license files in its output. This client is optional; the native Relay SS exit does not load it. See [the compatibility guide](SS_COMPATIBILITY_0.119.0_EN.md).
