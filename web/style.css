@@ -1231,6 +1231,13 @@ body[data-overview-layout="workspace"] .globe-list { max-height: 310px; }
   .log-text { flex-basis: 100%; }
   .diagnostics-board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.whole-paths { margin: 16px 0; padding: 8px 16px; border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.whole-paths label { flex-direction: row; align-items: baseline; gap: 10px; padding: 9px 0; margin: 0; cursor: pointer; overflow-wrap: anywhere; }
+.sheet .path-summary { margin: 12px 0; padding: 16px; overflow-wrap: anywhere; }
+.sheet .path-summary .badge { margin-right: 8px; }
+.whole-paths label + label { border-top: 1px solid var(--line); }
+.whole-paths label:has(:checked) { color: var(--text); font-weight: 600; }
+.whole-paths input { flex: none; }
 .chain-members, .chain-layers { margin: 0; padding-left: 18px; }
 .chain-members > li + li, .chain-layers > li + li { margin-top: 4px; }
 .chain-members .badge { margin-left: 6px; }

@@ -298,6 +298,7 @@ const press = node => node.action();
   // Use a saved chain: entries exclude chain members and other tenants; the plan is reviewed in
   // the usual preview and published through apply with the plan's revisions.
   await context.useChain('c1');
+  assert.equal(field('whole_paths'), undefined);
   assert.deepEqual(field('chain').children.map(o => o.value), ['c1', 'c2'], 'disabled chains are not offered');
   assert.deepEqual(field('entry_node_id').children.map(o => o.value), ['e', 'b2']);
   assert.equal(field('entry_node_id').value, 'e');
@@ -322,6 +323,34 @@ const press = node => node.action();
   field('name').value = 'Fast'; field('target').value = 'db.example:5432'; field('owner').value = 'other-user';
   await send();
   assert.deepEqual(last('/chains/c2/plan').body, { entry_node_id: 'a1', name: 'Fast', protocol: 'tcp', target: 'db.example:5432', entry_port: null, owner_id: 'other-user' });
+
+  context.state.actor.role = 'system_admin';
+  await context.useChain('c1');
+  assert.ok(!field('whole_paths').checked);
+  field('whole_paths').checked = true; await field('whole_paths').fire('change');
+  assert.ok(field('protocol').disabled && field('protocol').value === 'tcp');
+  assert.ok(!field('skip-0-2').checked);
+  field('skip-0-2').checked = true;
+  field('name').value = 'Web'; field('target').value = body.target;
+  translated(form, 'path options');
+  plan.path_routing = { target: body.target, connections_per_minute: 180, paths: [
+    { id: 'one', nodes: ['e', 'a1', 'b1'], skipped_layers: [] },
+    { id: 'two', nodes: ['e', 'a2', 'b1'], skipped_layers: [] },
+    { id: 'direct', nodes: ['e', 'b1'], skipped_layers: [1] },
+  ] };
+  await send();
+  const routing = { optional_layers: [1], skip_edges: [{ from: 0, to: 2 }] };
+  assert.deepEqual(last('/chains/c1/plan').body.path_routing, routing);
+  translated(dialog, 'path approvals');
+  assert.ok(dialog.text().includes('180'));
+  const publish = button(dialog, translate('发布这些变更'));
+  for (const input of dialog.all().filter(n => n.type === 'checkbox')) {
+    assert.ok(publish.disabled);
+    input.checked = true; await input.fire('change');
+  }
+  assert.ok(!publish.disabled);
+  await press(publish);
+  assert.deepEqual(last('/chains/c1/apply').body.path_routing, { ...routing, confirmed_paths: ['one', 'two', 'direct'] });
 
   // New forwarding offers the saved chains next to the guided recipes.
   context.useChain = async () => { usedChain = true; };
