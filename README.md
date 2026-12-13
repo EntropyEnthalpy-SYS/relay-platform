@@ -214,7 +214,7 @@ GitHub 开发、自动测试、版本发布与更新流程见 [GitHub workflow g
 
 ## 构建和验证
 
-本次构建环境为 macOS arm64、Rust/Cargo 1.99.1。包声明最低 Rust 1.89；其他工具链和 Linux 实机尚待验证。构建需要 C 编译器和 libclang，用于 SQLite Session 扩展的构建期绑定生成；运行程序不需要 libclang。Node 只用于检查浏览器脚本，Web 资源无需 npm 构建。测试还需要 Python 3，以及 PATH 中的 OpenSSL 或 LibreSSL（只在临时目录生成测试证书）。
+最低 Rust 1.91，建议使用与 CI 相同的 Rust/Cargo 1.99.1。为避开 `heapless` 0.8 的 [RustSec 公告](https://github.com/RustSec/advisory-db/tree/9af89d8/crates/heapless)，项目使用 `heapless` 0.9.4 和要求 Rust 1.91 的 `smoltcp` 0.14.0。构建需要 C 编译器和 libclang，用于 SQLite Session 扩展的构建期绑定生成；运行程序不需要 libclang。Node 只用于检查浏览器脚本，Web 资源无需 npm 构建。测试还需要 Python 3，以及 PATH 中的 OpenSSL 或 LibreSSL（只在临时目录生成测试证书）。
 
 ```sh
 cargo build --locked --release

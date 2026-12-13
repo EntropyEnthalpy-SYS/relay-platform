@@ -4,6 +4,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 
 | Package | Version | Declared license | Upstream |
 |---|---|---|---|
+| aead | 0.5.2 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
 | aead | 0.6.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
 | aes | 0.9.3 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/block-ciphers) |
 | aes-gcm | 0.11.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/AEADs) |
@@ -29,6 +30,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | base64ct | 1.8.3 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | bcrypt-pbkdf | 0.11.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/password-hashes) |
 | bindgen | 0.72.1 | BSD-3-Clause | [Source](https://github.com/rust-lang/rust-bindgen) |
+| bitflags | 1.3.2 | MIT/Apache-2.0 | [Source](https://github.com/bitflags/bitflags) |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | [Source](https://github.com/bitflags/bitflags) |
 | blake2 | 0.10.6 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/hashes) |
 | blake2 | 0.11.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/hashes) |
@@ -37,6 +39,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | block-buffer | 0.12.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/utils) |
 | block-padding | 0.4.2 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/utils) |
 | blowfish | 0.10.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/block-ciphers) |
+| boringtun | 0.7.1 | BSD-3-Clause | [Source](https://github.com/cloudflare/boringtun) |
 | bumpalo | 3.20.3 | MIT OR Apache-2.0 | [Source](https://github.com/fitzgen/bumpalo) |
 | byteorder | 1.5.0 | Unlicense OR MIT | [Source](https://github.com/BurntSushi/byteorder) |
 | bytes | 1.12.1 | MIT | [Source](https://github.com/tokio-rs/bytes) |
@@ -46,8 +49,11 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/cfg-if) |
 | cfg_aliases | 0.2.2 | MIT | [Source](https://github.com/katharostech/cfg_aliases) |
 | chacha20 | 0.10.2 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/stream-ciphers) |
+| chacha20 | 0.9.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/stream-ciphers) |
+| chacha20poly1305 | 0.10.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/AEADs/tree/master/chacha20poly1305) |
 | chacha20poly1305 | 0.11.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/AEADs) |
 | chrono | 0.4.45 | MIT OR Apache-2.0 | [Source](https://github.com/chronotope/chrono) |
+| cipher | 0.4.4 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
 | cipher | 0.5.2 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
 | clang-sys | 1.9.1 | Apache-2.0 | [Source](https://github.com/KyleMayes/clang-sys) |
 | clap | 4.6.7 | MIT OR Apache-2.0 | [Source](https://github.com/clap-rs/clap) |
@@ -79,6 +85,9 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | curve25519-dalek | 5.0.0 | BSD-3-Clause | [Source](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) |
 | curve25519-dalek-derive | 0.1.1 | MIT/Apache-2.0 | [Source](https://github.com/dalek-cryptography/curve25519-dalek) |
 | data-encoding | 2.11.1 | MIT | [Source](https://github.com/ia0/data-encoding) |
+| defmt | 1.2.0 | MIT OR Apache-2.0 | [Source](https://github.com/knurling-rs/defmt) |
+| defmt-macros | 1.2.0 | MIT OR Apache-2.0 | [Source](https://github.com/knurling-rs/defmt) |
+| defmt-parser | 1.1.0 | MIT OR Apache-2.0 | [Source](https://github.com/knurling-rs/defmt) |
 | delegate | 0.13.5 | MIT OR Apache-2.0 | [Source](https://github.com/kobzol/rust-delegate) |
 | der | 0.8.3 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | des | 0.9.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/block-ciphers) |
@@ -122,9 +131,11 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | glob | 0.3.4 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/glob) |
 | group | 0.14.0 | MIT/Apache-2.0 | [Source](https://github.com/zkcrypto/group) |
 | h2 | 0.4.20 | MIT | [Source](https://github.com/hyperium/h2) |
+| hash32 | 0.3.1 | MIT OR Apache-2.0 | [Source](https://github.com/japaric/hash32) |
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/hashbrown) |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/hashbrown) |
 | hashlink | 0.12.2 | MIT OR Apache-2.0 | [Source](https://github.com/djc/hashlink) |
+| heapless | 0.9.4 | MIT OR Apache-2.0 | [Source](https://github.com/rust-embedded/heapless) |
 | heck | 0.5.0 | MIT OR Apache-2.0 | [Source](https://github.com/withoutboats/heck) |
 | hex | 0.4.3 | MIT OR Apache-2.0 | [Source](https://github.com/KokaKiwi/rust-hex) |
 | hex-literal | 1.1.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/utils) |
@@ -132,6 +143,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | hickory-proto | 0.26.3 | MIT OR Apache-2.0 | [Source](https://github.com/hickory-dns/hickory-dns) |
 | hickory-resolver | 0.26.3 | MIT OR Apache-2.0 | [Source](https://github.com/hickory-dns/hickory-dns) |
 | hkdf | 0.13.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/KDFs/) |
+| hmac | 0.12.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/MACs) |
 | hmac | 0.13.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/MACs) |
 | http | 1.5.0 | MIT OR Apache-2.0 | [Source](https://github.com/hyperium/http) |
 | http-body | 1.1.0 | MIT | [Source](https://github.com/hyperium/http-body) |
@@ -155,7 +167,11 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | idna_adapter | 1.2.2 | Apache-2.0 OR MIT | [Source](https://github.com/hsivonen/idna_adapter) |
 | if-addrs | 0.15.0 | MIT OR BSD-3-Clause | [Source](https://github.com/messense/if-addrs) |
 | indexmap | 2.14.2 | Apache-2.0 OR MIT | [Source](https://github.com/indexmap-rs/indexmap) |
+| inout | 0.1.4 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/utils) |
 | inout | 0.2.5 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/utils) |
+| ip_network | 0.4.1 | BSD-2-Clause | [Source](https://github.com/JakubOnderka/ip_network) |
+| ip_network_table | 0.2.0 | BSD-2-Clause | [Source](https://github.com/JakubOnderka/ip_network_table) |
+| ip_network_table-deps-treebitmap | 0.5.0 | MIT | [Source](https://github.com/JakubOnderka/treebitmap) |
 | ipconfig | 0.3.4 | MIT/Apache-2.0 | [Source](https://github.com/liranringel/ipconfig) |
 | ipnet | 2.12.2 | MIT OR Apache-2.0 | [Source](https://github.com/krisprice/ipnet) |
 | is_terminal_polyfill | 1.70.2 | MIT OR Apache-2.0 | [Source](https://github.com/polyfill-rs/is_terminal_polyfill) |
@@ -178,6 +194,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | lock_api | 0.4.14 | MIT OR Apache-2.0 | [Source](https://github.com/Amanieu/parking_lot) |
 | log | 0.4.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/log) |
 | lru-slab | 0.1.3 | MIT OR Apache-2.0 OR Zlib | [Source](https://github.com/Ralith/lru-slab) |
+| managed | 0.8.0 | 0BSD | [Source](https://github.com/m-labs/rust-managed.git) |
 | matchers | 0.2.0 | MIT | [Source](https://github.com/hawkw/matchers) |
 | matchit | 0.8.4 | MIT AND BSD-3-Clause | [Source](https://github.com/ibraheemdev/matchit) |
 | md-5 | 0.11.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/hashes) |
@@ -200,6 +217,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | num-traits | 0.2.19 | MIT OR Apache-2.0 | [Source](https://github.com/rust-num/num-traits) |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 | [Source](https://github.com/matklad/once_cell) |
 | once_cell_polyfill | 1.70.2 | MIT OR Apache-2.0 | [Source](https://github.com/polyfill-rs/once_cell_polyfill) |
+| opaque-debug | 0.3.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/utils) |
 | p256 | 0.14.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/elliptic-curves) |
 | p384 | 0.14.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/elliptic-curves) |
 | p521 | 0.14.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/elliptic-curves) |
@@ -217,6 +235,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | pkcs5 | 0.8.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | pkcs8 | 0.11.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/pkg-config-rs) |
+| poly1305 | 0.8.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/universal-hashes) |
 | poly1305 | 0.9.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/universal-hashes) |
 | polyval | 0.7.3 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/universal-hashes) |
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT | [Source](https://github.com/taiki-e/portable-atomic) |
@@ -289,6 +308,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 | [Source](https://github.com/rusticstuff/simdutf8) |
 | slab | 0.4.12 | MIT | [Source](https://github.com/tokio-rs/slab) |
 | smallvec | 1.16.4 | MIT OR Apache-2.0 | [Source](https://github.com/servo/rust-smallvec) |
+| smoltcp | 0.14.0 | 0BSD | [Source](https://github.com/smoltcp-rs/smoltcp.git) |
 | socket2 | 0.6.5 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/socket2) |
 | spki | 0.8.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | sponge-cursor | 0.1.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/utils) |
@@ -330,6 +350,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | tungstenite | 0.30.0 | MIT OR Apache-2.0 | [Source](https://github.com/snapview/tungstenite-rs) |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | [Source](https://github.com/paholg/typenum) |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | [Source](https://github.com/dtolnay/unicode-ident) |
+| universal-hash | 0.5.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
 | universal-hash | 0.6.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
 | unsafe-libyaml | 0.2.11 | MIT | [Source](https://github.com/dtolnay/unsafe-libyaml) |
 | untrusted | 0.9.0 | ISC | [Source](https://github.com/briansmith/untrusted) |
@@ -395,6 +416,106 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 ## Optional protocol engine
 
 sing-box 1.14.4 runs as a separate process. Source archive SHA-256: `0958ccd23b1ea9a141d715d15478b1e040fd04bcca19d8ff5529636b1b753e18`. GPL-3.0-or-later; upstream also prohibits derivative naming/association without permission. Preserve LICENSE. Source, dependency declarations/checksums and licenses are in `third_party/sing-box/`. Go transitive dependencies are not expanded in this Cargo inventory. See `docs/PROTOCOL_GATEWAYS.md` for build and staging instructions.
+
+## WireGuard egress dependencies
+
+### [BoringTun 0.7.1](https://github.com/cloudflare/boringtun/blob/051c9d47dc9c5cb36e461b7d36dcd673820dc98b/LICENSE.md) (BSD-3-Clause)
+
+```text
+Copyright (c) 2019 Cloudflare, Inc. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+    2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+    3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### ip_network 0.4.1 and ip_network_table 0.2.0 (BSD-2-Clause)
+
+```text
+Copyright (c) 2017, Jakub Onderka
+Copyright (c) 2018, Jakub Onderka
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### smoltcp 0.14.0 and managed 0.8.0 (0BSD)
+
+```text
+Copyright (C) smoltcp contributors
+Copyright (C) 2017 whitequark@whitequark.org
+
+Permission to use, copy, modify, and/or distribute this software for
+any purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
+OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
+### MIT terms for the following components
+
+```text
+aead 0.5.2: Copyright (c) 2019 The RustCrypto Project Developers
+            Copyright (c) 2019 MobileCoin, LLC
+bitflags 1.3.2: Copyright (c) 2014 The Rust Project Developers
+chacha20 0.9.1: Copyright (c) 2019-2023 The RustCrypto Project Developers
+chacha20poly1305 0.10.1: Copyright (c) 2019 The RustCrypto Project Developers
+cipher 0.4.4: Copyright (c) 2016-2020 RustCrypto Developers
+defmt 1.2.0, defmt-macros 1.2.0, defmt-parser 1.1.0: Copyright (c) Ferrous Systems
+hash32 0.3.1: Copyright (c) 2018 Jorge Aparicio
+heapless 0.9.4: Copyright (c) 2017 Jorge Aparicio
+hmac 0.12.1: Copyright (c) 2017 Artyom Pavlov
+inout 0.1.4: Copyright (c) 2022 The RustCrypto Project Developers
+             Copyright (c) 2022 Artyom Pavlov
+ip_network_table-deps-treebitmap 0.5.0: Copyright (c) 2016 Hroi Sigurdsson
+opaque-debug 0.3.1: Copyright (c) 2018-2024 The RustCrypto Project Developers
+poly1305 0.8.0: Copyright (c) 2015-2019 RustCrypto Developers
+universal-hash 0.5.1: Copyright (c) 2019-2020 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
 
 ## Patched russh (0.155.0)
 

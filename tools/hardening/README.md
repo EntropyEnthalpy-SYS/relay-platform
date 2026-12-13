@@ -22,6 +22,17 @@ unshare -Urn sh -ec 'ip link set lo up; python3 tools/hardening/inc1a-probe.py -
 
 `upgrade.py` uses the same local URL for baseline, upgrade and rollback to compare Surge headers too. It checks every byte of 15 responses after upgrading 0.154.0 and after each rollback. It reports differences on upgrade from 0.151.0, which predates routing templates and subscription DNS. `mutations.sh` uses temporary copies, requires the named Q6 tests to fail, and prints the location of the logs. The address probe runs with no external interfaces, uses a private mount namespace for DNS and removes its temporary working directory. Check `summary.json` for the split between refusals with and without a record, and `results.jsonl` for the individual observations. Do not publish process logs.
 
+## WireGuard exit prototype
+
+Linux only, with kernel WireGuard, `wg`, `ip`, `tc` (netem), util-linux and Python 3.12 or newer. Build once before going offline. Run from the repository root:
+
+```sh
+cargo test --locked --lib wireguard_egress
+unshare -Urn python3 tools/hardening/wireguard-egress.py
+```
+
+The script requires an empty network namespace. It places the kernel client and echo target in two additional namespaces. The target addresses exist only on this isolated link. It checks source addresses and payloads for TCP and UDP over both IP families, resets the kernel peer ten times, then drops all outer traffic for 30 seconds and tests recovery without touching the peers. The private key goes to `wg` over stdin. The fixture does not test a production listener or measure throughput.
+
 ## SSH throughput
 
 Use a release binary. The following compares plain TCP and OpenSSH `-L` with each allowed cipher. The second and third runs add 7 ms in each direction on the client leg only. The last run shares one SSH connection across four independent transfers. Keep the `tc` commands inside `unshare` so they cannot affect the host.

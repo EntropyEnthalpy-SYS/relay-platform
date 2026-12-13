@@ -32,6 +32,10 @@ serde_yaml = "0.9"
 sha2 = "0.10"
 subtle = "2.6"
 x25519-dalek = "=2.0.1"
+boringtun = { version = "=0.7.1", default-features = false }
+smoltcp = { version = "=0.14.0", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-udp"] }
+# Pin smoltcp's heapless dependency above the RustSec 2026-0574 through 0582 fixes.
+heapless = { version = "=0.9.4", default-features = false }
 lettre = { version = "=0.11.23", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "webpki-roots"] }
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
