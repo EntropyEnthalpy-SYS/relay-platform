@@ -329,22 +329,30 @@ Create a rule on the new node in **Forwarding rules**. Then open the rule's port
 
 ## Upgrading to a new version
 
-1. Build and sign the new version on the build machine ([step 2](#2-build-and-sign-a-release-package), same signing key), then copy the new package to each server's `/root/relay-install`.
-2. Upgrade the **panel first:**
+1. Build and sign the new version on the build machine ([step 2](#2-build-and-sign-a-release-package), same signing key), then copy the new package and the new version's `scripts/` folder to each server's `/root/relay-install` ([step 3](#3-copy-the-files-to-the-panel-server)). Keep a copy of the old package and the old `scripts/` folder.
+2. Upgrade the **panel first.** Stop it, back it up as in [Backups](#backups), and check the new package before installing it:
 
    ```sh
    cd /root/relay-install; V=0.142.0
    python3 scripts/relay_deploy.py stop --role controller
+   umask 077; install -d -m 700 /root/relay-backups
+   tar -C /var/lib/relay-platform -czf /root/relay-backups/controller-before-$V.tar.gz controller
+   python3 scripts/relay_deploy.py preflight --role controller --config controller.json \
+     --bundle relay-linux-$V.tar.gz --trusted-key signing-public.pem
    python3 scripts/relay_deploy.py install --role controller --config controller.json \
      --bundle relay-linux-$V.tar.gz --trusted-key signing-public.pem
    python3 scripts/relay_deploy.py start --role controller
    ```
 
-3. **Then each node**, with the same commands using `--role agent --config agent.json`. Leave out the token; a node keeps its identity across upgrades.
+   Preflight must show `"ready": true`. From 0.155.0, also check its `trusted_proxies`, as in [step 4](#4-install-the-panel). When preflight is not ready, `install` refuses to run and `start` brings back the old panel; fix the listed errors and try again.
+
+3. **Then each node**, with `stop`, `preflight`, `install` and `start` using `--role agent --config agent.json`. Leave out the token; a node keeps its identity across upgrades.
 
 While a node is stopped, its rules don't forward traffic, so upgrade nodes one at a time. While the panel is stopped, nodes in Availability-first mode keep forwarding with their last configuration.
 
 If the new version misbehaves, go back to the previous version with `stop`, then `python3 scripts/relay_deploy.py rollback --role controller` (or `--role agent`), then `start`. Rollback changes only the program, not the data. See [Linux deployment, upgrades and rollback](LINUX_DEPLOYMENT.md) for the full rules.
+
+**From 0.155.0 on, keep using the newest `scripts/`.** The 0.155.0 installer can record settings that older installers do not know, such as `trusted_proxies`. After upgrading to 0.155.0, run every later `install`, `status`, `stop`, `start`, `rollback` and upgrade with the `scripts/` folder of 0.155.0 or newer; an older installer stops with `unknown controller setting`. To go back further than the previous program, install the older package with the newer scripts; older programs ignore the trust setting. Keep a copy of the newest `scripts/` with your packages.
 
 Check a role at any time with `python3 scripts/relay_deploy.py status --role controller` or `systemctl status relay-platform-controller`.
 
