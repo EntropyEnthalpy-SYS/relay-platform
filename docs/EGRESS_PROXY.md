@@ -15,9 +15,10 @@
 - SOCKS5（`inbound_socks5`）
 - HTTP CONNECT（`inbound_http_connect`）
 - HTTP/2 CONNECT（`inbound_http2_connect`）
+- SSH（`inbound_ssh`）
 - Shadowsocks（`inbound_shadowsocks`）
 
-这四种入口建立目的地连接时都走同一条拨号路径：没有出口代理时直接连接，有出口代理时经上游连接。普通端口转发、协议网关和反向隧道公网端的目标由配置决定，不能设置出口代理（400：`an egress proxy applies only to rules whose clients choose the destination: a SOCKS5, HTTP CONNECT, HTTP/2 CONNECT or Shadowsocks inbound`）。
+这五种入口建立目的地连接时都走同一条拨号路径：没有出口代理时直接连接，有出口代理时经上游连接。普通端口转发、协议网关和反向隧道公网端的目标由配置决定，不能设置出口代理（400：`an egress proxy applies only to rules whose clients choose the destination: a SOCKS5, HTTP CONNECT, HTTP/2 CONNECT, SSH or Shadowsocks inbound`）。
 
 ## 字段
 

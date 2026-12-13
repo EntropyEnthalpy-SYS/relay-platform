@@ -6,7 +6,9 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 |---|---|---|---|
 | aead | 0.6.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
 | aes | 0.9.3 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/block-ciphers) |
+| aes-gcm | 0.11.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/AEADs) |
 | aho-corasick | 1.1.5 | Unlicense OR MIT | [Source](https://github.com/BurntSushi/aho-corasick) |
+| android_system_properties | 0.1.6 | MIT OR Apache-2.0 | [Source](https://github.com/nical/android_system_properties) |
 | anstream | 1.0.0 | MIT OR Apache-2.0 | [Source](https://github.com/rust-cli/anstyle.git) |
 | anstyle | 1.0.14 | MIT OR Apache-2.0 | [Source](https://github.com/rust-cli/anstyle.git) |
 | anstyle-parse | 1.0.0 | MIT OR Apache-2.0 | [Source](https://github.com/rust-cli/anstyle.git) |
@@ -14,29 +16,38 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | anstyle-wincon | 3.0.11 | MIT OR Apache-2.0 | [Source](https://github.com/rust-cli/anstyle.git) |
 | anyhow | 1.0.104 | MIT OR Apache-2.0 | [Source](https://github.com/dtolnay/anyhow) |
 | argon2 | 0.5.3 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/password-hashes/tree/master/argon2) |
+| argon2 | 0.6.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/password-hashes) |
 | arrayvec | 0.7.8 | MIT OR Apache-2.0 | [Source](https://github.com/bluss/arrayvec) |
 | async-trait | 0.1.92 | MIT OR Apache-2.0 | [Source](https://github.com/dtolnay/async-trait) |
 | atomic-waker | 1.1.2 | Apache-2.0 OR MIT | [Source](https://github.com/smol-rs/atomic-waker) |
 | autocfg | 1.5.1 | Apache-2.0 OR MIT | [Source](https://github.com/cuviper/autocfg) |
 | axum | 0.8.9 | MIT | [Source](https://github.com/tokio-rs/axum) |
 | axum-core | 0.5.6 | MIT | [Source](https://github.com/tokio-rs/axum) |
+| base16ct | 1.0.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | base64 | 0.22.1 | MIT OR Apache-2.0 | [Source](https://github.com/marshallpierce/rust-base64) |
 | base64 | 0.23.1 | MIT OR Apache-2.0 | [Source](https://github.com/marshallpierce/rust-base64) |
 | base64ct | 1.8.3 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
+| bcrypt-pbkdf | 0.11.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/password-hashes) |
 | bindgen | 0.72.1 | BSD-3-Clause | [Source](https://github.com/rust-lang/rust-bindgen) |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | [Source](https://github.com/bitflags/bitflags) |
 | blake2 | 0.10.6 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/hashes) |
+| blake2 | 0.11.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/hashes) |
 | blake3 | 1.8.7 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | [Source](https://github.com/BLAKE3-team/BLAKE3) |
 | block-buffer | 0.10.4 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/utils) |
 | block-buffer | 0.12.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/utils) |
+| block-padding | 0.4.2 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/utils) |
+| blowfish | 0.10.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/block-ciphers) |
 | bumpalo | 3.20.3 | MIT OR Apache-2.0 | [Source](https://github.com/fitzgen/bumpalo) |
+| byteorder | 1.5.0 | Unlicense OR MIT | [Source](https://github.com/BurntSushi/byteorder) |
 | bytes | 1.12.1 | MIT | [Source](https://github.com/tokio-rs/bytes) |
+| cbc | 0.2.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/block-modes) |
 | cc | 1.10.0 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/cc-rs) |
 | cexpr | 0.6.0 | Apache-2.0/MIT | [Source](https://github.com/jethrogb/rust-cexpr) |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/cfg-if) |
 | cfg_aliases | 0.2.2 | MIT | [Source](https://github.com/katharostech/cfg_aliases) |
 | chacha20 | 0.10.2 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/stream-ciphers) |
 | chacha20poly1305 | 0.11.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/AEADs) |
+| chrono | 0.4.45 | MIT OR Apache-2.0 | [Source](https://github.com/chronotope/chrono) |
 | cipher | 0.5.2 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
 | clang-sys | 1.9.1 | Apache-2.0 | [Source](https://github.com/KyleMayes/clang-sys) |
 | clap | 4.6.7 | MIT OR Apache-2.0 | [Source](https://github.com/clap-rs/clap) |
@@ -58,47 +69,70 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | crossbeam-channel | 0.5.17 | MIT OR Apache-2.0 | [Source](https://github.com/crossbeam-rs/crossbeam) |
 | crossbeam-epoch | 0.9.21 | MIT OR Apache-2.0 | [Source](https://github.com/crossbeam-rs/crossbeam) |
 | crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 | [Source](https://github.com/crossbeam-rs/crossbeam) |
+| crypto-bigint | 0.7.11 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/crypto-bigint) |
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
 | crypto-common | 0.2.2 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
-| ctutils | 0.4.6 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/utils) |
+| crypto-primes | 0.7.2 | Apache-2.0 OR MIT | [Source](https://github.com/entropyxyz/crypto-primes) |
+| ctr | 0.10.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/block-modes) |
+| ctutils | 0.4.8 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/utils) |
 | curve25519-dalek | 4.1.3 | BSD-3-Clause | [Source](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) |
+| curve25519-dalek | 5.0.0 | BSD-3-Clause | [Source](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) |
 | curve25519-dalek-derive | 0.1.1 | MIT/Apache-2.0 | [Source](https://github.com/dalek-cryptography/curve25519-dalek) |
 | data-encoding | 2.11.1 | MIT | [Source](https://github.com/ia0/data-encoding) |
+| delegate | 0.13.5 | MIT OR Apache-2.0 | [Source](https://github.com/kobzol/rust-delegate) |
+| der | 0.8.3 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
+| des | 0.9.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/block-ciphers) |
 | digest | 0.10.7 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
 | digest | 0.11.3 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
 | displaydoc | 0.2.7 | MIT OR Apache-2.0 | [Source](https://github.com/yaahc/displaydoc) |
+| ecdsa | 0.17.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/signatures) |
+| ed25519 | 3.0.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/signatures) |
+| ed25519-dalek | 3.0.0 | BSD-3-Clause | [Source](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek) |
 | either | 1.19.0 | MIT OR Apache-2.0 | [Source](https://github.com/rayon-rs/either) |
+| elliptic-curve | 0.14.3 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/traits) |
 | email-encoding | 0.4.2 | MIT OR Apache-2.0 | [Source](https://github.com/lettre/email-encoding) |
 | email_address | 0.2.9 | MIT | [Source](https://github.com/johnstonskj/rust-email_address.git) |
+| enum_dispatch | 0.3.13 | MIT OR Apache-2.0 | [Source](https://gitlab.com/antonok/enum_dispatch) |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT | [Source](https://github.com/indexmap-rs/equivalent) |
 | errno | 0.3.14 | MIT OR Apache-2.0 | [Source](https://github.com/lambda-fairy/rust-errno) |
 | fallible-iterator | 0.3.0 | MIT/Apache-2.0 | [Source](https://github.com/sfackler/rust-fallible-iterator) |
 | fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 | [Source](https://github.com/sfackler/fallible-streaming-iterator) |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT | [Source](https://github.com/smol-rs/fastrand) |
+| ff | 0.14.0 | MIT/Apache-2.0 | [Source](https://github.com/zkcrypto/ff) |
 | fiat-crypto | 0.2.9 | MIT OR Apache-2.0 OR BSD-1-Clause | [Source](https://github.com/mit-plv/fiat-crypto) |
+| fiat-crypto | 0.3.0 | MIT OR Apache-2.0 OR BSD-1-Clause | [Source](https://github.com/mit-plv/fiat-crypto) |
 | find-msvc-tools | 0.1.15 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/cc-rs) |
 | fnv | 1.0.7 | Apache-2.0 / MIT | [Source](https://github.com/servo/rust-fnv) |
 | foldhash | 0.2.0 | Zlib | [Source](https://github.com/orlp/foldhash) |
 | form_urlencoded | 1.2.2 | MIT OR Apache-2.0 | [Source](https://github.com/servo/rust-url) |
+| futures | 0.3.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/futures-rs) |
 | futures-channel | 0.3.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/futures-rs) |
 | futures-core | 0.3.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/futures-rs) |
+| futures-executor | 0.3.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/futures-rs) |
 | futures-io | 0.3.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/futures-rs) |
 | futures-macro | 0.3.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/futures-rs) |
 | futures-sink | 0.3.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/futures-rs) |
 | futures-task | 0.3.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/futures-rs) |
 | futures-util | 0.3.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/futures-rs) |
 | generic-array | 0.14.7 | MIT | [Source](https://github.com/fizyk20/generic-array.git) |
+| generic-array | 1.4.5 | MIT | [Source](https://github.com/fizyk20/generic-array.git) |
 | getrandom | 0.2.17 | MIT OR Apache-2.0 | [Source](https://github.com/rust-random/getrandom) |
 | getrandom | 0.4.3 | MIT OR Apache-2.0 | [Source](https://github.com/rust-random/getrandom) |
+| ghash | 0.6.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/universal-hashes) |
 | glob | 0.3.4 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/glob) |
+| group | 0.14.0 | MIT/Apache-2.0 | [Source](https://github.com/zkcrypto/group) |
 | h2 | 0.4.20 | MIT | [Source](https://github.com/hyperium/h2) |
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/hashbrown) |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/hashbrown) |
 | hashlink | 0.12.2 | MIT OR Apache-2.0 | [Source](https://github.com/djc/hashlink) |
 | heck | 0.5.0 | MIT OR Apache-2.0 | [Source](https://github.com/withoutboats/heck) |
+| hex | 0.4.3 | MIT OR Apache-2.0 | [Source](https://github.com/KokaKiwi/rust-hex) |
+| hex-literal | 1.1.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/utils) |
 | hickory-net | 0.26.3 | MIT OR Apache-2.0 | [Source](https://github.com/hickory-dns/hickory-dns) |
 | hickory-proto | 0.26.3 | MIT OR Apache-2.0 | [Source](https://github.com/hickory-dns/hickory-dns) |
 | hickory-resolver | 0.26.3 | MIT OR Apache-2.0 | [Source](https://github.com/hickory-dns/hickory-dns) |
+| hkdf | 0.13.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/KDFs/) |
+| hmac | 0.13.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/MACs) |
 | http | 1.5.0 | MIT OR Apache-2.0 | [Source](https://github.com/hyperium/http) |
 | http-body | 1.1.0 | MIT | [Source](https://github.com/hyperium/http-body) |
 | http-body-util | 0.1.5 | MIT | [Source](https://github.com/hyperium/http-body) |
@@ -108,6 +142,8 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | hyper | 1.12.0 | MIT | [Source](https://github.com/hyperium/hyper) |
 | hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT | [Source](https://github.com/rustls/hyper-rustls) |
 | hyper-util | 0.1.21 | MIT | [Source](https://github.com/hyperium/hyper-util) |
+| iana-time-zone | 0.1.65 | MIT OR Apache-2.0 | [Source](https://github.com/strawlab/iana-time-zone) |
+| iana-time-zone-haiku | 0.1.2 | MIT OR Apache-2.0 | [Source](https://github.com/strawlab/iana-time-zone) |
 | icu_collections | 2.4.0 | Unicode-3.0 | [Source](https://github.com/unicode-org/icu4x) |
 | icu_locale_core | 2.4.0 | Unicode-3.0 | [Source](https://github.com/unicode-org/icu4x) |
 | icu_normalizer | 2.4.0 | Unicode-3.0 | [Source](https://github.com/unicode-org/icu4x) |
@@ -130,6 +166,8 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | jni-sys | 0.4.1 | MIT OR Apache-2.0 | [Source](https://github.com/jni-rs/jni-sys) |
 | jni-sys-macros | 0.4.1 | MIT OR Apache-2.0 | [Source](https://github.com/jni-rs/jni-sys) |
 | js-sys | 0.3.106 | MIT OR Apache-2.0 | [Source](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys) |
+| keccak | 0.2.2 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/sponges) |
+| kem | 0.3.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/traits) |
 | lazy_static | 1.5.1 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang-nursery/lazy-static.rs) |
 | lettre | 0.11.23 | MIT | [Source](https://github.com/lettre/lettre) |
 | libc | 0.2.191 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/libc) |
@@ -143,31 +181,50 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | matchers | 0.2.0 | MIT | [Source](https://github.com/hawkw/matchers) |
 | matchit | 0.8.4 | MIT AND BSD-3-Clause | [Source](https://github.com/ibraheemdev/matchit) |
 | md-5 | 0.11.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/hashes) |
+| md5 | 0.8.1 | Apache-2.0 OR MIT | [Source](https://github.com/stainless-steel/md5) |
 | memchr | 2.8.3 | Unlicense OR MIT | [Source](https://github.com/BurntSushi/memchr) |
 | memoffset | 0.9.1 | MIT | [Source](https://github.com/Gilnaa/memoffset) |
 | mime | 0.3.17 | MIT OR Apache-2.0 | [Source](https://github.com/hyperium/mime) |
 | minimal-lexical | 0.2.1 | MIT/Apache-2.0 | [Source](https://github.com/Alexhuszagh/minimal-lexical) |
 | mio | 1.2.4 | MIT | [Source](https://github.com/tokio-rs/mio) |
+| ml-kem | 0.3.4 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/KEMs) |
+| module-lattice | 0.2.4 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/KEMs) |
 | moka | 0.12.16 | (MIT OR Apache-2.0) AND Apache-2.0 | [Source](https://github.com/moka-rs/moka) |
 | ndk-context | 0.1.1 | MIT OR Apache-2.0 | [Source](https://github.com/rust-windowing/android-ndk-rs) |
 | nix | 0.31.3 | MIT | [Source](https://github.com/nix-rust/nix) |
 | nom | 7.1.3 | MIT | [Source](https://github.com/Geal/nom) |
 | nom | 8.0.0 | MIT | [Source](https://github.com/rust-bakery/nom) |
 | nu-ansi-term | 0.50.3 | MIT | [Source](https://github.com/nushell/nu-ansi-term) |
+| num-bigint | 0.5.1 | MIT OR Apache-2.0 | [Source](https://github.com/rust-num/num-bigint) |
+| num-integer | 0.1.47 | MIT OR Apache-2.0 | [Source](https://github.com/rust-num/num-integer) |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 | [Source](https://github.com/rust-num/num-traits) |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 | [Source](https://github.com/matklad/once_cell) |
 | once_cell_polyfill | 1.70.2 | MIT OR Apache-2.0 | [Source](https://github.com/polyfill-rs/once_cell_polyfill) |
+| p256 | 0.14.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/elliptic-curves) |
+| p384 | 0.14.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/elliptic-curves) |
+| p521 | 0.14.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/elliptic-curves) |
+| pageant | 0.2.5 | Apache-2.0 | [Source](https://github.com/warp-tech/russh) |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 | [Source](https://github.com/Amanieu/parking_lot) |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | [Source](https://github.com/Amanieu/parking_lot) |
 | password-hash | 0.5.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits/tree/master/password-hash) |
+| password-hash | 0.6.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
+| pbkdf2 | 0.13.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/password-hashes) |
+| pem-rfc7468 | 1.0.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | [Source](https://github.com/servo/rust-url/) |
+| phc | 0.6.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | pin-project-lite | 0.2.17 | Apache-2.0 OR MIT | [Source](https://github.com/taiki-e/pin-project-lite) |
+| pkcs1 | 0.8.0-rc.4 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
+| pkcs5 | 0.8.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
+| pkcs8 | 0.11.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/pkg-config-rs) |
 | poly1305 | 0.9.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/universal-hashes) |
+| polyval | 0.7.3 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/universal-hashes) |
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT | [Source](https://github.com/taiki-e/portable-atomic) |
 | potential_utf | 0.1.6 | Unicode-3.0 | [Source](https://github.com/unicode-org/icu4x) |
 | ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 | [Source](https://github.com/cryptocorrosion/cryptocorrosion) |
 | prefix-trie | 0.8.4 | MIT OR Apache-2.0 | [Source](https://github.com/tiborschneider/prefix-trie) |
+| primefield | 0.14.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/elliptic-curves) |
+| primeorder | 0.14.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/elliptic-curves) |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | [Source](https://github.com/dtolnay/proc-macro2) |
 | qrcode | 0.14.1 | MIT OR Apache-2.0 | [Source](https://github.com/kennytm/qrcode-rust) |
 | quinn | 0.11.12 | MIT OR Apache-2.0 | [Source](https://github.com/quinn-rs/quinn) |
@@ -188,9 +245,14 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | regex-syntax | 0.8.11 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/regex) |
 | reqwest | 0.12.28 | MIT OR Apache-2.0 | [Source](https://github.com/seanmonstar/reqwest) |
 | resolv-conf | 0.7.6 | MIT OR Apache-2.0 | [Source](https://github.com/hickory-dns/resolv-conf) |
+| rfc6979 | 0.6.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/signatures) |
 | ring | 0.17.14 | Apache-2.0 AND ISC | [Source](https://github.com/briansmith/ring) |
+| rsa | 0.10.0-rc.18 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/RSA) |
 | rsqlite-vfs | 0.1.1 | MIT | [Source](https://crates.io/crates/rsqlite-vfs/0.1.1) |
 | rusqlite | 0.40.2 | MIT | [Source](https://github.com/rusqlite/rusqlite) |
+| russh | 0.65.1 | Apache-2.0 | [Source](https://github.com/warp-tech/russh) |
+| russh-cryptovec | 0.62.0 | Apache-2.0 | [Source](https://github.com/warp-tech/russh) |
+| russh-util | 0.52.0 | Apache-2.0 | [Source](https://github.com/warp-tech/russh) |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT | [Source](https://github.com/rust-lang/rustc-hash) |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | [Source](https://github.com/djc/rustc-version-rs) |
 | rustix | 1.1.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Source](https://github.com/bytecodealliance/rustix) |
@@ -199,8 +261,11 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | rustls-webpki | 0.103.16 | ISC | [Source](https://github.com/rustls/webpki) |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 | [Source](https://github.com/dtolnay/rustversion) |
 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 | [Source](https://github.com/dtolnay/ryu) |
+| salsa20 | 0.11.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/stream-ciphers) |
 | same-file | 1.0.6 | Unlicense/MIT | [Source](https://github.com/BurntSushi/same-file) |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 | [Source](https://github.com/bluss/scopeguard) |
+| scrypt | 0.12.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/password-hashes) |
+| sec1 | 0.8.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | semver | 1.0.28 | MIT OR Apache-2.0 | [Source](https://github.com/dtolnay/semver) |
 | serde | 1.0.229 | MIT OR Apache-2.0 | [Source](https://github.com/serde-rs/serde) |
 | serde_core | 1.0.229 | MIT OR Apache-2.0 | [Source](https://github.com/serde-rs/serde) |
@@ -209,18 +274,28 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | serde_path_to_error | 0.1.20 | MIT OR Apache-2.0 | [Source](https://github.com/dtolnay/path-to-error) |
 | serde_urlencoded | 0.7.1 | MIT/Apache-2.0 | [Source](https://github.com/nox/serde_urlencoded) |
 | serde_yaml | 0.9.34+deprecated | MIT OR Apache-2.0 | [Source](https://github.com/dtolnay/serde-yaml) |
+| serdect | 0.4.3 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | sha1 | 0.11.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/hashes) |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/hashes) |
+| sha2 | 0.11.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/hashes) |
+| sha3 | 0.12.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/hashes) |
+| shake | 0.1.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/XOFs) |
 | sharded-slab | 0.1.7 | MIT | [Source](https://github.com/hawkw/sharded-slab) |
 | shlex | 1.3.0 | MIT OR Apache-2.0 | [Source](https://github.com/comex/rust-shlex) |
 | shlex | 2.0.1 | MIT OR Apache-2.0 | [Source](https://github.com/comex/rust-shlex) |
 | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 | [Source](https://github.com/vorner/signal-hook) |
+| signature | 3.0.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/traits) |
 | simd_cesu8 | 1.2.0 | Apache-2.0 OR MIT | [Source](https://github.com/seancroach/simd_cesu8) |
 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 | [Source](https://github.com/rusticstuff/simdutf8) |
 | slab | 0.4.12 | MIT | [Source](https://github.com/tokio-rs/slab) |
 | smallvec | 1.16.4 | MIT OR Apache-2.0 | [Source](https://github.com/servo/rust-smallvec) |
 | socket2 | 0.6.5 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/socket2) |
+| spki | 0.8.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
+| sponge-cursor | 0.1.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/utils) |
 | sqlite-wasm-rs | 0.5.5 | MIT | [Source](https://github.com/Spxg/sqlite-wasm-rs) |
+| ssh-cipher | 0.3.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/SSH) |
+| ssh-encoding | 0.3.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/SSH) |
+| ssh-key | 0.7.0-rc.11 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/SSH) |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | [Source](https://github.com/storyyeller/stable_deref_trait) |
 | strsim | 0.11.1 | MIT | [Source](https://github.com/rapidfuzz/strsim-rs) |
 | subtle | 2.6.1 | BSD-3-Clause | [Source](https://github.com/dalek-cryptography/subtle) |
@@ -278,13 +353,21 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | webpki-roots | 1.0.11 | CDLA-Permissive-2.0 | [Source](https://github.com/rustls/webpki-roots) |
 | widestring | 1.2.1 | MIT OR Apache-2.0 | [Source](https://github.com/VoidStarKat/widestring-rs) |
 | winapi-util | 0.1.11 | Unlicense OR MIT | [Source](https://github.com/BurntSushi/winapi-util) |
+| windows | 0.62.2 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
+| windows-collections | 0.3.2 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
+| windows-core | 0.62.2 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
+| windows-future | 0.3.2 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
+| windows-implement | 0.60.2 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
+| windows-interface | 0.59.3 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
 | windows-link | 0.2.1 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
+| windows-numerics | 0.3.1 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
 | windows-registry | 0.6.1 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
 | windows-result | 0.4.1 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
 | windows-strings | 0.5.1 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
 | windows-sys | 0.52.0 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
 | windows-targets | 0.52.6 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
+| windows-threading | 0.2.1 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
 | windows_aarch64_gnullvm | 0.52.6 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
 | windows_aarch64_msvc | 0.52.6 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
 | windows_i686_gnu | 0.52.6 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
@@ -293,6 +376,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | windows_x86_64_gnu | 0.52.6 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
 | windows_x86_64_gnullvm | 0.52.6 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
 | windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 | [Source](https://github.com/microsoft/windows-rs) |
+| wnaf | 0.14.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/elliptic-curves) |
 | writeable | 0.6.4 | Unicode-3.0 | [Source](https://github.com/unicode-org/icu4x) |
 | x25519-dalek | 2.0.1 | BSD-3-Clause | [Source](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek) |
 | yoke | 0.8.4 | Unicode-3.0 | [Source](https://github.com/unicode-org/icu4x) |
@@ -311,138 +395,3 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 ## Optional protocol engine
 
 sing-box 1.14.4 runs as a separate process. Source archive SHA-256: `0958ccd23b1ea9a141d715d15478b1e040fd04bcca19d8ff5529636b1b753e18`. GPL-3.0-or-later; upstream also prohibits derivative naming/association without permission. Preserve LICENSE. Source, dependency declarations/checksums and licenses are in `third_party/sing-box/`. Go transitive dependencies are not expanded in this Cargo inventory. See `docs/PROTOCOL_GATEWAYS.md` for build and staging instructions.
-
-## Optional Relay SS compatibility client (0.119.0)
-
-A separately named patched client is built from the already bundled sing-box 1.14.4 source and pinned sing-shadowsocks2 revision `a69d1086332b`. The dependency source, original GPL-3.0-or-later license, exact half-close patch and checksums are in `third_party/relay-ss-client/`. `scripts/build_ss_compat_client.py` preserves source and license files in its output. This client is optional; the native Relay SS exit does not load it. See [the compatibility guide](SS_COMPATIBILITY_0.119.0_EN.md).
-
-## Bundled font (0.134.0)
-
-The panel embeds and serves `web/fonts/InterVariable-latin.woff2`: Inter 4.1 variable font from [rsms/inter](https://github.com/rsms/inter/releases/tag/v4.1) (`Inter-4.1.zip` SHA-256 `9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`), subset to Latin characters with fontTools `pyftsubset` keeping all layout features and name records. License: SIL Open Font License 1.1, reproduced below and in `web/fonts/OFL.txt`.
-
-```text
-Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
-
-This Font Software is licensed under the SIL Open Font License, Version 1.1.
-This license is copied below, and is also available with a FAQ at:
-http://scripts.sil.org/OFL
-
------------------------------------------------------------
-SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
------------------------------------------------------------
-
-PREAMBLE
-The goals of the Open Font License (OFL) are to stimulate worldwide
-development of collaborative font projects, to support the font creation
-efforts of academic and linguistic communities, and to provide a free and
-open framework in which fonts may be shared and improved in partnership
-with others.
-
-The OFL allows the licensed fonts to be used, studied, modified and
-redistributed freely as long as they are not sold by themselves. The
-fonts, including any derivative works, can be bundled, embedded,
-redistributed and/or sold with any software provided that any reserved
-names are not used by derivative works. The fonts and derivatives,
-however, cannot be released under any other type of license. The
-requirement for fonts to remain under this license does not apply
-to any document created using the fonts or their derivatives.
-
-DEFINITIONS
-"Font Software" refers to the set of files released by the Copyright
-Holder(s) under this license and clearly marked as such. This may
-include source files, build scripts and documentation.
-
-"Reserved Font Name" refers to any names specified as such after the
-copyright statement(s).
-
-"Original Version" refers to the collection of Font Software components as
-distributed by the Copyright Holder(s).
-
-"Modified Version" refers to any derivative made by adding to, deleting,
-or substituting -- in part or in whole -- any of the components of the
-Original Version, by changing formats or by porting the Font Software to a
-new environment.
-
-"Author" refers to any designer, engineer, programmer, technical
-writer or other person who contributed to the Font Software.
-
-PERMISSION AND CONDITIONS
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of the Font Software, to use, study, copy, merge, embed, modify,
-redistribute, and sell modified and unmodified copies of the Font
-Software, subject to the following conditions:
-
-1) Neither the Font Software nor any of its individual components,
-in Original or Modified Versions, may be sold by itself.
-
-2) Original or Modified Versions of the Font Software may be bundled,
-redistributed and/or sold with any software, provided that each copy
-contains the above copyright notice and this license. These can be
-included either as stand-alone text files, human-readable headers or
-in the appropriate machine-readable metadata fields within text or
-binary files as long as those fields can be easily viewed by the user.
-
-3) No Modified Version of the Font Software may use the Reserved Font
-Name(s) unless explicit written permission is granted by the corresponding
-Copyright Holder. This restriction only applies to the primary font name as
-presented to the users.
-
-4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
-Software shall not be used to promote, endorse or advertise any
-Modified Version, except to acknowledge the contribution(s) of the
-Copyright Holder(s) and the Author(s) or with their explicit written
-permission.
-
-5) The Font Software, modified or unmodified, in part or in whole,
-must be distributed entirely under this license, and must not be
-distributed under any other license. The requirement for fonts to
-remain under this license does not apply to any document created
-using the Font Software.
-
-TERMINATION
-This license becomes null and void if any of the above conditions are
-not met.
-
-DISCLAIMER
-THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
-OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
-COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
-DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
-OTHER DEALINGS IN THE FONT SOFTWARE.
-```
-
-## Subscription routing data (0.153.0)
-
-The routing templates' category lists in `crates/relay-platform/src/subscription/routing.rs` are Relay's own lists. They draw on these sources:
-
-- [miaomiaowu](https://github.com/iluobei/miaomiaowu) by iluobei, revision `c60e03b`, MIT License (stated in its README): the category names and the idea of built-in presets follow its rule templates. No code was copied from it.
-- [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community), MIT License, Copyright (c) 2018-2019 V2Ray: the domain lists were checked against it.
-- Mainland China address ranges for sing-box profiles (`crates/relay-platform/src/subscription/china_ips.txt`): APNIC's delegation file [`delegated-apnic-latest`](https://ftp.apnic.net/stats/apnic/delegated-apnic-latest), serial 20261206, merged by `scripts/update_china_ips.py`. APNIC makes the file freely available for download and use.
-- Telegram's server address ranges: [core.telegram.org/resources/cidr.txt](https://core.telegram.org/resources/cidr.txt), fetched 2026-12-05.
-- Mainland China domains for the Clash profiles of mihomo clients without a bundled geosite.dat (`crates/relay-platform/src/subscription/china_domains.txt`, 0.154.0): derived from v2fly/domain-list-community's `cn` list at commit `3b638b55da25c985a89e9e00fe124030dea87eab` (2026-12-05), MIT License, Copyright (c) 2018-2019 V2Ray, by `scripts/update_china_domains.py`, which keeps its `domain:` rules without `@!cn` and drops the others. The file's header repeats the source and copyright notice.
-
-The MIT License of miaomiaowu and domain-list-community:
-
-```text
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```

@@ -39,6 +39,7 @@ mod reservations;
 mod reverse_tunnels;
 mod shared_rules;
 mod speed_tests;
+mod ssh_inbounds;
 mod subscriptions;
 mod sync;
 mod templates;
@@ -192,6 +193,8 @@ pub struct Node {
     /// The agent reported that it reaches destinations through egress proxies.
     #[serde(default)]
     pub egress_proxy_support: bool,
+    #[serde(default)]
+    pub ssh_inbound_support: bool,
     /// The agent reported that it enforces firewall rule sets.
     #[serde(default)]
     pub firewall_support: bool,
@@ -636,6 +639,7 @@ impl Store {
                 speed_test_support: false,
                 connections_support: false,
                 egress_proxy_support: false,
+                ssh_inbound_support: false,
                 firewall_support: false,
                 firewall: None,
             },
@@ -649,7 +653,7 @@ impl Store {
     /// with a line on it, an endpoint group with it as a member and a chain
     /// use with a hop on it show it as missing.
     pub fn delete_node(&self, actor: &Actor, node: &str) -> Result<()> {
-        const OWNED: &str = "key IN ('node_credential:'||?1,'node_lease:'||?1,'node_profile:'||?1,'wg_node_key:'||?1,'reverse_tunnel_node:'||?1,'rate_limit_node:'||?1,'egress_proxy_node:'||?1,'firewall_node:'||?1,'firewall_binding:'||?1,'firewall_applied:'||?1,'connections_node:'||?1,'connection_termination_node:'||?1) OR key GLOB 'node_identity_operation:'||?1||':*' OR key GLOB 'revoked_meter:'||?1||':*'";
+        const OWNED: &str = "key IN ('node_credential:'||?1,'node_lease:'||?1,'node_profile:'||?1,'wg_node_key:'||?1,'reverse_tunnel_node:'||?1,'rate_limit_node:'||?1,'egress_proxy_node:'||?1,'firewall_node:'||?1,'firewall_binding:'||?1,'firewall_applied:'||?1,'connections_node:'||?1,'connection_termination_node:'||?1) OR key GLOB 'node_identity_operation:'||?1||':*' OR key GLOB 'ssh_host_key:'||?1||':*' OR key GLOB 'revoked_meter:'||?1||':*'";
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         require_node(&tx, actor, node, true)?;
@@ -811,6 +815,7 @@ impl Store {
                 speed_test_support: false,
                 connections_support: false,
                 egress_proxy_support: false,
+                ssh_inbound_support: false,
                 firewall_support: false,
                 firewall: None,
             })
@@ -827,6 +832,7 @@ impl Store {
             node.speed_test_support = speed_tests::supported(&conn, &node.id)?;
             node.connections_support = connections::supported(&conn, &node.id)?;
             node.egress_proxy_support = egress_proxies::supported(&conn, &node.id)?;
+            node.ssh_inbound_support = ssh_inbounds::supported(node.last_seen_ms, &node.stats);
         }
         drop(clocks);
         firewall_sets::annotate(&conn, &mut nodes)?;

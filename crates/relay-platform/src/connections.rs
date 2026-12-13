@@ -437,6 +437,8 @@ pub fn protocol(rule: &crate::model::Rule, udp: bool) -> &'static str {
     }
     if rule.protocol_gateway.is_some() {
         "gateway"
+    } else if rule.inbound_ssh.is_some() {
+        "ssh"
     } else if rule.inbound_http2_connect.is_some() {
         "http2_connect"
     } else if rule.inbound_http_connect.is_some() {
@@ -794,11 +796,12 @@ struct Ring {
     /// Entries by their latest change.
     order: BTreeMap<u64, u64>,
     /// Entries that repeats may still join, by rule, source and reason.
-    open: HashMap<(Arc<str>, IpAddr, Reason), u64>,
+    open: HashMap<(Arc<str>, IpAddr, Reason, &'static str), u64>,
     refused: HashMap<Arc<str>, [u64; Reason::ALL.len()]>,
 }
 struct Entry {
     id: u64,
+    limit: &'static str,
     seq: u64,
     rule: Arc<str>,
     protocol: &'static str,
@@ -833,6 +836,23 @@ impl Blocks {
     ) {
         self.record_at(now_ms(), rule, protocol, source, reason, detail);
     }
+    pub(crate) fn record_limited(
+        &self,
+        rule: &Arc<str>,
+        protocol: &'static str,
+        source: IpAddr,
+        limit: &'static str,
+        detail: impl FnOnce() -> String,
+    ) {
+        self.insert(
+            now_ms(),
+            rule,
+            protocol,
+            source,
+            (Reason::ConnectionLimit, limit),
+            detail,
+        );
+    }
     fn record_at(
         &self,
         now: i64,
@@ -840,6 +860,17 @@ impl Blocks {
         protocol: &'static str,
         source: IpAddr,
         reason: Reason,
+        detail: impl FnOnce() -> String,
+    ) {
+        self.insert(now, rule, protocol, source, (reason, ""), detail);
+    }
+    fn insert(
+        &self,
+        now: i64,
+        rule: &Arc<str>,
+        protocol: &'static str,
+        source: IpAddr,
+        (reason, limit): (Reason, &'static str),
         detail: impl FnOnce() -> String,
     ) {
         let source = canonical_ip(source);
@@ -859,7 +890,7 @@ impl Blocks {
             counts[reason.index()] = 1;
             refused.insert(rule.clone(), counts);
         }
-        let key = (rule.clone(), source, reason);
+        let key = (rule.clone(), source, reason, limit);
         if let Some(&id) = open.get(&key) {
             if let Some(entry) = entries.get_mut(&id)
                 && now.saturating_sub(entry.first_ms) < WINDOW_MS
@@ -880,6 +911,7 @@ impl Blocks {
             id,
             Entry {
                 id,
+                limit,
                 seq: id,
                 rule: rule.clone(),
                 protocol,
@@ -898,7 +930,7 @@ impl Blocks {
                 break;
             };
             if let Some(entry) = entries.remove(&oldest) {
-                let key = (entry.rule, entry.source, entry.reason);
+                let key = (entry.rule, entry.source, entry.reason, entry.limit);
                 if open.get(&key) == Some(&oldest) {
                     open.remove(&key);
                 }
@@ -1248,6 +1280,29 @@ mod tests {
 
     fn ip(last: u8) -> IpAddr {
         IpAddr::from([203, 0, 113, last])
+    }
+
+    #[test]
+    fn distinct_ssh_limits_never_merge_or_leave_stale_keys() {
+        let blocks = Blocks::default();
+        let rule = Arc::from("ssh");
+        for limit in ["ssh-ch-16", "ssh-conn-128", "ssh-ch-16"] {
+            blocks.record_limited(&rule, "ssh", ip(1), limit, || limit.into());
+        }
+        let entries = blocks.after(&Cursor::default()).unwrap().entries;
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].count, 2);
+        assert_eq!(entries[1].detail, "ssh-ch-16");
+        for i in 0..=KEEP {
+            blocks.record_limited(
+                &Arc::from(i.to_string()),
+                "ssh",
+                ip(1),
+                "ssh-ch-512",
+                String::new,
+            );
+        }
+        assert_eq!(lock(&blocks.0).open.len(), KEEP);
     }
 
     #[test]

@@ -152,6 +152,15 @@ pub(super) fn merge(
                     ),
                 );
             }
+            if rule.inbound_ssh.is_some() {
+                return reject(
+                    400,
+                    format!(
+                        "rule {} has a managed SSH inbound; a share's rules cannot have one",
+                        rule.name
+                    ),
+                );
+            }
             if rule.egress_proxy.is_some() {
                 return reject(
                     400,

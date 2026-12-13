@@ -125,6 +125,20 @@ impl Store {
         tx.commit()?;
         Ok(settled)
     }
+    /// Only consulted when the engine has no unspent allowance. An outstanding
+    /// reservation then represents traffic that has not yet been flushed.
+    pub(crate) fn quota_exhausted(&self, rule: &str, epoch: &str) -> Result<bool> {
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        let outstanding = read(&tx, rule, epoch)?;
+        Ok(tx.query_row(
+            "SELECT COALESCE(upload_bytes + download_bytes + ?3 >= quota_bytes, 0)
+             FROM agent_meters WHERE rule_id=?1 AND meter_epoch=?2",
+            params![rule, epoch, outstanding.bytes],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Records pending usage, then reserves up to `wanted` more bytes.
     /// Returns 0 when the rule cannot admit at least `minimum`.
     pub fn reserve_meter(

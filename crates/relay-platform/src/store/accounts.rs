@@ -424,6 +424,7 @@ impl Store {
         if disabled {
             accounts::end_credentials(&tx, &target.id)?;
         }
+        let republished = self.ssh_user_change(&tx, actor, user_id, false)?;
         audit(
             &tx,
             &actor.id,
@@ -436,6 +437,9 @@ impl Store {
             "{}",
         )?;
         tx.commit()?;
+        if republished {
+            self.2.config.notify_waiters();
+        }
         Ok(disabled)
     }
 
@@ -477,6 +481,7 @@ impl Store {
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         let target = accounts::require_user_manager(&tx, actor, user_id)?;
+        self.ssh_user_change(&tx, actor, user_id, true)?;
         if target.role == Role::SystemAdmin {
             let remaining: u64 = tx.query_row(
                 "SELECT COUNT(*) FROM users WHERE role='system_admin' AND disabled=0 AND id<>?1",

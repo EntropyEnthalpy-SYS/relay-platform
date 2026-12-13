@@ -51,6 +51,10 @@ chacha20poly1305 = { version = "0.11.0", default-features = false }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+# Managed SSH inbounds (docs/SSH.md). Pinned: the memory bound and the
+# re-key handling in src/engine/ssh.rs are checked against this version's
+# source; `rsa` verifies RSA client keys only (no RSA private-key use).
+russh = { version = "=0.65.1", default-features = false, features = ["ring", "rsa"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 nix = { version = "0.31.3", features = ["net", "socket", "uio"] }

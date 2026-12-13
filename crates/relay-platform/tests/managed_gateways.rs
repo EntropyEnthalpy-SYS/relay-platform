@@ -1185,6 +1185,8 @@ async fn subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_f
     });
     let mut exit = rule("127.0.0.1:9".parse().unwrap(), Protocol::Tcp);
     exit.id = "exit".into();
+    // Both the exit and the final destination pass through the strict gate.
+    exit.listen.set_ip(private_address().into());
     exit.targets.clear();
     exit.inbound_socks5 = Some(socks5::ServerConfig {
         username: Some("exit-user".into()),
@@ -1214,7 +1216,7 @@ async fn subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_f
             Upstream {
                 name: "Exit".into(),
                 kind: UpstreamKind::Socks5,
-                server: "127.0.0.1".into(),
+                server: exit.listen.ip().to_string(),
                 port: exit.listen.port(),
                 username: Some("exit-user".into()),
                 password: Some("exit-password".into()),
@@ -1257,14 +1259,14 @@ async fn subscription_clients_reach_a_socks5_exit_only_through_its_shadowsocks_f
         assert!(skipped.is_empty(), "{skipped:?}");
         template
     };
-    // No routing rules: the echo is on loopback, which templates send direct.
+    // No routing rules: the echo is private, which templates send direct.
     let routing = subscription::routing::Routing::default();
     let clash = |template: &Template| {
         let rendered = subscription::render(Format::Clash, template, &routing, &[]).unwrap();
         let yaml: serde_yaml::Value = serde_yaml::from_str(&rendered.content).unwrap();
         serde_json::to_value(yaml).unwrap()
     };
-    let echo = tcp_echo().await;
+    let echo = tcp_echo_at(&format!("{}:0", private_address()), None).await;
     let payload = vec![0x5a; 32768];
     let chained = template(Via::Proxy("front".into()));
 
@@ -1326,7 +1328,7 @@ async fn recording_socks5() -> (
     std::sync::Arc<std::sync::Mutex<Vec<(std::net::IpAddr, String)>>>,
     Asked,
 ) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = bind_private().await;
     let address = listener.local_addr().unwrap();
     let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
     let asked = Asked::default();
@@ -1535,7 +1537,7 @@ async fn routing_templates_send_test_sites_direct_or_through_the_chain_in_real_c
             Upstream {
                 name: "Exit".into(),
                 kind: UpstreamKind::Socks5,
-                server: "127.0.0.1".into(),
+                server: exit.ip().to_string(),
                 port: exit.port(),
                 username: None,
                 password: None,

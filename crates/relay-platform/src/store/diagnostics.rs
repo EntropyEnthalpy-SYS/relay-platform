@@ -425,7 +425,32 @@ impl Store {
                     (id, name, lines)
                 })
                 .collect();
-        let findings = findings(now, &nodes, &configs, &hops, &logs);
+        let mut findings = findings(now, &nodes, &configs, &hops, &logs);
+        for node in &nodes {
+            let Some(config) = configs.get(&node.id) else {
+                continue;
+            };
+            for rule in config.rules.iter().filter(|r| r.inbound_ssh.is_some()) {
+                if self
+                    .metadata(&format!("ssh_host_key:{}:{}", node.id, rule.id))?
+                    .is_none()
+                {
+                    let mut finding = Finding::node(
+                        Severity::Critical,
+                        "ssh_host_key_missing",
+                        node,
+                        json!({}),
+                        format!(
+                            "节点 {} 的规则 {} 缺少 SSH 主机密钥。请重新发布这个节点，并让客户端核对新指纹。",
+                            node.name, rule.name
+                        ),
+                    );
+                    finding.rule_id = Some(rule.id.clone());
+                    finding.rule = Some(rule.name.clone());
+                    findings.push(finding);
+                }
+            }
+        }
         let count = |severity| findings.iter().filter(|f| f.severity == severity).count();
         let summary = json!({
             "nodes": nodes.len(),

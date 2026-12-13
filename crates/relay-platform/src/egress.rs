@@ -69,6 +69,7 @@ pub fn dynamic_destination(rule: &Rule) -> bool {
         || rule.inbound_http_connect.is_some()
         || rule.inbound_http2_connect.is_some()
         || rule.inbound_shadowsocks.is_some()
+        || rule.inbound_ssh.is_some()
 }
 
 /// Checks `rule`'s egress proxy. Messages name servers but never the
@@ -79,7 +80,7 @@ pub fn validate_rule(rule: &Rule) -> Result<()> {
     };
     ensure!(
         dynamic_destination(rule),
-        "an egress proxy applies only to rules whose clients choose the destination: a SOCKS5, HTTP CONNECT, HTTP/2 CONNECT or Shadowsocks inbound"
+        "an egress proxy applies only to rules whose clients choose the destination: a SOCKS5, HTTP CONNECT, HTTP/2 CONNECT, SSH or Shadowsocks inbound"
     );
     validate(config)?;
     ensure!(

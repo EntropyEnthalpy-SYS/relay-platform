@@ -113,6 +113,7 @@ fn unsupported(rule: &Rule) -> Option<&'static str> {
         || rule.inbound_socks5.is_some()
         || rule.inbound_http_connect.is_some()
         || rule.inbound_http2_connect.is_some()
+        || rule.inbound_ssh.is_some()
     {
         Some("a proxy service")
     } else if rule.egress_proxy.is_some() {

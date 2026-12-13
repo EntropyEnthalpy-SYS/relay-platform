@@ -288,7 +288,7 @@ function egressProxyReason(message) {
   const known = {
     "an egress proxy carries TCP only; set the rule's protocol to TCP (UDP is never sent around the egress proxy)": '出口代理只转发 TCP：请把传输协议设为 TCP',
     'an egress proxy carries TCP only; turn off Shadowsocks UDP over TCP': '出口代理只转发 TCP：请关闭 Shadowsocks 的 UDP over TCP',
-    'an egress proxy applies only to rules whose clients choose the destination: a SOCKS5, HTTP CONNECT, HTTP/2 CONNECT or Shadowsocks inbound': '只有 SOCKS5、HTTP CONNECT、HTTP/2 CONNECT 或 Shadowsocks 代理服务能设置出口代理',
+    'an egress proxy applies only to rules whose clients choose the destination: a SOCKS5, HTTP CONNECT, HTTP/2 CONNECT, SSH or Shadowsocks inbound': '只有 SOCKS5、HTTP CONNECT、HTTP/2 CONNECT、SSH 或 Shadowsocks 代理服务能设置出口代理',
   };
   return Object.hasOwn(known, text) ? translate(known[text]) : null;
 }
@@ -1508,7 +1508,7 @@ async function renderRules() {
   const applyError = state.nodes.find(n => n.id === nodeId)?.apply_error;
   if (applyError) p.append(el('p', msg`节点应用错误：${applyError}`, 'error workflow-callout'));
   if (!config.rules.length) p.append(empty(translate('这台服务器还没有规则'), translate('新建一条转发：选择它只转发流量，还是在这里提供代理服务。'), canWrite() ? button(translate('＋ 新建转发'), chooseSetup, 'primary') : null));
-  else p.append(table([translate('名称'), translate('监听 / 协议'), translate('目标'), translate('配额 / 限速'), translate('状态'), translate('操作')], config.rules.map(rule => { const actions = el('div'), membership = sharedRules.find(view => view.members.some(member => member.node_id === nodeId && member.rule_id === rule.id)); if (rule.inbound_shadowsocks) actions.append(button(translate('分享链接'), () => shareShadowsocks(rule), 'table-action')); if (rule.inbound_socks5) actions.append(button(translate('分享链接'), () => shareSocks5(rule), 'table-action')); if (rule.inbound_http_connect) actions.append(button(translate('分享链接'), () => shareHttpConnect(rule), 'table-action')); if (rule.protocol_gateway && rule.protocol_gateway.protocol.type !== 'any_tls') actions.append(button(translate('分享链接'), () => shareGateway(rule, config.node_id), 'table-action')); actions.append(button(translate('连接…'), () => openRuleConnections(config.node_id, rule), 'table-action')); if (rule.id.startsWith('fed-')) actions.append(button(translate('在共享页管理'), () => navigate('federation'), 'table-action')); else if (rule.reverse_tunnel) actions.append(button(translate('在反向隧道中管理'), () => navigate('topology'), 'table-action')); else if (canWrite()) { actions.append(button(translate('编辑'), () => editRule(rule), 'table-action'), button(rule.enabled ? translate('停用') : translate('启用'), () => saveRules(config.rules.map(r => r.id === rule.id ? { ...r, enabled: !r.enabled } : r), config), 'table-action')); if (state.actor.role !== 'viewer') actions.append(button(translate('存为模板'), () => saveTemplate(rule), 'table-action')); if (membership) actions.append(button(translate('编辑共同规则'), () => openSharedRule(membership), 'table-action')); else if (!rule.protocol_gateway && !rule.listen_end_port) actions.append(button(translate('扩展到多条线路…'), () => extendRule(config, rule), 'table-action')); if (canSpeedTestRule(rule)) actions.append(button(translate('路径测速…'), () => openPathSpeedTest(config.node_id, rule), 'table-action')); actions.append(button(translate('删除'), async () => { if (rule.advertise || rule.targets.some(t => t.via)) return deleteChainedRule(config.node_id, rule); if (await confirmAction(msg`删除「${rule.name}」会终止其会话，历史账本保留。`)) await saveRules(config.rules.filter(r => r.id !== rule.id), config); }, 'table-action danger')); } return [ruleNameCell(rule, membership), namedCell((rule.protocol_gateway?.listen || rule.listen) + (rule.listen_end_port ? ` → ${rule.listen_end_port}` : ''), protocols[rule.protocol] || rule.protocol), egressCell(rule, rule.protocol_gateway ? namedCell(rule.protocol_gateway.protocol.type.toUpperCase(), rule.protocol_gateway.security.type === 'reality' ? 'Reality' : 'TLS') : rule.inbound_shadowsocks ? namedCell(translate('Shadowsocks 代理服务'), rule.inbound_shadowsocks.method) : rule.inbound_socks5 ? namedCell(translate('SOCKS5 代理服务'), rule.inbound_socks5.username ? translate('用户名密码认证') : translate('无认证')) : rule.inbound_http_connect ? namedCell(translate('HTTP CONNECT 代理服务'), rule.inbound_http_connect.username ? translate('Basic 认证') : translate('无认证')) : rule.inbound_http2_connect ? namedCell('HTTP/2 CONNECT', msg`并发隧道上限 ${rule.inbound_http2_connect.max_concurrent_streams || 128} · ${rule.inbound_tls ? 'TLS' : 'h2c'}`) : namedCell(rule.targets[0].address, [rule.targets.length > 1 ? msg`${rule.targets.length} 个目标 · ${balances[rule.balance] || rule.balance}` : translate('单一目标'), pausedTargets(rule)].filter(Boolean).join(' · '))), limitCell(rule, state.nodes.find(n => n.id === nodeId)), rule.enabled && rule.targets.length && rule.targets.every(t => targetPaused(t)) ? namedCell(translate('期望启用'), translate('全部目标已暂停 · 拒绝新连接')) : badge(rule.enabled ? translate('期望启用') : translate('期望停用'), rule.enabled ? '' : ''), actions]; })));
+  else p.append(table([translate('名称'), translate('监听 / 协议'), translate('目标'), translate('配额 / 限速'), translate('状态'), translate('操作')], config.rules.map(rule => { const actions = el('div'), membership = sharedRules.find(view => view.members.some(member => member.node_id === nodeId && member.rule_id === rule.id)); if (rule.inbound_shadowsocks) actions.append(button(translate('分享链接'), () => shareShadowsocks(rule), 'table-action')); if (rule.inbound_socks5) actions.append(button(translate('分享链接'), () => shareSocks5(rule), 'table-action')); if (rule.inbound_http_connect) actions.append(button(translate('分享链接'), () => shareHttpConnect(rule), 'table-action')); if (rule.protocol_gateway && rule.protocol_gateway.protocol.type !== 'any_tls') actions.append(button(translate('分享链接'), () => shareGateway(rule, config.node_id), 'table-action')); actions.append(button(translate('连接…'), () => openRuleConnections(config.node_id, rule), 'table-action')); if (rule.id.startsWith('fed-')) actions.append(button(translate('在共享页管理'), () => navigate('federation'), 'table-action')); else if (rule.reverse_tunnel) actions.append(button(translate('在反向隧道中管理'), () => navigate('topology'), 'table-action')); else if (canWrite()) { actions.append(button(translate('编辑'), () => editRule(rule), 'table-action'), button(rule.enabled ? translate('停用') : translate('启用'), () => saveRules(config.rules.map(r => r.id === rule.id ? { ...r, enabled: !r.enabled } : r), config), 'table-action')); if (!rule.inbound_ssh && state.actor.role !== 'viewer') actions.append(button(translate('存为模板'), () => saveTemplate(rule), 'table-action')); if (membership) actions.append(button(translate('编辑共同规则'), () => openSharedRule(membership), 'table-action')); else if (!rule.inbound_ssh && !rule.protocol_gateway && !rule.listen_end_port) actions.append(button(translate('扩展到多条线路…'), () => extendRule(config, rule), 'table-action')); if (canSpeedTestRule(rule)) actions.append(button(translate('路径测速…'), () => openPathSpeedTest(config.node_id, rule), 'table-action')); actions.append(button(translate('删除'), async () => { if (rule.advertise || rule.targets.some(t => t.via)) return deleteChainedRule(config.node_id, rule); if (await confirmAction(msg`删除「${rule.name}」会终止其会话，历史账本保留。`)) await saveRules(config.rules.filter(r => r.id !== rule.id), config); }, 'table-action danger')); } return [ruleNameCell(rule, membership), namedCell((rule.protocol_gateway?.listen || rule.listen) + (rule.listen_end_port ? ` → ${rule.listen_end_port}` : ''), protocols[rule.protocol] || rule.protocol), egressCell(rule, rule.protocol_gateway ? namedCell(rule.protocol_gateway.protocol.type.toUpperCase(), rule.protocol_gateway.security.type === 'reality' ? 'Reality' : 'TLS') : rule.inbound_shadowsocks ? namedCell(translate('Shadowsocks 代理服务'), rule.inbound_shadowsocks.method) : rule.inbound_socks5 ? namedCell(translate('SOCKS5 代理服务'), rule.inbound_socks5.username ? translate('用户名密码认证') : translate('无认证')) : rule.inbound_http_connect ? namedCell(translate('HTTP CONNECT 代理服务'), rule.inbound_http_connect.username ? translate('Basic 认证') : translate('无认证')) : rule.inbound_ssh ? sshHostCell(config, rule) : rule.inbound_http2_connect ? namedCell('HTTP/2 CONNECT', msg`并发隧道上限 ${rule.inbound_http2_connect.max_concurrent_streams || 128} · ${rule.inbound_tls ? 'TLS' : 'h2c'}`) : namedCell(rule.targets[0].address, [rule.targets.length > 1 ? msg`${rule.targets.length} 个目标 · ${balances[rule.balance] || rule.balance}` : translate('单一目标'), pausedTargets(rule)].filter(Boolean).join(' · '))), limitCell(rule, state.nodes.find(n => n.id === nodeId)), rule.enabled && rule.targets.length && rule.targets.every(t => targetPaused(t)) ? namedCell(translate('期望启用'), translate('全部目标已暂停 · 拒绝新连接')) : badge(rule.enabled ? translate('期望启用') : translate('期望停用'), rule.enabled ? '' : ''), actions]; })));
   content.replaceChildren(forwardingTabs('rules', config.rules.length), toolbar, p, sharedRulesPanel(sharedRules, state.nodes));
 }
 // Rules by server and complete paths are two views of the same configuration.
@@ -1709,6 +1709,24 @@ function sharedLinesEditor(form, nodes, options) {
   };
 }
 const listenPort = listen => Number(String(listen).split(':').pop());
+function sshHostCell(config, rule) {
+  const cell = el('div'), path = `/nodes/${config.node_id}/rules/${rule.id}/ssh`;
+  cell.append(el('strong', 'SSH · Ed25519'));
+  api(path).then(host => {
+    cell.append(el('div', host.fingerprint, 'mono'), button(translate('复制指纹'), () => navigator.clipboard.writeText(host.fingerprint), 'table-action'), button(translate('复制主机公钥'), () => navigator.clipboard.writeText(host.public_key), 'table-action'));
+    if (canWrite()) cell.append(button(translate('轮换主机密钥'), async () => {
+      if (!await confirmAction(translate('轮换会断开现有 SSH 连接。客户端需要重新核对指纹。继续吗？'))) return;
+      await api(`${path}/rotate`, { method: 'POST' }); await renderRules();
+    }, 'table-action danger'));
+  }).catch(error => {
+    if (error.detail?.error !== 'SSH host key not found') return cell.append(el('p', error.message, 'error'));
+    cell.append(el('p', translate('缺少 SSH 主机密钥。重新发布后请让客户端核对新指纹。'), 'error'));
+    if (canWrite()) cell.append(button(translate('内容不变重新发布'), async () => {
+      if (await confirmAction(translate('将为缺少主机密钥的 SSH 入口生成新密钥，客户端会看到主机密钥变化。'))) await saveRules(config.rules, config);
+    }, 'table-action'));
+  });
+  return cell;
+}
 function ruleNameCell(rule, membership) {
   const cell = namedCell(rule.name, rule.id);
   if (membership) cell.append(badge(msg`共同规则 · ${membership.members.length} 条线路`, 'blue'));
@@ -1728,6 +1746,7 @@ function sharedTarget(rule) {
   if (rule.inbound_shadowsocks) return translate('Shadowsocks 代理服务');
   if (rule.inbound_socks5) return translate('SOCKS5 代理服务');
   if (rule.inbound_http_connect) return translate('HTTP CONNECT 代理服务');
+  if (rule.inbound_ssh) return 'SSH';
   if (rule.inbound_http2_connect) return 'HTTP/2 CONNECT';
   return namedCell(rule.targets[0]?.address || '—', rule.targets.length > 1 ? msg`${rule.targets.length} 个目标` : translate('单一目标'));
 }
@@ -1801,6 +1820,56 @@ function extendRule(config, rule) {
   });
   modal(msg`扩展到多条线路 · ${rule.name}`, form);
 }
+function sshEditor(spec, tenant, node) {
+  const box = el('details'), rows = el('div'), status = el('p', '', 'fine'), limits = el('div', undefined, 'form-grid');
+  let active = !!spec, accounts;
+  const users = new Map();
+  function add(user = {}) {
+    const row = el('fieldset'), grid = el('div', undefined, 'form-grid');
+    const login = field(grid, 'ssh_login', translate('SSH 登录名'), user.login);
+    const owner = select(grid, 'ssh_user', translate('关联平台用户（按规则计量）'), accounts.map(u => [u.id, u.username + (u.disabled ? ` · ${translate('已停用')}` : '')]), user.user_id || state.actor.id);
+    owner.required = true;
+    const password = field(grid, 'ssh_password', translate('独立 SSH 密码（可选，至少 16 字节）'), user.password, 'password', false);
+    password.autocomplete = 'new-password';
+    password.parentElement.append(button(translate('生成 SSH 密码'), () => {
+      password.value = Array.from(crypto.getRandomValues(new Uint8Array(24)), n => n.toString(16).padStart(2, '0')).join('');
+      password.type = 'text';
+    }));
+    row.append(grid);
+    const keys = textarea(row, 'ssh_keys', translate('OpenSSH 公钥（每行一把，最多 8 把）'), (user.authorized_keys || []).join('\n'));
+    row.append(button(translate('移除登录名'), () => { users.delete(row); row.remove(); }));
+    users.set(row, () => ({ login: login.value, user_id: owner.value, password: password.value || null, authorized_keys: keys.value.split('\n').map(k => k.trim()).filter(Boolean) }));
+    rows.append(row);
+  }
+  const more = button(translate('添加登录名'), () => add()); more.disabled = true;
+  box.append(el('summary', translate('SSH 端口转发')), status, el('p', translate('只允许客户端发起 TCP 转发。每个登录名至少填写一把公钥或一个独立密码，不能用面板密码。'), 'fine'), rows, more, limits);
+  const limit = (name, label, fallback, min, max) => {
+    const input = field(limits, `ssh_${name}`, label, spec?.[name] ?? fallback, 'number');
+    input.min = min; input.max = max; return input;
+  };
+  const channels = limit('max_concurrent_channels', translate('每条连接的通道上限'), 16, 1, 256);
+  const pending = limit('max_unauthenticated', translate('待认证连接上限'), 256, 1, 4096);
+  const timeout = limit('handshake_timeout_secs', translate('握手超时 / 秒'), 60, 5, 300);
+  const mode = select(limits, 'ssh_private', translate('私有目的地（不含回环和链路本地）'), localize([['no', '拒绝（推荐）'], ['yes', '允许']]), spec?.allow_private_destinations ? 'yes' : 'no');
+  function show() {
+    if (!active) return;
+    const n = node();
+    status.textContent = n.ssh_inbound_support ? translate('Agent 支持 SSH 转发') : translate('尚未确认 SSH 支持。启用前请升级 Agent 并等待同步。');
+    if (!accounts) {
+      accounts = [];
+      api('/users').then(list => {
+        accounts = list.filter(u => u.tenant_id === tenant);
+        (spec?.users || [{}]).forEach(add); more.disabled = false;
+        if (!active) sectionVisible(box, false);
+      }).catch(error => { status.textContent = error.message; accounts = null; });
+    }
+  }
+  return { box, show, enabled: () => active, setEnabled(on) { active = on; }, onchange() {}, read() {
+    if (!active) return null;
+    if (!users.size) throw new Error(translate('请添加 SSH 登录名'));
+    return { users: Array.from(users.values(), read => read()), max_concurrent_channels: Number(channels.value), max_unauthenticated: Number(pending.value), handshake_timeout_secs: Number(timeout.value), allow_private_destinations: mode.value === 'yes' };
+  } };
+}
 async function editRule(existing, seed = {}) {
   const shared = seed.shared; let baseConfig = shared?.reference || state.config, nodeLoad = null;
   const [topology, firewallSets] = await Promise.all([api('/topology'), api('/firewall/sets')]); const form = el('form'), grid = el('div', undefined, 'form-grid'), r = existing || seed, asTemplate = seed.template;
@@ -1811,12 +1880,12 @@ async function editRule(existing, seed = {}) {
     form.append(about, el('p', translate('模板保存下方的规则内容。使用模板时再选择服务器、填写名称和监听地址；这里不会发布任何配置。'), 'workflow-callout'));
   } else form.append(el('h3', shared ? translate('1. 名称、线路与端口') : translate('1. 选择运行 VPS 与服务'), 'setup-step'));
   const extraGrid = el('div', undefined, 'form-grid');
-  if ([r.inbound_shadowsocks, r.inbound_socks5, r.inbound_http_connect, r.inbound_http2_connect, r.protocol_gateway].filter(Boolean).length > 1) throw new Error(translate('每条规则只能启用一种代理入口'));
+  if ([r.inbound_shadowsocks, r.inbound_socks5, r.inbound_http_connect, r.inbound_http2_connect, r.inbound_ssh, r.protocol_gateway].filter(Boolean).length > 1) throw new Error(translate('每条规则只能启用一种代理入口'));
   const tenant = state.nodes.find(n => n.id === baseConfig.node_id).tenant_id;
   const runOn = select(grid, 'run_on', asTemplate ? translate('参考服务器（只用于选择下一跳，不会发布）') : translate('运行节点 / VPS'), state.nodes.filter(n => n.tenant_id === tenant).map(n => [n.id, n.name || n.id]), baseConfig.node_id);
   runOn.disabled = !!existing;
   if (shared) sectionVisible(runOn.parentElement, false);
-  const purpose = select(grid, 'rule_purpose', translate('规则用途'), localize([['forward', '端口转发 · 入口或中转'], ['ss', 'Shadowsocks · 出口代理服务'], ['socks5', 'SOCKS5 · 代理服务'], ['http', 'HTTP CONNECT · 代理服务'], ['h2', 'HTTP/2 CONNECT · 代理服务'], ['gateway', '受管协议 · VLESS / Reality / Hysteria2 / TUIC / AnyTLS / Trojan / VMess']]).filter(([kind]) => !shared || kind !== 'gateway'), serviceKind(r));
+  const purpose = select(grid, 'rule_purpose', translate('规则用途'), localize([['forward', '端口转发 · 入口或中转'], ['ss', 'Shadowsocks · 出口代理服务'], ['socks5', 'SOCKS5 · 代理服务'], ['http', 'HTTP CONNECT · 代理服务'], ['h2', 'HTTP/2 CONNECT · 代理服务'], ['ssh', 'SSH 端口转发'], ['gateway', '受管协议 · VLESS / Reality / Hysteria2 / TUIC / AnyTLS / Trojan / VMess']]).filter(([kind]) => (!shared || kind !== 'gateway') && (kind !== 'ssh' || (!shared && !asTemplate))), serviceKind(r));
   const ruleName = field(grid, 'name', translate('规则名称'), r.name || ''); ruleName.maxLength = 120;
   if (asTemplate) sectionVisible(ruleName.parentElement, false);
   const protocolControl = select(grid, 'protocol', translate('传输协议（TCP / UDP）'), [['tcp', 'TCP'], ['udp', 'UDP'], ['both', 'TCP + UDP']], r.protocol || 'tcp');
@@ -1842,7 +1911,7 @@ async function editRule(existing, seed = {}) {
     reachability.textContent = splitEndpoint(listenControl.value)?.loopback ? translate('当前监听仅限本机。其他 VPS 无法直接连接；跨 VPS 请使用可达网卡地址，并允许对应端口。') : translate('监听地址属于所选 VPS；可达地址用于客户端或上一跳连接。发布配置不会自动修改防火墙。');
   }
   runOn.addEventListener('change', () => {
-    describePlacement(); firewall.show();
+    describePlacement(); firewall.show(); ssh.show();
     const id = runOn.value;
     nodeLoad = api(`/nodes/${id}/config`).then(config => { if (runOn.value === id) baseConfig = config; });
     nodeLoad.catch(error => notify(error.message, true));
@@ -1854,12 +1923,13 @@ async function editRule(existing, seed = {}) {
   const httpConnect = httpConnectEditor(r.inbound_http_connect); form.append(httpConnect.box);
   const http2Connect = http2ConnectEditor(r.inbound_http2_connect); form.append(http2Connect.box);
   const gateway = gatewayEditor(r.protocol_gateway, protocolControl, listenControl); form.append(gateway.box);
-  const services = { ss: shadowsocks, socks5, http: httpConnect, h2: http2Connect, gateway };
+  const ssh = sshEditor(r.inbound_ssh, tenant, () => state.nodes.find(n => n.id === runOn.value)); form.append(ssh.box);
+  const services = { ss: shadowsocks, socks5, http: httpConnect, h2: http2Connect, ssh, gateway };
   // Shown only for a service whose clients choose the destination.
   const egress = egressProxyEditor(r.egress_proxy, () => state.nodes.find(n => n.id === runOn.value)); form.append(egress.box);
   const firewall = ruleFirewallEditor(firewallSets, tenant, r.firewall_inbound_set, () => state.nodes.find(n => n.id === runOn.value));
   if (asTemplate) firewall.show(true);
-  const dynamicDestination = () => shadowsocks.enabled() || socks5.enabled() || httpConnect.enabled() || http2Connect.enabled();
+  const dynamicDestination = () => shadowsocks.enabled() || socks5.enabled() || httpConnect.enabled() || http2Connect.enabled() || ssh.enabled();
   const mptcp = mptcpEditor(r.mptcp); form.append(mptcp.box);
   const routed = el('div'); form.append(routed);
   const routedOptions = el('details'); routedOptions.append(el('summary', translate('高级路由：健康检查与多路径')));
@@ -1870,8 +1940,8 @@ async function editRule(existing, seed = {}) {
   let proxyInput;
   // A proxy server goes where each client asks, so it has no fixed targets.
   function showRouted() {
-    const legacy = shadowsocks.enabled() || socks5.enabled() || httpConnect.enabled() || gateway.enabled(), server = legacy || http2Connect.enabled();
-    for (const [part, hidden] of [[routed, server], [transport, shadowsocks.enabled() || gateway.enabled()], [inboundWs.box, shadowsocks.enabled() || http2Connect.enabled() || gateway.enabled()]]) {
+    ssh.show(); const legacy = shadowsocks.enabled() || socks5.enabled() || httpConnect.enabled() || ssh.enabled() || gateway.enabled(), server = legacy || http2Connect.enabled();
+    for (const [part, hidden] of [[routed, server], [transport, shadowsocks.enabled() || ssh.enabled() || gateway.enabled()], [inboundWs.box, shadowsocks.enabled() || http2Connect.enabled() || ssh.enabled() || gateway.enabled()]]) {
       part.classList.toggle('hidden', hidden);
       part.querySelectorAll('input, select, textarea').forEach(input => {
         if (hidden) { input.dataset.wasDisabled ??= String(input.disabled); input.disabled = true; }
@@ -1879,11 +1949,11 @@ async function editRule(existing, seed = {}) {
       });
     }
     balance.parentElement.classList.toggle('hidden', server);
-    sectionVisible(advertise.parentElement, !gateway.enabled() && !shared);
-    sectionVisible(endPort.parentElement, !gateway.enabled() && !shared);
+    sectionVisible(advertise.parentElement, !ssh.enabled() && !gateway.enabled() && !shared);
+    sectionVisible(endPort.parentElement, !ssh.enabled() && !gateway.enabled() && !shared);
     sectionVisible(mapping.parentElement, !server && !shared);
     mptcp.gateway(gateway.enabled());
-    if (proxyInput) sectionVisible(proxyInput, !gateway.enabled());
+    if (proxyInput) sectionVisible(proxyInput, !ssh.enabled() && !gateway.enabled());
     for (const [kind, editor] of Object.entries(services)) { sectionVisible(editor.box, purpose.value === kind); if (purpose.value === kind) editor.box.open = true; }
     sectionVisible(egress.box, dynamicDestination()); egress.show();
     firewall.show(gateway.enabled(), !!asTemplate);
@@ -1914,7 +1984,7 @@ async function editRule(existing, seed = {}) {
     for (const editor of Object.values(services)) sectionVisible(editor.box, true);
     for (const [kind, editor] of Object.entries(services)) editor.setEnabled(purpose.value === kind);
     if (['ss', 'socks5', 'gateway'].includes(purpose.value)) protocolControl.value = egress.enabled() && purpose.value !== 'gateway' ? 'tcp' : 'both';
-    if (['http', 'h2'].includes(purpose.value)) protocolControl.value = 'tcp';
+    if (['http', 'h2', 'ssh'].includes(purpose.value)) protocolControl.value = 'tcp';
     showRouted();
   });
   // The upstream carries TCP only: turning it on switches the rule to TCP and Shadowsocks UDP over TCP off.
@@ -1941,26 +2011,27 @@ async function editRule(existing, seed = {}) {
     if (nodeLoad) await nodeLoad;
     if (baseConfig.node_id !== runOn.value) throw new Error(translate('节点配置仍在加载，请稍后再试。'));
     const node = state.nodes.find(n => n.id === baseConfig.node_id), lines = key => String(data.get(key)).split('\n').map(s => s.trim()).filter(Boolean);
-    const server = shadowsocks.read(), socks = socks5.read(), http = httpConnect.read(), h2 = http2Connect.read(), wire = gateway.read();
-    if ([server, socks, http, h2, wire].filter(Boolean).length > 1) throw new Error(translate('每条规则只能启用一种代理入口'));
+    const server = shadowsocks.read(), socks = socks5.read(), http = httpConnect.read(), h2 = http2Connect.read(), secure = ssh.read(), wire = gateway.read();
+    if ([server, socks, http, h2, secure, wire].filter(Boolean).length > 1) throw new Error(translate('每条规则只能启用一种代理入口'));
     if (h2 && data.get('protocol') !== 'tcp') throw new Error(translate('HTTP/2 CONNECT 必须使用 TCP'));
-    const rule = { id: r.id || crypto.randomUUID(), tenant_id: node.tenant_id, owner_id: r.owner_id || state.actor.id, name: data.get('name'), protocol: data.get('protocol'), listen: data.get('listen'), balance: server || socks || http || h2 || wire ? 'weighted_round_robin' : data.get('balance'), enabled: data.get('enabled') === 'on', targets: server || socks || http || h2 || wire ? [] : readTargets(), meter_epoch: data.get('new_meter_period')==='on'?crypto.randomUUID():(r.meter_epoch || crypto.randomUUID()), allow_sources: lines('allow_sources'), deny_sources: lines('deny_sources'), allow_destinations: lines('allow_destinations'), deny_destinations: lines('deny_destinations'), allow_destination_ports: lines('allow_destination_ports'), deny_destination_ports: lines('deny_destination_ports') };
+    const rule = { id: r.id || crypto.randomUUID(), tenant_id: node.tenant_id, owner_id: r.owner_id || state.actor.id, name: data.get('name'), protocol: data.get('protocol'), listen: data.get('listen'), balance: server || socks || http || h2 || secure || wire ? 'weighted_round_robin' : data.get('balance'), enabled: data.get('enabled') === 'on', targets: server || socks || http || h2 || secure || wire ? [] : readTargets(), meter_epoch: data.get('new_meter_period')==='on'?crypto.randomUUID():(r.meter_epoch || crypto.randomUUID()), allow_sources: lines('allow_sources'), deny_sources: lines('deny_sources'), allow_destinations: lines('allow_destinations'), deny_destinations: lines('deny_destinations'), allow_destination_ports: lines('allow_destination_ports'), deny_destination_ports: lines('deny_destination_ports') };
     if (server) rule.inbound_shadowsocks = server;
     else if (socks) rule.inbound_socks5 = socks;
     else if (http) rule.inbound_http_connect = http;
     else if (h2) rule.inbound_http2_connect = h2;
+    else if (secure) rule.inbound_ssh = secure;
     if (wire) { rule.protocol_gateway = wire; rule.targets = []; rule.listen = gatewayBridge(r, baseConfig.rules, wire.listen); }
     const firewallSet = firewall.read(); if (firewallSet) rule.firewall_inbound_set = firewallSet;
-    const egressProxy = server || socks || http || h2 ? egress.read() : null;
+    const egressProxy = server || socks || http || h2 || secure ? egress.read() : null;
     if (egressProxy) {
       if (rule.protocol !== 'tcp') throw egress.fail(translate('出口代理只转发 TCP：请把传输协议设为 TCP'));
       if (server?.udp_over_tcp) throw egress.fail(translate('出口代理只转发 TCP：请关闭 Shadowsocks 的 UDP over TCP'));
       rule.egress_proxy = egressProxy;
     }
-    if (!server && !socks && !http && !h2 && !wire) { rule.health_check = readHealth(); Object.assign(rule, multipath.read(readTargets.multipathPaths())); }
+    if (!server && !socks && !http && !h2 && !secure && !wire) { rule.health_check = readHealth(); Object.assign(rule, multipath.read(readTargets.multipathPaths())); }
     const kernelMultipath = mptcp.read(rule.protocol, !!wire); if (kernelMultipath) rule.mptcp = kernelMultipath;
-    rule.advertise = wire ? null : String(data.get('advertise') ?? '').trim() || null;
-    rule.listen_end_port = wire ? null : number(data, 'listen_end_port'); rule.port_mapping = data.get('port_mapping') || 'fixed';
+    rule.advertise = wire || secure ? null : String(data.get('advertise') ?? '').trim() || null;
+    rule.listen_end_port = wire || secure ? null : number(data, 'listen_end_port'); rule.port_mapping = data.get('port_mapping') || 'fixed';
     const outboundIp = String(data.get('outbound_ip')).trim(), outboundInterface = String(data.get('outbound_interface')).trim();
     if (outboundIp || outboundInterface) rule.outbound_bind = { ip: outboundIp || null, interface: outboundInterface || null };
     if (data.get('dns_mode') === 'cache') rule.dns_cache = { servers: lines('dns_servers'), capacity: number(data, 'dns_capacity'), max_ttl_secs: number(data, 'dns_max_ttl_secs'), negative_max_ttl_secs: number(data, 'dns_negative_max_ttl_secs') };
@@ -1968,9 +2039,9 @@ async function editRule(existing, seed = {}) {
     const identity = String(data.get('tls_identity') ?? '').trim(), clientCa = String(data.get('tls_client_ca') ?? '').trim();
     if (clientCa && !identity) throw new Error(translate('要求客户端证书时，请同时填写入口证书编号'));
     if (identity) rule.inbound_tls = { identity, client_ca: clientCa || null };
-    const websocket = server || h2 || wire ? null : inboundWs.read(); if (websocket) rule.inbound_websocket = websocket;
+    const websocket = server || h2 || secure || wire ? null : inboundWs.read(); if (websocket) rule.inbound_websocket = websocket;
     if (rule.protocol !== 'tcp' && (websocket || rule.targets.some(target => target.websocket))) throw new Error(translate('WebSocket / WSS 流隧道只支持 TCP，请调整规则协议'));
-    if (!wire && data.get('proxy_input_version') !== 'off') rule.inbound_proxy = { version: data.get('proxy_input_version'), trusted_sources: lines('proxy_trusted_sources'), placement: data.get('proxy_input_placement'), max_header_bytes: number(data, 'proxy_header_limit'), accept_prewarmed: data.get('proxy_accept_prewarmed') === 'yes' };
+    if (!secure && !wire && data.get('proxy_input_version') !== 'off') rule.inbound_proxy = { version: data.get('proxy_input_version'), trusted_sources: lines('proxy_trusted_sources'), placement: data.get('proxy_input_placement'), max_header_bytes: number(data, 'proxy_header_limit'), accept_prewarmed: data.get('proxy_accept_prewarmed') === 'yes' };
     for (const key of ['quota_bytes', 'rate_bytes_per_sec', 'expires_at_ms', 'connect_timeout_ms', 'idle_timeout_secs', 'max_connections', 'udp_max_sessions']) rule[key] = number(data, key);
     const { rate_limits } = speed.read(data); if (rate_limits) rule.rate_limits = rate_limits;
     return rule;
@@ -1984,7 +2055,7 @@ async function editRule(existing, seed = {}) {
       enabled: enabled.checked, targets: purpose.value === 'forward' ? readTargets.preview() : [],
       ...(multipath.mode.value !== 'off' ? { outbound_multipath: {} } : {}),
     };
-    const property = { ss: 'inbound_shadowsocks', socks5: 'inbound_socks5', http: 'inbound_http_connect', h2: 'inbound_http2_connect', gateway: 'protocol_gateway' }[purpose.value];
+    const property = { ss: 'inbound_shadowsocks', socks5: 'inbound_socks5', http: 'inbound_http_connect', ssh: 'inbound_ssh', h2: 'inbound_http2_connect', gateway: 'protocol_gateway' }[purpose.value];
     if (property) draft[property] = { listen: listenControl.value, udp_over_tcp: data.get('ss_uot') === 'yes' };
     if (data.get('tls_identity')) draft.inbound_tls = {};
     if (data.get('inbound-ws-mode') === 'on') draft.inbound_websocket = {};
@@ -2347,7 +2418,7 @@ async function renderTemplates() {
   if (state.view === 'templates') $('#content').replaceChildren(p);
 }
 function templateKind(rule) {
-  const names = localize({ forward: '端口转发', ss: 'Shadowsocks 服务', socks5: 'SOCKS5 服务', http: 'HTTP CONNECT 服务', h2: 'HTTP/2 CONNECT 服务', gateway: '受管协议服务' }), kind = serviceKind(rule);
+  const names = localize({ forward: '端口转发', ss: 'Shadowsocks 服务', socks5: 'SOCKS5 服务', http: 'HTTP CONNECT 服务', ssh: 'SSH 端口转发', h2: 'HTTP/2 CONNECT 服务', gateway: '受管协议服务' }), kind = serviceKind(rule);
   return namedCell(names[kind], kind === 'forward' ? (rule.targets.length > 1 ? msg`${rule.targets.length} 个目标` : rule.targets[0]?.address || '—') : kind === 'gateway' ? rule.protocol_gateway.protocol.type.toUpperCase() : kind === 'ss' ? rule.inbound_shadowsocks.method : '');
 }
 // New or changed templates use the full rule editor; a reference server supplies next-hop choices only.
@@ -3247,6 +3318,7 @@ function upstreamFields(grid, value = {}, key = name => name) {
   const server = field(grid, key('server'), translate('服务器地址（域名或 IP）'), value.server || ''); server.maxLength = 253;
   const port = field(grid, key('port'), translate('端口'), value.port || '', 'number'); port.min = 1; port.max = 65535;
   const method = select(grid, key('method'), translate('加密方式'), shadowsocksMethods, value.method || '2022-blake3-aes-128-gcm');
+  method.closest('label').className = 'upstream-method';
   const username = field(grid, key('user'), translate('用户名（留空不认证）'), value.username || '', 'text', false); username.maxLength = 255; username.autocomplete = 'off';
   const password = field(grid, key('password'), translate('密码'), value.password || '', 'password', false); password.maxLength = 255; password.autocomplete = 'new-password';
   const expires = field(grid, key('expires'), translate('到期日（可选，当天过完后不再下发）'), value.expires_at_ms ? dayOf(value.expires_at_ms) : '', 'date', false);
@@ -3990,6 +4062,7 @@ function durationText(s) { return s < 120 ? msg`${s} 秒` : s < 7200 ? msg`${Mat
 function findingText(f) {
   const x = f.facts || {}, node = f.node || '', rule = f.rule || '', source = x.source === 'controller' ? translate('控制器') : node;
   switch (f.kind) {
+    case 'ssh_host_key_missing': return `${node} · ${rule} · ${translate('缺少 SSH 主机密钥。重新发布后请让客户端核对新指纹。')}`;
     case 'node_not_enrolled': return msg`节点 ${node} 尚未接入`;
     case 'node_never_reported': return msg`节点 ${node} 已接入但从未回报`;
     case 'node_offline': return msg`节点 ${node} 已 ${durationText(x.seconds)} 无回报`;
@@ -4329,10 +4402,16 @@ function firewallDetail(detail) {
   return m ? msg`${translate(layers[m[1]])}规则集 ${m[2]} 在这台服务器上不可用：拒绝` : text;
 }
 function connectionHop(via) { if (!via) return '—'; const node = state.nodes?.find(n => n.id === via.node_id); return namedCell(node?.name || via.node_id, via.rule_id); }
+function blockDetail(b) {
+  if (b.reason === 'firewall') return firewallDetail(b.detail);
+  if (b.detail === 'SSH channel limit 512 for this server') return translate('每节点 SSH 通道上限 512');
+  if (b.detail === 'SSH channel-holding connection limit 128 for this server') return translate('每节点持有通道的 SSH 连接上限 128');
+  return b.detail;
+}
 function blockTable(blocks, ruleNames) {
   return table([translate('最近一次'), translate('来源'), ...(ruleNames ? [translate('规则')] : []), translate('协议'), translate('原因 / 详情'), translate('次数')], blocks.map(b => [
     namedCell(timestamp(b.last_ms), b.count > 1 && b.first_ms !== b.last_ms ? msg`首次 ${timestamp(b.first_ms)}` : ''), el('span', b.source, 'mono'),
-    ...(ruleNames ? [ruleNames.get(b.rule_id) || b.rule_id] : []), connectionProtocols[b.protocol] || b.protocol, namedCell(blockReasons[b.reason] || b.reason, (b.reason === 'firewall' ? firewallDetail(b.detail) : b.detail) || ''), String(b.count)]));
+    ...(ruleNames ? [ruleNames.get(b.rule_id) || b.rule_id] : []), connectionProtocols[b.protocol] || b.protocol, namedCell(blockReasons[b.reason] || b.reason, blockDetail(b) || ''), String(b.count)]));
 }
 function connectionCounters(view) {
   const box = el('div'), { inbound, targets, refused } = view.counters, connected = targets.reduce((sum, t) => sum + t.counts.connected, 0);
@@ -5290,7 +5369,7 @@ function forwardingPathView(options = {}) {
     card?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); card?.focus({ preventScroll: true });
   };
   const protocols = { tcp: 'TCP', udp: 'UDP', both: 'TCP + UDP' };
-  const services = localize({ forward: '端口转发', ss: 'Shadowsocks 服务', socks5: 'SOCKS5 服务', http: 'HTTP CONNECT 服务', h2: 'HTTP/2 CONNECT 服务', gateway: '受管协议服务' });
+  const services = localize({ forward: '端口转发', ss: 'Shadowsocks 服务', socks5: 'SOCKS5 服务', http: 'HTTP CONNECT 服务', ssh: 'SSH 端口转发', h2: 'HTTP/2 CONNECT 服务', gateway: '受管协议服务' });
   const roles = localize({ entry: '入口 VPS', relay: '中转 VPS', exit: '出口 VPS', single: '运行 VPS · 入口与出口' });
   function update(model, stage = 'draft') {
     const active = document.activeElement, focusedKey = cards.includes(active) ? active.dataset.flowKey : null;
@@ -5442,7 +5521,7 @@ async function renderTopology() {
 // entry's inbound setup. Several targets are listed by priority (lower first).
 function routeChips(model, health = new Map(), nodes = new Map(), conns = new Map()) {
   const line = el('div', undefined, 'route-chips'), arrow = () => el('span', '→', 'route-arrow');
-  const services = { ss: 'Shadowsocks', socks5: 'SOCKS5', http: 'HTTP CONNECT', h2: 'HTTP/2 CONNECT', gateway: translate('受管协议') };
+  const services = { ss: 'Shadowsocks', socks5: 'SOCKS5', http: 'HTTP CONNECT', ssh: 'SSH', h2: 'HTTP/2 CONNECT', gateway: translate('受管协议') };
   const worse = (a, b) => ['down', 'partial', 'up', 'unknown'].find(s => s === a || s === b);
   const probe = (reports, counts, inbound = false) => {
     const used = counts?.attempts > 0, probed = linkState(reports.map(probeState));

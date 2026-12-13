@@ -21,7 +21,7 @@ async function serialize(existing) {
     FormData: class { constructor(element) { this.values = new Map(element.querySelectorAll().filter(c => c.name && !c.disabled && (c.type !== 'checkbox' || c.checked)).map(c => [c.name, c.type === 'checkbox' ? 'on' : c.value])); } get(key) { return this.values.get(key) ?? null; } },
     forwardingPathView: () => ({ box: new Element(), update() {} }), featureOn: () => false,
     state: { config: { node_id: 'node', revision: 3, rules: [existing] }, nodes: [node], actor: { id: 'owner' } },
-    api: async path => path === '/firewall/sets' ? [] : { configs: [], nodes: [] }, el: tag => new Element(tag),
+    api: async path => path === '/users' ? [{ id:'owner', tenant_id:'tenant', username:'admin' }] : path === '/firewall/sets' ? [] : { configs: [], nodes: [] }, el: tag => new Element(tag),
     field(parent, name, _label, value = '', type = 'text') { const label = new Element('label'), input = new Element('input'); Object.assign(input, { name, value: String(value ?? ''), type }); label.append(input); parent.append(label); return input; },
     select(parent, name, label, options, value) { const input = context.field(parent, name, label, value ?? options[0][0]); input.tag = 'select'; return input; },
     textarea(parent, name, label, value = '') { const input = context.field(parent, name, label, value); input.tag = 'textarea'; return input; },
@@ -48,6 +48,12 @@ async function serialize(existing) {
   let result = await serialize(native);
   assert.equal(JSON.stringify(result.saved.health_check), JSON.stringify(native.health_check), 'MPTCP edit lost health checks');
   assert.equal(result.saved.mptcp.outbound, 'require'); assert.equal(result.healthReads,1); assert.equal(result.targetReads,1);
+  const ssh = { users: [{ login:'alice', user_id:'owner', password:null, authorized_keys:['ssh-ed25519 fixture'] }], max_concurrent_channels:3, max_unauthenticated:12, handshake_timeout_secs:24, allow_private_destinations:true };
+  result = await serialize({ ...native, mptcp:null, targets:[], health_check:null, inbound_ssh:ssh });
+  assert.deepEqual(JSON.parse(JSON.stringify(result.saved.inbound_ssh)), ssh);
+  assert.equal(result.healthReads + result.targetReads, 0);
+  assert.equal(result.saved.targets.length, 0);
+  assert.equal(result.saved.inbound_proxy, undefined);
   for (const type of ['vless','hysteria2','tuic','any_tls','trojan','vmess']) {
     const wire = { ...native, mptcp:null, protocol:type==='any_tls'?'tcp':'both', targets:[], health_check:null, protocol_gateway:{listen:'0.0.0.0:443',protocol:{type,uuid:'bf000d23-0752-40b4-affe-68f7707a9661',password:'secret-password-1234',vision:false},security:{type:'certificate',identity:'server',server_name:'relay.test'},allow_private_destinations:false} };
     result=await serialize(wire);

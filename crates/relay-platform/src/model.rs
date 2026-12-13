@@ -368,6 +368,12 @@ pub struct Rule {
     /// Managed HTTP/2 CONNECT, with Basic and/or hashed Bearer credentials.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbound_http2_connect: Option<crate::http2_connect::ServerConfig>,
+    /// A managed SSH server whose clients forward TCP through it
+    /// (`direct-tcpip` only). Each client names its destination, so the rule
+    /// has no targets. Only agents that report the capability get such
+    /// rules; older agents reject the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbound_ssh: Option<crate::ssh::ServerConfig>,
     /// The upstream proxy that a SOCKS5, HTTP CONNECT, HTTP/2 CONNECT or
     /// Shadowsocks rule reaches its clients' destinations through. Only
     /// agents that report the capability get such rules; older agents
@@ -539,6 +545,9 @@ impl Rule {
                 "HTTP/2 CONNECT cannot combine WebSocket, multipath or target health probes"
             );
         }
+        if let Some(config) = &self.inbound_ssh {
+            config.validate(self)?;
+        }
         crate::shadowsocks::validate_rule(self)?;
         crate::egress::validate_rule(self)?;
         if let Some(config) = &self.inbound_socks5 {
@@ -672,6 +681,7 @@ impl Rule {
             || self.inbound_socks5.is_some()
             || self.inbound_http_connect.is_some()
             || self.inbound_http2_connect.is_some()
+            || self.inbound_ssh.is_some()
         {
             ensure!(
                 self.targets.is_empty(),
@@ -1158,6 +1168,12 @@ pub struct EngineStats {
     /// destinations through their egress proxies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_proxy: Option<crate::egress::Report>,
+    /// Sent only after the controller sent [`SyncResponse::ssh_inbound`];
+    /// that it is sent tells the controller this agent runs managed SSH
+    /// inbounds. The controller keeps it in memory only: it never stores it
+    /// in `nodes.stats_json`, which older controllers parse strictly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_inbound: Option<crate::ssh::Report>,
     /// Sent only after the controller sent [`SyncResponse::firewall`]; that
     /// it is sent tells the controller this agent enforces firewall rule
     /// sets, and which policy is in force.
@@ -1488,6 +1504,10 @@ pub struct SyncResponse {
     /// controllers older than egress proxies.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub egress_proxy: bool,
+    /// The controller takes [`EngineStats::ssh_inbound`]; false from
+    /// controllers older than managed SSH inbounds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ssh_inbound: bool,
     /// The node's firewall policy as a [`crate::firewall::Desired`]: its
     /// hash, and the policy unless the agent reported it applied that hash.
     /// Kept as JSON so a policy this agent cannot read does not stop the

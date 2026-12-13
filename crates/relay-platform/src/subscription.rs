@@ -1780,6 +1780,7 @@ mod tests {
             inbound_socks5: None,
             inbound_http_connect: None,
             inbound_http2_connect: None,
+            inbound_ssh: None,
             egress_proxy: None,
             firewall_inbound_set: None,
             advertise: Some("edge.example.com:9000".into()),

@@ -3,6 +3,16 @@ use super::*;
 use crate::template::{RuleTemplate, TemplateInput, render_rule, validate, validate_variables};
 use anyhow::bail;
 
+fn check_template_rule(rule: &Rule) -> Result<()> {
+    if rule.inbound_ssh.is_some() {
+        return reject(
+            400,
+            "a managed SSH inbound keeps a host key per server and cannot be a template",
+        );
+    }
+    Ok(())
+}
+
 fn key(id: &str) -> String {
     format!("template:{id}")
 }
@@ -128,6 +138,7 @@ impl Store {
     }
     pub fn create_template(&self, actor: &Actor, input: TemplateInput) -> Result<RuleTemplate> {
         require_writer(actor)?;
+        check_template_rule(&input.rule)?;
         validate(&input)?;
         if let Some(tenant) = input.tenant_id.as_deref() {
             if actor.role != Role::SystemAdmin && tenant != actor.tenant_id {
@@ -164,6 +175,7 @@ impl Store {
         input: TemplateInput,
     ) -> Result<RuleTemplate> {
         require_writer(actor)?;
+        check_template_rule(&input.rule)?;
         validate(&input)?;
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
@@ -297,6 +309,7 @@ impl Store {
         {
             return reject(403, "cannot restore this template version");
         }
+        check_template_rule(&snapshot.rule)?;
         write_version(&tx, &current)?;
         current.version = current.version.saturating_add(1);
         current.tenant_id = snapshot.tenant_id;
@@ -366,6 +379,7 @@ impl Store {
         };
         let current_revision = config.revision;
         let mut rule = template.rule;
+        check_template_rule(&rule)?;
         rule.id = Uuid::new_v4().to_string();
         rule.tenant_id = tenant;
         rule.owner_id = actor.id.clone();
@@ -916,6 +930,7 @@ impl Store {
         validate_variables(overrides)?;
         variables.extend(overrides.clone());
         let mut rule = render_rule(&raw_rule, &variables)?;
+        check_template_rule(&rule)?;
         rule.id = Uuid::new_v4().to_string();
         rule.tenant_id = tenant;
         rule.owner_id = actor.id.clone();

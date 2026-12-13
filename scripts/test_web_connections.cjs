@@ -68,6 +68,8 @@ const context = {
 };
 vm.createContext(context);
 vm.runInContext(code + '\nObject.assign(this, { openRuleConnections, openNodeBlocks, connectionsReason });', context);
+assert.equal(context.blockDetail({ detail:'SSH channel limit 512 for this server' }), translate('每节点 SSH 通道上限 512'));
+assert.equal(context.blockDetail({ detail:'SSH channel-holding connection limit 128 for this server' }), translate('每节点持有通道的 SSH 连接上限 128'));
 const settle = async () => { for (let i = 0; i < 5; i += 1) await new Promise(resolve => setImmediate(resolve)); };
 // A dialog that waits forever must not pass by leaving nothing to run.
 let finished = false;

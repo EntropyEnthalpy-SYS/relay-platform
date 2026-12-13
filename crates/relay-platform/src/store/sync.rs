@@ -153,7 +153,7 @@ impl Report {
 fn apply_sync(
     tx: &Transaction<'_>,
     node: &str,
-    request: SyncRequest,
+    mut request: SyncRequest,
     rates: &std::sync::Mutex<super::user_rates::UserRates>,
     traversal: &std::sync::Mutex<crate::wireguard::punch::Traversal>,
     clocks: &std::sync::Mutex<leases::LeaseClocks>,
@@ -265,6 +265,8 @@ fn apply_sync(
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     let now = now_ms();
+    // Report::of retained this live capability. Older panels parse stats_json strictly.
+    let ssh_supported = request.stats.ssh_inbound.take().is_some();
     let quiet = |stats: &EngineStats| stats.business_idle() && stats.active_probes == 0;
     let stored_seen = if stored_applied != request.applied_revision
         || stored_error != request.apply_error
@@ -298,11 +300,7 @@ fn apply_sync(
         |r| r.get(0),
     )?;
     let config = if request.need_config || desired != request.applied_revision {
-        Some(serde_json::from_str(&tx.query_row(
-            "SELECT config_json FROM config_history WHERE node_id=?1 AND revision=?2",
-            params![node, desired],
-            |r| r.get::<_, String>(0),
-        )?)?)
+        ssh_inbounds::for_agent(tx, node, desired, ssh_supported)?
     } else {
         None
     };
@@ -342,6 +340,7 @@ fn apply_sync(
             live_connection_requests: vec![],
             block_cursor: None,
             egress_proxy: true,
+            ssh_inbound: true,
             firewall: Some(serde_json::to_value(firewall)?),
             connection_termination: true,
             // Filled in after the commit, from memory.

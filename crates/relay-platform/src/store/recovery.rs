@@ -28,20 +28,22 @@ impl Store {
 
     /// Controller-side stable keyset pagination. Config changes invalidate the walk.
     pub fn reconcile(&self, node: &str, request: ReconcileRequest) -> Result<ReconcileResponse> {
-        self.reconcile_identity(node, None, request)
+        self.reconcile_identity(node, None, request, true)
     }
     pub fn reconcile_authenticated(
         &self,
         credential: &str,
         request: ReconcileRequest,
+        ssh_supported: bool,
     ) -> Result<ReconcileResponse> {
-        self.reconcile_identity("", Some(credential), request)
+        self.reconcile_identity("", Some(credential), request, ssh_supported)
     }
     fn reconcile_identity(
         &self,
         node: &str,
         credential: Option<&str>,
         request: ReconcileRequest,
+        ssh_supported: bool,
     ) -> Result<ReconcileResponse> {
         if request.ledger_id.as_ref().is_some_and(|id| !identifier(id))
             || request
@@ -81,6 +83,16 @@ impl Store {
                 "configuration changed during reconciliation; restart pagination",
             );
         }
+        let Some(desired) = ssh_inbounds::for_agent(&tx, node, revision, ssh_supported)? else {
+            return reject(
+                503,
+                if ssh_supported {
+                    "missing SSH host key; republish this node"
+                } else {
+                    "this configuration requires an SSH-capable agent"
+                },
+            );
+        };
         let ledger_id = known_ledger
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
@@ -140,15 +152,7 @@ impl Store {
         } else {
             None
         };
-        let config = if next.is_none() {
-            Some(serde_json::from_str(&tx.query_row(
-                "SELECT config_json FROM config_history WHERE node_id=?1 AND revision=?2",
-                params![node, revision],
-                |r| r.get::<_, String>(0),
-            )?)?)
-        } else {
-            None
-        };
+        let config = next.is_none().then_some(desired);
         tx.commit()?;
         Ok(ReconcileResponse {
             node_id: node.into(),

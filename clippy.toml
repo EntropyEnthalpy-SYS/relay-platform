@@ -1,0 +1,9 @@
+# The memory bound of managed SSH inbounds (docs/SSH.md) holds only while
+# every write to an SSH channel goes through the channel's writer, which
+# takes the peer's window before queueing a bounded message.
+disallowed-methods = [
+  { path = "russh::server::Session::data", reason = "bypasses the bounded event queue; write through the channel's writer (docs/SSH.md, memory bound)" },
+  { path = "russh::server::Session::extended_data", reason = "same as Session::data" },
+  { path = "russh::server::Handle::data", reason = "does not reserve the peer window first; write through the channel's writer" },
+  { path = "russh::server::Handle::extended_data", reason = "same as Handle::data" },
+]

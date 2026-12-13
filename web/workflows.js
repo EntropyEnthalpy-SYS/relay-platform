@@ -5,6 +5,7 @@ export function serviceKind(rule) {
   if (rule.inbound_socks5) return 'socks5';
   if (rule.inbound_http_connect) return 'http';
   if (rule.inbound_http2_connect) return 'h2';
+  if (rule.inbound_ssh) return 'ssh';
   return 'forward';
 }
 

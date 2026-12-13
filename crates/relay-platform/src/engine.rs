@@ -39,6 +39,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 mod gateway_front;
 mod rate;
+mod ssh;
 mod uot;
 use rate::{Limiter, Limits, Pace};
 
@@ -56,6 +57,7 @@ const UDP_QUEUE_DELAY: Duration = Duration::from_millis(50);
 
 #[derive(Default)]
 struct Counters {
+    ssh: StdMutex<ssh::Budget>,
     mptcp: Arc<crate::mptcp::Tracker>,
     multipath: Arc<multipath::Counters>,
     active_probes: AtomicU64,
@@ -197,6 +199,7 @@ impl Counters {
             speed_test: None,
             live_connections: None,
             egress_proxy: None,
+            ssh_inbound: None,
             firewall: None,
             multipath: Some(self.multipath.snapshot()),
             meter: None,
@@ -1003,6 +1006,7 @@ struct RuleResources {
     salts: Option<shadowsocks::SaltCache>,
     firewall: Arc<crate::firewall::Runtime>,
     gate: shadowsocks::DestGate,
+    ssh: Option<Arc<crate::ssh::Server>>,
 }
 
 struct RuntimeRule {
@@ -1012,6 +1016,7 @@ struct RuntimeRule {
     shadowsocks: Option<shadowsocks::Server>,
     socks5: Option<socks5::Server>,
     http_connect: Option<http_connect::Server>,
+    ssh: Option<Arc<crate::ssh::Server>>,
     destination: destination_acl::DestinationPolicy,
     multipath_server: Option<Arc<multipath::Server>>,
     multipath_client: Option<Arc<Semaphore>>,
@@ -1117,6 +1122,7 @@ impl RuntimeRule {
                     .expect("validated configuration")
                     .with_gate(gate)
             }),
+            ssh: resources.ssh,
             destination: destination_acl::DestinationPolicy::parse_with_ports(
                 &spec.allow_destinations,
                 &spec.deny_destinations,
@@ -2335,6 +2341,14 @@ impl Engine {
                     PreparedTls::load(&tls_spec, directory.as_deref())
                 })
                 .await??;
+                // An empty host key means the controller did not add the
+                // managed one: the configuration is refused, not served
+                // without a host key.
+                let ssh = spec
+                    .inbound_ssh
+                    .as_ref()
+                    .map(|config| crate::ssh::Server::new(config, spec).map(Arc::new))
+                    .transpose()?;
                 let mut new = RuntimeRule::new(
                     spec.clone(),
                     inner.rules.get(&spec.id).map(|old| old.shared.clone()),
@@ -2363,6 +2377,7 @@ impl Engine {
                                 .clone()
                         }),
                         firewall: self.firewall.clone(),
+                        ssh,
                     },
                 );
                 if let Some(old) = inner.rules.get(&spec.id)
@@ -2824,6 +2839,7 @@ fn security_policy_changed(old: &Rule, new: &Rule) -> bool {
         || old.inbound_socks5 != new.inbound_socks5
         || old.inbound_http_connect != new.inbound_http_connect
         || old.inbound_http2_connect != new.inbound_http2_connect
+        || crate::ssh::ends_sessions(old.inbound_ssh.as_ref(), new.inbound_ssh.as_ref())
         || old.egress_proxy != new.egress_proxy
         || old.allow_destinations != new.allow_destinations
         || old.deny_destinations != new.deny_destinations
@@ -4128,6 +4144,29 @@ async fn tcp_session(
         source: peer,
         destination: client.local_addr()?,
     };
+    if let Some(server) = rule.ssh.clone() {
+        // The SSH inbound takes no PROXY input, TLS or WebSocket: the peer
+        // is the client. Its handshake failures are block records.
+        if !rule.accepts(peer) {
+            stats.rejected_connections.fetch_add(1, Ordering::Relaxed);
+            rule.refuse(&stats, false, peer, false);
+            return Ok(());
+        }
+        settled.store(true, Ordering::Relaxed);
+        return ssh::serve(
+            client,
+            inlet,
+            rule.clone(),
+            server,
+            meter,
+            stats,
+            (guard, mptcp),
+            tasks,
+            session.clone(),
+            began,
+        )
+        .await;
+    }
     let setup = Duration::from_millis(rule.spec.connect_timeout_ms);
     let mut handshake_deadline = Instant::now() + setup;
     let policy = rule.spec.inbound_proxy.as_ref();
@@ -4569,8 +4608,28 @@ async fn relay_tcp(
     let (tr, tw) = tokio::io::split(target);
     let forward = async {
         tokio::try_join!(
-            copy_direction(cr, tw, &rule, &meter, &stats, &activity, true, session),
-            copy_direction(tr, cw, &rule, &meter, &stats, &activity, false, session)
+            copy_direction(
+                cr,
+                tw,
+                &rule,
+                &meter,
+                &stats,
+                &activity,
+                true,
+                session,
+                MIN_STREAM_BUFFER
+            ),
+            copy_direction(
+                tr,
+                cw,
+                &rule,
+                &meter,
+                &stats,
+                &activity,
+                false,
+                session,
+                MIN_STREAM_BUFFER
+            )
         )?;
         Ok(())
     };
@@ -4602,8 +4661,9 @@ async fn copy_direction<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     activity: &StdMutex<Instant>,
     upload: bool,
     session: &Live,
+    buffer: usize,
 ) -> Result<()> {
-    let mut buffer = vec![0u8; MIN_STREAM_BUFFER];
+    let mut buffer = vec![0u8; buffer];
     loop {
         let read = reader.read(&mut buffer).await?;
         if read == 0 {

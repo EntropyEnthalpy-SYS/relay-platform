@@ -252,6 +252,7 @@ pub(super) fn prepare_with(
         }
         federation::merge(conn, &config.node_id, &tenant, &mut config.rules)?;
         reverse_tunnels::merge(conn, &config.node_id, &mut config.rules)?;
+        ssh_inbounds::merge(conn, &mut config, &tenant)?;
         config.validate().map_err(bad_input)?;
         // The agent would refuse it and keep running the old configuration.
         if let Some((name, address)) = kind_change(conn, old, &config)? {
@@ -359,6 +360,7 @@ pub(super) fn publish_in_with(
 ) -> Result<BatchResult> {
     let result = prepare_with(tx, clocks, actor, batch, restorable)?;
     for config in &result.configs {
+        ssh_inbounds::ensure_keys(tx, config)?;
         for rule in &config.rules {
             tx.execute("INSERT OR IGNORE INTO rule_bindings(rule_id,node_id,tenant_id,owner_id) VALUES(?1,?2,?3,?4)",params![rule.id,config.node_id,rule.tenant_id,rule.owner_id])?;
             tx.execute(
@@ -396,11 +398,13 @@ pub(super) fn publish_in_with(
 impl Store {
     pub fn preview_configs(&self, actor: &Actor, batch: ConfigBatch) -> Result<BatchResult> {
         let conn = self.0.lock().unwrap();
+        self.require_ssh(&conn, actor, &batch)?;
         prepare(&conn, &mut self.3.lock().unwrap(), actor, batch)
     }
     pub fn publish_configs(&self, actor: &Actor, batch: ConfigBatch) -> Result<BatchResult> {
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
+        self.require_ssh(&tx, actor, &batch)?;
         let result = publish_in(&tx, &mut self.3.lock().unwrap(), actor, batch)?;
         tx.commit()?;
         self.2.config.notify_waiters();

@@ -8,6 +8,7 @@
 .path-picker legend { font-size: 12px; padding: 0 6px; }
 .path-picker details { padding: 0 10px; margin: 10px 0 0; }
 .path-picker summary { font-size: 11px; }
+.form-grid .upstream-method { grid-column: 1 / -1; }
 .path-picker .form-grid { grid-template-columns: 1fr; gap: 0; }
 .endpoint-summary { margin: 8px 0; padding: 10px; background: var(--surface-2); border-radius: 6px; font-size: 11px; line-height: 1.65; overflow-wrap: anywhere; }
 .address-setup { padding: 10px; border: 1px solid var(--line-strong); border-radius: 8px; margin-top: 8px; }

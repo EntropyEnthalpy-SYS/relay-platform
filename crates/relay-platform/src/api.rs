@@ -350,6 +350,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/nodes/{node}/health", get(node_health))
         .route("/api/v1/nodes/{node}/rollback", post(rollback))
         .route(
+            "/api/v1/nodes/{node}/rules/{rule}/ssh",
+            get(ssh_host::<false>),
+        )
+        .route(
+            "/api/v1/nodes/{node}/rules/{rule}/ssh/rotate",
+            post(ssh_host::<true>),
+        )
+        .route(
             "/api/v1/nodes/{node}/rules/{rule}/share",
             get(share_gateway_rule),
         )
@@ -1062,6 +1070,18 @@ async fn update_node_profiles(
     Ok(Json(
         database(state.store, move |db| {
             db.update_nodes(&actor, input.updates)
+        })
+        .await?,
+    ))
+}
+async fn ssh_host<const ROTATE: bool>(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Path((node, rule)): Path<(String, String)>,
+) -> ApiResult<serde_json::Value> {
+    Ok(Json(
+        database(state.store, move |db| {
+            db.ssh_host(&actor, &node, &rule, ROTATE)
         })
         .await?,
     ))
@@ -2184,7 +2204,13 @@ async fn reconcile(
     let token = bearer(&headers)?;
     Ok(Json(
         database(state.store, move |db| {
-            db.reconcile_authenticated(&token, input)
+            db.reconcile_authenticated(
+                &token,
+                input,
+                headers
+                    .get("x-relay-ssh-inbound")
+                    .is_some_and(|value| value == "1"),
+            )
         })
         .await?,
     ))

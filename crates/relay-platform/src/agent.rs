@@ -554,6 +554,7 @@ async fn run_agent(
     // Support for egress proxies is reported only to a controller that
     // takes the report, as older ones reject the unknown field.
     let mut egress_reporting = false;
+    let mut ssh_reporting = false;
     let mut block_cursor = crate::connections::Cursor::default();
     let mut active = false;
     let mut apply_error = None;
@@ -724,6 +725,7 @@ async fn run_agent(
             if reports_off {
                 (firewall_reporting, dns_reporting, tunnel_reporting) = (false, false, false);
                 (rate_reporting, speed_reporting, egress_reporting) = (false, false, false);
+                ssh_reporting = false;
                 (connections_reporting, termination_reporting) = (false, false);
                 (overlay_report, mptcp_report) = (None, None);
             }
@@ -754,6 +756,7 @@ async fn run_agent(
                         )
                     });
                     stats.egress_proxy = egress_reporting.then(Default::default);
+                    stats.ssh_inbound = ssh_reporting.then(Default::default);
                     // Why the newest policy was not taken, else why sets of
                     // the policy in force refuse everything.
                     stats.firewall = firewall_reporting.then(|| crate::firewall::Report {
@@ -782,6 +785,7 @@ async fn run_agent(
                 || connections_reporting
                 || termination_reporting
                 || egress_reporting
+                || ssh_reporting
                 || mptcp_report.is_some();
             match response {
                 // A controller replaced by an older release rejects fields it
@@ -859,6 +863,7 @@ async fn run_agent(
                             // An older controller sends none of these.
                             connections_reporting = synced.live_connections;
                             egress_reporting = synced.egress_proxy;
+                            ssh_reporting = synced.ssh_inbound;
                             block_cursor = synced.block_cursor.unwrap_or_default();
                             if connections_reporting {
                                 connection_requests = synced.live_connection_requests;
@@ -1227,6 +1232,9 @@ async fn reconcile(
             .send(
                 client
                     .post(base.join("api/v1/agent/reconcile")?)
+                    // Reconciliation precedes capability negotiation. Older
+                    // panels ignore headers but reject unknown JSON fields.
+                    .header("x-relay-ssh-inbound", "1")
                     .json(&ReconcileRequest {
                         lease: lease.cloned(),
                         ledger_id: ledger_id.clone(),

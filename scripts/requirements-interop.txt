@@ -1,2 +1,3 @@
 # Optional, isolated test environment only; not a platform runtime dependency.
 websockets==17.2
+paramiko==5.1.0

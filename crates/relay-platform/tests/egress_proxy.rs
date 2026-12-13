@@ -1039,7 +1039,7 @@ async fn udp_is_refused_so_nothing_leaves_around_the_upstream() {
         ),
         (
             &forward,
-            "an egress proxy applies only to rules whose clients choose the destination: a SOCKS5, HTTP CONNECT, HTTP/2 CONNECT or Shadowsocks inbound",
+            "an egress proxy applies only to rules whose clients choose the destination: a SOCKS5, HTTP CONNECT, HTTP/2 CONNECT, SSH or Shadowsocks inbound",
         ),
     ] {
         let (code, error) = api.publish(&node, &[rule]).await;

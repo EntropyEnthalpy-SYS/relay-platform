@@ -79,6 +79,12 @@ fn check_rule(rule: &Rule, port: Option<u16>) -> Result<()> {
     {
         return reject(400, "a shared rule listens on a single port, not a range");
     }
+    if rule.inbound_ssh.is_some() {
+        return reject(
+            400,
+            "a managed SSH inbound keeps a host key per server and cannot be a shared rule",
+        );
+    }
     if rule.protocol_gateway.is_some() {
         return reject(
             400,
