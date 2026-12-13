@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+pub mod paths;
+
 /// Most servers in one endpoint group.
 pub const MAX_MEMBERS: usize = 32;
 /// Most layers in one chain.
@@ -123,6 +125,8 @@ pub struct BuildInput {
     pub owner_id: Option<String>,
     #[serde(default)]
     pub expected_revisions: Option<BTreeMap<String, u64>>,
+    #[serde(default)]
+    pub path_routing: Option<paths::Request>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -215,6 +219,8 @@ pub struct PlannedHop {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct ChainPlan {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_routing: Option<paths::Preview>,
     pub entry_rule_id: String,
     pub hops: Vec<PlannedHop>,
     /// The batch apply would publish; rule ids are generated again by apply.

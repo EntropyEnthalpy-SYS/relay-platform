@@ -316,6 +316,7 @@ fn view_of(conn: &Connection, live: &mut refresh::Live<'_>, chain: &Chain) -> Re
 
 /// A forwarding built from a chain, not yet published.
 struct Built {
+    path_routing: Option<crate::chain::paths::Preview>,
     entry_rule_id: String,
     hops: Vec<PlannedHop>,
     batch: ConfigBatch,
@@ -347,6 +348,12 @@ fn endpoint_error(error: &str, port: Option<u16>) -> (bool, String) {
 /// layer's balance. Endpoints come from endpoint allocation; nothing is
 /// written.
 fn build(conn: &Connection, actor: &Actor, chain: &Chain, input: &BuildInput) -> Result<Built> {
+    if let Some(request) = &input.path_routing {
+        request.validate(actor, chain.layers.len())?;
+        if input.protocol != Protocol::Tcp {
+            return reject(400, "whole-path routing requires TCP");
+        }
+    }
     if !chain.enabled {
         return reject(
             409,
@@ -594,6 +601,11 @@ fn build(conn: &Connection, actor: &Actor, chain: &Chain, input: &BuildInput) ->
         }
     }
     Ok(Built {
+        path_routing: input
+            .path_routing
+            .as_ref()
+            .map(|request| request.preview(chain, input, &owner, &hops))
+            .transpose()?,
         entry_rule_id,
         hops,
         batch: ConfigBatch { updates },
@@ -905,6 +917,7 @@ impl Store {
             built.batch.clone(),
         )?;
         Ok(ChainPlan {
+            path_routing: built.path_routing,
             entry_rule_id: built.entry_rule_id,
             hops: built.hops,
             batch: built.batch,
@@ -919,6 +932,18 @@ impl Store {
         let tx = conn.transaction()?;
         let chain = visible_chain(&tx, actor, id)?;
         let built = build(&tx, actor, &chain, &input)?;
+        if let (Some(request), Some(preview)) = (&input.path_routing, &built.path_routing) {
+            if input.expected_revisions.is_none()
+                || !preview
+                    .paths
+                    .iter()
+                    .map(|p| &p.id)
+                    .eq(&request.confirmed_paths)
+            {
+                return reject(409, "preview again and confirm every whole path in order");
+            }
+            return reject(409, "whole-path routing requires path_routing_v1 agents");
+        }
         let published = topology::publish_in(&tx, &mut self.3.lock().unwrap(), actor, built.batch)?;
         put(&tx, &format!("{USE}{}", built.entry_rule_id), &built.record)?;
         audit(

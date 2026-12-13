@@ -627,6 +627,7 @@ mod restore_exemption_tests {
                             entry_port: None,
                             owner_id: None,
                             expected_revisions: None,
+                            path_routing: None,
                         },
                     )
                     .unwrap();

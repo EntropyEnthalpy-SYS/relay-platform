@@ -404,6 +404,7 @@ impl Fixture {
             entry_port: None,
             owner_id: None,
             expected_revisions: None,
+            path_routing: None,
         }
     }
     fn view(&self, id: &str) -> ChainView {
@@ -563,6 +564,146 @@ fn asymmetric() -> (Fixture, ChainView, GroupView, GroupView) {
         ],
     );
     (f, chain, first, second)
+}
+
+#[test]
+fn whole_paths_only_skip_the_explicit_intermediate_layer_and_require_confirmation() {
+    let f = Fixture::new(6);
+    let first = f.group("Relays", &[1, 2]);
+    let middle = f.group("Optional", &[3]);
+    let last = f.group("Exits", &[4, 5]);
+    let chain = f.chain(
+        "Paths",
+        &[
+            (&first, Balance::default()),
+            (&middle, Balance::default()),
+            (&last, Balance::default()),
+        ],
+    );
+    let before = f.revisions();
+    let mut input = f.input(0);
+    input.path_routing = Some(
+        serde_json::from_value(json!({"optional_layers":[2], "skip_edges":[{"from":1,"to":3}]}))
+            .unwrap(),
+    );
+    let plan = f
+        .store
+        .plan_chain(&f.admin, &chain.id, input.clone())
+        .unwrap();
+    let preview = plan.path_routing.unwrap();
+    assert_eq!(preview.connections_per_minute, 480);
+    let mut actual = BTreeSet::new();
+    for path in &preview.paths {
+        let route: Vec<_> = path.nodes.iter().map(|node| f.index(node)).collect();
+        assert_eq!(
+            path.skipped_layers,
+            if route.contains(&3) { vec![] } else { vec![2] }
+        );
+        assert!(actual.insert(route));
+    }
+    for relay in [1, 2] {
+        for exit in [4, 5] {
+            assert!(actual.remove(&vec![0, relay, 3, exit]));
+            assert!(actual.remove(&vec![0, relay, exit]));
+        }
+    }
+    assert!(actual.is_empty());
+    input.expected_revisions = Some(
+        plan.batch
+            .updates
+            .iter()
+            .map(|u| (u.node_id.clone(), u.expected_revision))
+            .collect(),
+    );
+    let apply_error = |i| {
+        f.store
+            .apply_chain(&f.admin, &chain.id, i)
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(apply_error(input.clone()).contains("confirm every"));
+    input.path_routing.as_mut().unwrap().confirmed_paths =
+        preview.paths.iter().map(|p| p.id.clone()).collect();
+    assert!(apply_error(input.clone()).contains("path_routing_v1"));
+    input.target = "192.0.2.81:443".into();
+    assert!(apply_error(input).contains("confirm every"));
+    assert_eq!(before, f.revisions());
+    assert!(f.view(&chain.id).uses.is_empty());
+}
+
+#[test]
+fn whole_paths_reject_unauthorized_skips_cycles_and_a_ninth_path() {
+    let (f, chain, _, _) = asymmetric();
+    let mut input = f.input(0);
+    let ops = f
+        .store
+        .create_user(&f.admin, "default", "ops", PASSWORD, Role::TenantAdmin)
+        .unwrap();
+    input.path_routing =
+        Some(serde_json::from_value(json!({"optional_layers":[], "skip_edges":[]})).unwrap());
+    assert_eq!(
+        status(
+            f.store
+                .plan_chain(&ops, &chain.id, input.clone())
+                .unwrap_err()
+        ),
+        403
+    );
+    assert_eq!(
+        status(
+            f.store
+                .apply_chain(&ops, &chain.id, input.clone())
+                .unwrap_err()
+        ),
+        403
+    );
+    let plan = f
+        .store
+        .plan_chain(&f.admin, &chain.id, input.clone())
+        .unwrap();
+    assert_eq!(plan.path_routing.unwrap().paths.len(), 6);
+    let mut looping = input.clone();
+    looping.target = plan.hops[0].advertise.clone();
+    assert_eq!(
+        status(
+            f.store
+                .plan_chain(&f.admin, &chain.id, looping)
+                .unwrap_err()
+        ),
+        400
+    );
+    input.protocol = Protocol::Both;
+    assert_eq!(
+        status(
+            f.store
+                .plan_chain(&f.admin, &chain.id, input.clone())
+                .unwrap_err()
+        ),
+        400
+    );
+    input.protocol = Protocol::Tcp;
+    for (optional, from, to) in [
+        (vec![], 0, 2),
+        (vec![1], 2, 0),
+        (vec![1], 0, 3),
+        (vec![2], 0, 2),
+        (vec![1], 0, 2),
+    ] {
+        input.path_routing = Some(
+            serde_json::from_value(
+                json!({"optional_layers":optional, "skip_edges":[{"from":from,"to":to}]}),
+            )
+            .unwrap(),
+        );
+        let error = f
+            .store
+            .plan_chain(&f.admin, &chain.id, input.clone())
+            .unwrap_err();
+        if optional == [1] && to == 2 {
+            assert!(error.to_string().contains("at most 8"));
+        }
+        assert_eq!(status(error), 400);
+    }
 }
 
 #[test]
@@ -4862,6 +5003,7 @@ async fn real_agents_keep_open_sessions_and_switch_to_the_new_relay() {
                 entry_port: None,
                 owner_id: None,
                 expected_revisions: None,
+                path_routing: None,
             },
         )
         .unwrap();
@@ -5049,6 +5191,7 @@ async fn another_session_outlasts_the_deadline(task: bool) {
                 entry_port: None,
                 owner_id: None,
                 expected_revisions: None,
+                path_routing: None,
             },
         )
         .unwrap();
