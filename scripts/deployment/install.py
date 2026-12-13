@@ -522,10 +522,18 @@ def preflight(layout, verified=None, supplied=None):
     if available < required:
         errors.append('insufficient free space for one new installation generation')
     bindable = None
+    preview = {}
     if supplied is not None:
         try:
             config = settings(layout.role, supplied)
             if layout.role == 'controller':
+                try:
+                    index = layout.load_index()
+                    if index and not index['removed']:
+                        migrate_caddy(layout, index['settings'], config)
+                    preview['trusted_proxies'] = config.get('trusted_proxies', [])
+                except (DeployError, OSError, ValueError) as error:
+                    errors.append('controller proxy preflight: ' + str(error))
                 address, _, port = config['listen'].rpartition(':')
                 host_address = address.strip('[]')
                 family = socket.AF_INET6 if ':' in host_address else socket.AF_INET
@@ -544,7 +552,7 @@ def preflight(layout, verified=None, supplied=None):
     return {'host': host, 'staged': layout.staged, 'role': layout.role, 'manager': manager,
             'ready': not errors, 'errors': errors, 'changes_system': False,
             'free_bytes': available, 'new_generation_required_bytes': required,
-            'controller_listener_bindable_now': bindable,
+            'controller_listener_bindable_now': bindable, **preview,
             'limitations': ['service-manager active is not node enrollment or business readiness',
                             'no firewall, sysctl, routing or low-port capabilities are changed']}
 
@@ -573,10 +581,19 @@ def migrate_caddy(layout, previous, config):
         return
     ip = config['listen'].rpartition(':')[0].strip('[]')
     path = layout.path('/etc/caddy/Caddyfile')
-    if ip not in ('127.0.0.1', '::1') or not path.exists():
+    if ip not in ('127.0.0.1', '::1'):
         return
-    layout.owned(path)
-    lines = regular(path, 1024 * 1024).decode().splitlines()
+    try:
+        path.lstat()
+        layout.owned(path)
+        lines = regular(path, 1024 * 1024).decode().splitlines()
+    except FileNotFoundError:
+        return
+    except (DeployError, OSError, UnicodeError) as error:
+        raise DeployError(f'Cannot inspect {path}: {error}. Use a regular UTF-8 file without links. '
+                          'The installer account (root on the host) must own the file and its parents. '
+                          'Remove group and other write access with chmod go-w on the affected path, '
+                          'then rerun preflight.') from error
     if any(line.partition('#')[0].split()[:2] == ['reverse_proxy', config['listen']] for line in lines):
         config['trusted_proxies'] = [ip]
 
@@ -636,6 +653,9 @@ def deploy(layout, verified, supplied, enrollment=None, ca=None, checkpoint=lamb
                     layout.guard(layout.rotation_path())
                     require(not layout.rotation_path().exists(), 'unowned logrotate file already exists')
             require(layout.role != 'agent' or token is not None, 'first agent installation requires a token file')
+        if layout.role == 'controller':
+            require(config.get('trusted_proxies', []) == report['trusted_proxies'],
+                    'trusted_proxies changed during installation; rerun preflight')
         generation = layout.write_generation(verified, config, ca_bytes)
         # Execute only the already-verified native payload, before selecting it.
         actual = bundle.build_info(layout.generations / generation / 'relay')

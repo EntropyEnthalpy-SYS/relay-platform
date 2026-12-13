@@ -66,19 +66,50 @@ class DeploymentTests(unittest.TestCase):
         path.parent.mkdir(parents=True)
         listen = self.default_settings['listen']
         path.write_text(f'panel.example {{\n reverse_proxy {listen}\n}}\n')
+        def preview(config):
+            report = install.preflight(self.layout, self.verified[1], config)
+            self.assertTrue(report['ready'], report['errors'])
+            return report['trusted_proxies']
+        self.assertEqual(preview(self.default_settings), [])
         self.deploy()
         wrapper = self.layout.current / 'run'
         self.assertNotIn('RELAY_TRUSTED_PROXIES', wrapper.read_text())
+        self.assertEqual(preview(self.default_settings), ['127.0.0.1'])
+        self.assertEqual(preview({**self.default_settings, 'trusted_proxies': ['::1']}), ['::1'])
         self.deploy(1)
         self.assertIn('RELAY_TRUSTED_PROXIES=127.0.0.1 ', wrapper.read_text())
         self.deploy(1, {**self.default_settings, 'trusted_proxies': []})
         self.assertIn('RELAY_TRUSTED_PROXIES= ', wrapper.read_text())
+        self.assertEqual(preview(self.default_settings), [])
         self.deploy(0)
         self.assertIn('RELAY_TRUSTED_PROXIES= ', wrapper.read_text())
         path.write_text(f'# reverse_proxy {listen}\n reverse_proxy {listen}0\n')
         config = self.default_settings.copy()
         install.migrate_caddy(self.layout, self.default_settings, config)
         self.assertNotIn('trusted_proxies', config)
+
+    def test_unsafe_caddy_upgrade_fails_before_the_installer_takes_its_lock(self):
+        self.deploy()
+        path = self.layout.path('/etc/caddy/Caddyfile')
+        path.parent.mkdir(parents=True)
+        path.write_text('reverse_proxy ' + self.default_settings['listen'])
+        for unsafe in (path, path.parent):
+            with self.subTest(unsafe=unsafe):
+                mode = unsafe.stat().st_mode
+                unsafe.chmod(mode | 0o020)
+                report = install.preflight(self.layout, self.verified[1], self.default_settings)
+                self.assertFalse(report['ready'])
+                self.assertTrue(report['controller_listener_bindable_now'])
+                self.assertRegex(' '.join(report['errors']), 'Caddyfile.*chmod')
+                with patch.object(self.layout, 'lock') as lock:
+                    with self.assertRaisesRegex(DeployError, 'Caddyfile'):
+                        self.deploy(1)
+                    lock.assert_not_called()
+                self.assertEqual(unsafe.stat().st_mode, mode | 0o020)
+                explicit = {**self.default_settings, 'trusted_proxies': []}
+                self.assertTrue(install.preflight(self.layout, self.verified[1], explicit)['ready'])
+                unsafe.chmod(mode)
+        self.assertTrue(self.deploy(1)['changed'])
 
     def break_at(self, boundary):
         def fail(at):

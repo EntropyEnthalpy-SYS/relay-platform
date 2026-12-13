@@ -119,6 +119,8 @@ python3 scripts/relay_deploy.py preflight --role controller --config controller.
 
 Continue only when preflight shows `"ready": true`. Otherwise fix the listed `errors` first. A common one is port 18090 already being in use; pick another port in `controller.json` and in step 5.
 
+From 0.155.0, check `trusted_proxies` in the controller preflight output. `[]` means no proxies; the same-host IPv4 example should show `["127.0.0.1"]`. If Caddy detection stops an upgrade, check the owner and permissions of the reported file or directory. It must belong to root and not be writable by the group or others. Keep Caddy's read access. Run preflight again after correcting it. Use the 0.155.0 scripts for installation, status, rollback and re-upgrade: older scripts cannot read an installation record containing `trusted_proxies`.
+
 Install, start, and make it start on every boot:
 
 ```sh
