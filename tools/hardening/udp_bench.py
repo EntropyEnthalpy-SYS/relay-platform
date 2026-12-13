@@ -61,22 +61,29 @@ def competing_tcp(host, source='E', sink='A'):
                     worker.join(2)
 
 
-def sample(client, target, agents, rate, seconds, warm, reverse=False, tcp=None):
-    # Establish the association before sampling, including for download only.
+def associate(client, target):
     target.settimeout(2)
     marker = os.urandom(16)
     client.send(marker)
     while True:
         data, peer = target.recvfrom(65536)
         if data == marker:
-            break
+            return peer
+
+
+def sample(client, target, agents, rate, seconds, warm, reverse=False, tcp=None, *, peer=None, start=None,
+           counts=None):
+    if peer is None:
+        peer = associate(client, target)
     tx, rx = (target, client) if reverse else (client, target)
     dest = peer if reverse else client.getpeername()
     padding = bytes(1184)
     step = round(9600000 / rate)
-    start = monotonic_ns() + warm * 10**9
+    if start is None:
+        start = monotonic_ns() + warm * 10**9
     end = start + seconds * 10**9
     at = start - warm * 10**9
+    seen = bytearray((end - at) // step + 1)
     seq = sent = 0
     before = None
     times = {}
@@ -103,18 +110,23 @@ def sample(client, target, agents, rate, seconds, warm, reverse=False, tcp=None)
             assert source == (client.getpeername() if reverse else peer), 'source changed'
             assert len(data) == 1200 and data[16:] == padding
             n, stamp = struct.unpack_from('!QQ', data)
+            assert n < seq and not seen[n], 'unknown or duplicate delivery'
+            seen[n] = 1
             if stamp >= start:
-                assert n not in times, 'duplicate delivery'
                 times[n] = (monotonic_ns() - stamp)/1e6
     assert times, 'no data'
     delays = list(times.values())
     jitter = sorted(abs(a-b) for a,b in zip(delays,delays[1:]))
     delays.sort()
     mbps = len(times)*9600/seconds/1e6
+    delivered = sum(seen)
+    if counts is not None:
+        counts.put(('down' if reverse else 'up', seq, delivered))
     print('down' if reverse else 'up', 'load', rate, 'goodput', round(mbps, 3),
           'missing_pct', round(100*(sent-len(times))/sent, 3), 'ms p50/95/99',
           [round(delays[int(q*len(delays))], 3) for q in (.50,.95,.99)],
-          'jitter95', round(jitter[int(.95*len(jitter))], 3), 'cores', cores, flush=True)
+          'jitter95', round(jitter[int(.95*len(jitter))], 3), 'cores', cores,
+          'sent/received', sent, len(times), 'including_warmup', seq, delivered, flush=True)
     return (cubic, mbps) if tcp else mbps
 
 
@@ -127,7 +139,7 @@ def competition(nodes, condition, plain, pair, target, agents, delay):
     compare(nodes, condition, plain, pair, target, delay, competing_tcp, flood)
 
 
-def measure(api, nodes, ids, agents, destination, condition, wait, downgrade):
+def measure(api, nodes, ids, agents, destination, condition, wait, downgrade, rollback):
     print('Isolated netem only. No public network data.')
     target = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     target.bind((destination, 0))
@@ -269,7 +281,70 @@ def measure(api, nodes, ids, agents, destination, condition, wait, downgrade):
             pair, _ = build('second-ordinary', 'A')
         competition(nodes, condition, plain, pair, target, agents, delay)
         return
-    triple,triple_status = build('triple','ABC',8)
+    case = os.getenv('RELAY_UDP_CASE', '')
+    triple,triple_status = build('triple','ABC',25 if case in ('download25', 'duplex25') else 8)
+    if case == 'rollback':
+        def check_delivery(active):
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+                target.settimeout(2)
+                for address in (plain, pair, triple):
+                    payload = os.urandom(32)
+                    client.sendto(payload, address)
+                    if active or address == plain:
+                        assert target.recv(65536) == payload
+                    else:
+                        assert not select.select([target], [], [], 1)[0], 'unexpected fallback'
+        check_delivery(True)
+        entry = f'nodes/{ids["E"]}/config'
+        for stage in rollback():
+            if stage == 'upgraded':
+                wait(lambda: len([s for s in triple_status() if s['rtt_us']]) == 3, 30)
+                wait(lambda: len([s for s in pair_status() if s['rtt_us']]) == 2, 30)
+                check_delivery(True)
+                print('upgraded: authenticated paths deliver again')
+                continue
+            sleep(4)
+            found = set()
+            for node in 'EABCX':
+                path = f'nodes/{ids[node]}/config'
+                cfg = api(path)
+                for rule in cfg['rules']:
+                    if rule['id'] not in managed:
+                        continue
+                    found.add(rule['id'])
+                    assert all(t['paused'] and not t.get('paused_until_ms') for t in rule['targets'])
+                    rule['targets'][0]['paused'] = False
+                    result = api(path, dict(expected_revision=cfg['revision'], rules=cfg['rules']),
+                                 method='PUT', expected=409)
+                    assert 'managed whole path' in str(result), 'unrelated edit rejection'
+                    rule['targets'][0]['paused'] = True
+                assert api(path)['rules'] == cfg['rules']
+            assert found == managed
+            cfg = api(entry)
+            ordinary, = [r for r in cfg['rules'] if r['id'] not in managed]
+            if stage == 'old':
+                ordinary['name'] = 'edited after rollback'
+                api(entry, dict(expected_revision=cfg['revision'], rules=cfg['rules']), method='PUT')
+            else:
+                assert ordinary['name'] == 'edited after rollback', 'missing replayed edit'
+            check_delivery(False)
+            print(stage, 'protected rules', len(found), 'ordinary editable and live; managed closed')
+        return
+    if case in ('download', 'duplex', 'download25', 'duplex25'):
+        from udp_accounting import measure_directions
+        measure_directions(api, agents, target, triple, case.startswith('duplex'))
+        return
+    if case.startswith(('wg', 'quic')):
+        from udp_stream import measure_stream
+        paths = case.removeprefix('wg').removeprefix('quic')
+        assert paths in ('A', 'B', 'C', 'AB', 'ABC')
+        address, status = (pair, pair_status) if paths == 'AB' else (triple, triple_status)
+        for other in 'ABC':
+            if other not in paths:
+                condition('E', other, 'loss 100%')
+        wait(lambda: sum(s['rtt_us'] is not None for s in status()) == len(paths))
+        measure_stream(case, address, target, status)
+        return
     wide,wide_status = build('wide','ABC',25)
     quick = os.getenv('RELAY_UDP_QUICK') == '1'
     def test(label, addr, rate, reverse=False):
@@ -279,7 +354,6 @@ def measure(api, nodes, ids, agents, destination, condition, wait, downgrade):
             client.connect(addr)
             client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
             return sample(client,target,agents,rate,3 if quick else 60,2 if quick else 10,reverse)
-    case = os.getenv('RELAY_UDP_CASE')
     if case == 'failover':
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
             client.connect(pair)

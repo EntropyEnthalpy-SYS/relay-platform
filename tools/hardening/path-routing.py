@@ -141,8 +141,8 @@ def check(root, stack, binary, old, performance=False, udp=False):
     seed = root/'seed'
     port = c.free_port()
     c.free_port = lambda: port
-    def panel(exe):
-        proc, origin = c.start(exe, root/'state', seed)
+    def panel(exe, state=root/'state'):
+        proc, origin = c.start(exe, state, seed)
         stack.callback(c.stop, proc)
         return proc, origin
     controller, origin = panel(binary)
@@ -151,9 +151,9 @@ def check(root, stack, binary, old, performance=False, udp=False):
     for srv in [control, echo]:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     session = None
-    def api(path, body=None, method=None):
+    def api(path, body=None, method=None, expected=200):
         code, result = c.json_request(origin, '/api/v1/'+path, body, session, method=method)
-        assert code == 200, (path, code, result.get('error') if isinstance(result,dict) else '')
+        assert code == expected, (path, code, result.get('error') if isinstance(result,dict) else '')
         return result
     session = api('auth/login',dict(username='admin',password=seed.read_text().strip()))['token']
     ids, agents = {}, {}
@@ -188,7 +188,28 @@ def check(root, stack, binary, old, performance=False, udp=False):
             else:
                 c.stop(controller)
                 controller, origin = panel(old)
-        measure(api, nodes, ids, agents, destination, condition, wait, downgrade)
+        def rollback():
+            nonlocal controller, origin
+            state = root/'state'
+            active, retired = root/'active.db', root/'retired.db'
+            def backup(exe, path):
+                subprocess.run([exe, 'backup', '--database', state/'controller.sqlite', '--output', path],
+                               check=True, stdout=subprocess.DEVNULL)
+            backup(binary, active)
+            downgrade(None)
+            yield 'old'
+            backup(old, retired)
+            for path in (active, retired):
+                c.stop(controller)
+                restored = root/path.stem
+                subprocess.run([old, 'restore', '--backup', path, '--recovery-log', state/'recovery.log',
+                                '--output', restored], check=True, stdout=subprocess.DEVNULL)
+                controller, origin = panel(old, restored)
+                yield path.stem
+            c.stop(controller)
+            controller, origin = panel(binary, restored)
+            yield 'upgraded'
+        measure(api, nodes, ids, agents, destination, condition, wait, downgrade, rollback)
         return
     def build(groups, smart):
         layers = []

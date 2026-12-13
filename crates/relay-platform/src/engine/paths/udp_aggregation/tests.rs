@@ -7,6 +7,15 @@ use tokio::net::UdpSocket;
 use tokio::time::{Instant, sleep_until, timeout};
 
 async fn pair(transport: TransportConfig, wrong: &str) -> Result<(Connection, Connection)> {
+    connect_pair(transport, wrong, "127.0.0.1:0".parse()?, None).await
+}
+
+async fn connect_pair(
+    transport: TransportConfig,
+    wrong: &str,
+    bind: SocketAddr,
+    via: Option<SocketAddr>,
+) -> Result<(Connection, Connection)> {
     let a = Identity::new()?;
     let b = Identity::new()?;
     let stale = Identity::new()?;
@@ -15,16 +24,66 @@ async fn pair(transport: TransportConfig, wrong: &str) -> Result<(Connection, Co
     let client_pin = if wrong == "client" { &stale } else { &a };
     let rx = Endpoint::server(
         server(&b, vec![client_pin.public()], transport.clone())?,
-        "127.0.0.1:0".parse()?,
+        bind,
     )?;
-    let tx = Endpoint::client("127.0.0.1:0".parse()?)?;
+    let tx = Endpoint::client(SocketAddr::new(bind.ip(), 0))?;
     let outgoing = tx.connect_with(
         client(&a, server_pin.public(), transport)?,
-        rx.local_addr()?,
+        via.unwrap_or(rx.local_addr()?),
         "relay.invalid",
     )?;
     let incoming = async { Ok::<_, anyhow::Error>(rx.accept().await.context("closed")?.await?) };
     tokio::try_join!(async { Ok::<_, anyhow::Error>(outgoing.await?) }, incoming)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run inside the isolated path-routing.py --udp topology"]
+async fn udp_single_quic_stream() -> Result<()> {
+    let target = SocketAddr::from((
+        [198, 18, 0, 2],
+        std::env::var("RELAY_TARGET_PORT")?.parse()?,
+    ));
+    let entry = SocketAddr::from((
+        [198, 18, 0, 10],
+        std::env::var("RELAY_ENTRY_PORT")?.parse()?,
+    ));
+    let mut transport = TransportConfig::default();
+    transport
+        .congestion_controller_factory(Arc::new(CubicConfig::default()))
+        .mtu_discovery_config(None)
+        .initial_mtu(1200);
+    let (client, server) = timeout(
+        Duration::from_secs(10),
+        connect_pair(transport, "", target, Some(entry)),
+    )
+    .await??;
+    ensure!(
+        server.remote_address().ip() == std::net::Ipv4Addr::new(198, 18, 0, 14),
+        "unexpected exit"
+    );
+    let mut sender = client.open_uni().await?;
+    let pump = tokio::spawn(async move {
+        let block = vec![0; 65536];
+        while sender.write_all(&block).await.is_ok() {}
+    });
+    let mut stream = timeout(Duration::from_secs(10), server.accept_uni()).await??;
+    let start = Instant::now() + Duration::from_secs(10);
+    let end = start + Duration::from_secs(60);
+    let mut bytes = 0;
+    while let Ok(chunk) = tokio::time::timeout_at(end, stream.read_chunk(65536, true)).await {
+        let n = chunk?.context("unexpected stream end")?.bytes.len();
+        let now = Instant::now();
+        if now >= end {
+            break;
+        }
+        if now >= start {
+            bytes += n;
+        }
+    }
+    ensure!(!pump.is_finished() && bytes > 0, "stream stopped");
+    pump.abort();
+    println!("stream_bytes {bytes}");
+    Ok(())
 }
 
 #[tokio::test]
