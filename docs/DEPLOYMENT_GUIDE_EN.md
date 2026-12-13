@@ -49,7 +49,7 @@ git clone --branch "v$V" --depth 1 https://github.com/EntropyEnthalpy-SYS/relay-
 cd /root/relay-build-$V
 ```
 
-Install Rust if it is missing ([official instructions](https://rust-lang.org/tools/install/)), then build with the same Rust version the project's CI uses:
+Current sources require Rust 1.91 or newer. To avoid the [RustSec advisories for heapless 0.8](https://github.com/RustSec/advisory-db/tree/9af89d8/crates/heapless), Relay pins heapless 0.9.4 and smoltcp 0.14.0, which requires Rust 1.91. Install Rust if it is missing ([official instructions](https://rust-lang.org/tools/install/)), then build with the same Rust version the project's CI uses:
 
 ```sh
 . "$HOME/.cargo/env"

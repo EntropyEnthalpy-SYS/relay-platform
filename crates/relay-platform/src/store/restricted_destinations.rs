@@ -112,7 +112,7 @@ impl<'a> OwnAddresses<'a> {
 
 /// The literal IPs a rule listens on that are this node's own: neither
 /// loopback nor the wildcard.
-fn listening_ips(rule: &Rule) -> impl Iterator<Item = IpAddr> + '_ {
+pub(super) fn listening_ips(rule: &Rule) -> impl Iterator<Item = IpAddr> + '_ {
     std::iter::once(rule.listen.ip())
         .chain(rule.protocol_gateway.as_ref().map(|g| g.listen.ip()))
         .map(crate::model::canonical_ip)

@@ -57,7 +57,7 @@ fn put(tx: &Transaction<'_>, key: &str, value: &str) -> Result<()> {
     )?;
     Ok(())
 }
-fn load(conn: &Connection, id: &str) -> Result<Option<Stored>> {
+pub(super) fn load(conn: &Connection, id: &str) -> Result<Option<Stored>> {
     get(conn, &key(id))?
         .map(|value| serde_json::from_str(&value).context("invalid stored firewall rule set"))
         .transpose()
@@ -127,10 +127,17 @@ fn desired_rules(conn: &Connection, node: &str) -> Result<Vec<Rule>> {
 /// bindings and every set they or the rules use.
 fn policy_for(conn: &Connection, node: &str, rules: &[Rule]) -> Result<Policy> {
     let binding = binding(conn, node)?;
+    let exit = wireguard::egress::configured(conn, node)?.filter(|e| e.enabled);
     let ids: BTreeSet<&str> = [&binding.inbound_set_id, &binding.outbound_set_id]
         .into_iter()
         .flatten()
         .map(String::as_str)
+        .chain(
+            exit.iter()
+                .flat_map(|e| &e.devices)
+                .filter(|d| d.enabled)
+                .filter_map(|d| d.policy.firewall_inbound_set.as_deref()),
+        )
         .chain(
             rules
                 .iter()
@@ -152,7 +159,7 @@ fn policy_for(conn: &Connection, node: &str, rules: &[Rule]) -> Result<Policy> {
 pub(super) fn policy(conn: &Connection, node: &str) -> Result<Policy> {
     policy_for(conn, node, &desired_rules(conn, node)?)
 }
-fn check_size(conn: &Connection, node: &str, policy: &Policy) -> Result<()> {
+pub(super) fn check_size(conn: &Connection, node: &str, policy: &Policy) -> Result<()> {
     if serde_json::to_vec(policy)?.len() > firewall::MAX_POLICY_BYTES {
         let name: String =
             conn.query_row("SELECT name FROM nodes WHERE id=?1", [node], |r| r.get(0))?;
@@ -405,6 +412,19 @@ fn bindings(conn: &Connection) -> Result<HashMap<String, Vec<BindingRef>>> {
         }
     }
     for config in topology::all_configs(conn)?.into_values() {
+        if let Some(exit) = wireguard::egress::configured(conn, &config.node_id)? {
+            for device in exit.devices {
+                if let Some(id) = device.policy.firewall_inbound_set {
+                    found.entry(id).or_default().push(BindingRef {
+                        layer: Layer::RuleInbound,
+                        node_id: config.node_id.clone(),
+                        node_name: name(&config.node_id),
+                        rule_id: Some(device.id),
+                        rule_name: Some("WireGuard".into()),
+                    });
+                }
+            }
+        }
         for rule in &config.rules {
             if let Some(id) = &rule.firewall_inbound_set {
                 found.entry(id.clone()).or_default().push(BindingRef {

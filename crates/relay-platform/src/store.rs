@@ -1078,13 +1078,54 @@ impl Store {
         }
         tx.execute("UPDATE agent_meters SET enabled=0", [])?;
         tx.execute("DELETE FROM agent_rule_budgets", [])?;
-        for rule in &config.rules {
+        Self::install_meters(&tx, &config.rules)?;
+        tx.execute("INSERT INTO metadata(key,value) VALUES('agent_config',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[serde_json::to_string(config)?])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn install_meters<'a>(
+        tx: &Transaction<'_>,
+        rules: impl IntoIterator<Item = &'a Rule>,
+    ) -> Result<()> {
+        for rule in rules {
             for id in &rule.budget_ids {
                 tx.execute("INSERT INTO agent_rule_budgets(rule_id,meter_epoch,budget_id) VALUES(?1,?2,?3)",params![rule.id,rule.meter_epoch,id])?;
             }
             tx.execute("INSERT INTO agent_meters(rule_id,meter_epoch,enabled,quota_bytes,expires_at_ms,budgeted) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(rule_id,meter_epoch) DO UPDATE SET enabled=excluded.enabled,quota_bytes=excluded.quota_bytes,expires_at_ms=excluded.expires_at_ms,budgeted=excluded.budgeted",params![rule.id,rule.meter_epoch,rule.enabled,rule.quota_bytes,rule.expires_at_ms,!rule.budget_ids.is_empty()])?;
         }
-        tx.execute("INSERT INTO metadata(key,value) VALUES('agent_config',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[serde_json::to_string(config)?])?;
+        Ok(())
+    }
+
+    pub(crate) fn exit_meters(&self, peers: &[crate::wireguard::egress::Peer]) -> Result<()> {
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        // Only ids installed by a previous lease. Old ordinary rules may predate the prefix reservation.
+        let old: Option<String> = tx
+            .query_row(
+                "SELECT value FROM metadata WHERE key='agent_wg_meters'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(old) = old {
+            for (id, epoch) in serde_json::from_str::<Vec<(String, String)>>(&old)? {
+                tx.execute(
+                    "UPDATE agent_meters SET enabled=0 WHERE rule_id=?1 AND meter_epoch=?2",
+                    params![id, epoch],
+                )?;
+                tx.execute(
+                    "DELETE FROM agent_rule_budgets WHERE rule_id=?1 AND meter_epoch=?2",
+                    params![id, epoch],
+                )?;
+            }
+        }
+        Self::install_meters(&tx, peers.iter().map(|p| &p.rule))?;
+        let ids: Vec<_> = peers
+            .iter()
+            .map(|p| (&p.rule.id, &p.rule.meter_epoch))
+            .collect();
+        tx.execute("INSERT INTO metadata(key,value) VALUES('agent_wg_meters',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[serde_json::to_string(&ids)?])?;
         tx.commit()?;
         Ok(())
     }

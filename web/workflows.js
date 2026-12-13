@@ -1,4 +1,28 @@
 // Shared by the console and its contract tests. Rules remain the source of truth.
+// Only the public key is enumerable. Keep the browser key in the closure until
+// the operator renders the local configuration, never in the enrollment JSON.
+export async function wireguardExitKey(subtle = globalThis.crypto?.subtle) {
+  if (!subtle) return null;
+  let pair;
+  try {
+    pair = await subtle.generateKey('X25519', true, ['deriveBits']);
+  } catch (error) {
+    if (error.name === 'NotSupportedError') return null;
+    throw error;
+  }
+  const public_key = btoa(String.fromCharCode(...new Uint8Array(await subtle.exportKey('raw', pair.publicKey))));
+  return {
+    public_key,
+    async takePrivateKey() {
+      if (!pair) throw new Error('key_already_exported');
+      const { privateKey } = pair;
+      pair = null;
+      const { d } = await subtle.exportKey('jwk', privateKey);
+      return d.replaceAll('-', '+').replaceAll('_', '/') + '=';
+    },
+  };
+}
+
 export function serviceKind(rule) {
   if (rule.protocol_gateway) return 'gateway';
   if (rule.inbound_shadowsocks) return 'ss';

@@ -22,6 +22,47 @@ unshare -Urn sh -ec 'ip link set lo up; python3 tools/hardening/inc1a-probe.py -
 
 `upgrade.py` uses the same local URL for baseline, upgrade and rollback to compare Surge headers too. It checks every byte of 15 responses after upgrading 0.154.0 and after each rollback. It reports differences on upgrade from 0.151.0, which predates routing templates and subscription DNS. `mutations.sh` uses temporary copies, requires the named Q6 tests to fail, and prints the location of the logs. The address probe runs with no external interfaces, uses a private mount namespace for DNS and removes its temporary working directory. Check `summary.json` for the split between refusals with and without a record, and `results.jsonl` for the individual observations. Do not publish process logs.
 
+## WireGuard exit prototype
+
+`scripts/verify.sh` also runs `sh tools/hardening/check-smoltcp.sh` to reconstruct the [local smoltcp source](../../third_party/smoltcp/README.md) from the pinned crate and compare every file. The `wireguard_egress` tests cover TCP reassembly across resizing and the peak allocation budget, including the temporary overlap of both buffers.
+
+Linux only, with kernel WireGuard, `wg`, `ip`, `tc` (netem), util-linux and Python 3.12 or newer. Build once before going offline. Run from the repository root:
+
+```sh
+cargo test --locked --lib wireguard_egress
+unshare -Urn python3 tools/hardening/wireguard-egress.py
+```
+
+The script requires an empty network namespace. It places the kernel client and echo target in two additional namespaces. The target addresses exist only on this isolated link. It checks source addresses and payloads for TCP and UDP over both IP families, resets the kernel peer ten times, then drops all outer traffic for 30 seconds and tests recovery without touching the peers. The private key goes to `wg` over stdin. The fixture does not test a production listener or measure throughput.
+
+## Managed WireGuard exit
+
+Use the same prerequisites as the prototype, plus `ss` and `taskset`. Set `OLD155` to the original 0.155.0 executable. The release tests start a controller and an enrolled agent in the isolated namespace. The client uses kernel WireGuard. No test listener replaces the production exit.
+
+```sh
+cargo build --locked --release --bin relay
+export OLD155
+for mode in policy quota budget rate rekey restart rollback outage memory up1 down1 up8 down8; do
+  unshare -Urn python3 tools/hardening/wireguard-managed.py target/release/relay "$mode" || exit 1
+done
+```
+
+`policy` checks both IP families, the ledger, forbidden destinations with live receivers, server firewall changes and revocation. `rollback` generates pending traffic before restarting the controller on the old version. `outage` drops traffic for 30 seconds, then suspends only the controller past lease expiry. Neither it nor `restart` resets the client peer. `memory` needs a file descriptor limit above 2,500. Benchmarks pin the agent to CPUs 4–7 and use a shared 1 Gbit/s netem queue with 7 ms one-way delay. After 5 seconds of warmup, measure received payload for 60 seconds. `MEASURE_SECONDS` overrides the sample length for diagnostics. Client retransmits measure only the client TCP sender, not the exit's inner download stream.
+
+### Browser exports and basic AmneziaWG
+
+Use the managed exit prerequisites above, plus Python Playwright, a Chromium installation with working fonts, `/dev/net/tun`, mihomo 1.19.34 and [the pinned amneziawg-go build](../../docs/WIREGUARD_EGRESS.md). Set `CHROMIUM` to the browser executable, `MIHOMO_HOME` to the directory with `mihomo`, `geoip.metadb` and `geosite.dat`, `AWG_GO` to `amneziawg-go`, and `RELAY_TEST_PROTOCOL_ENGINE` to sing-box 1.14.4 with WireGuard support. No external connectivity is needed. Isolate `/run` for each client's control socket.
+
+```sh
+for mode in browser browser-udp mihomo mihomo-clean mihomo-cold amneziawg-go; do
+  unshare -Urnm sh -ec 'mount -t tmpfs tmpfs /run; python3 tools/hardening/wireguard-managed.py target/release/relay "$1"' sh "$mode" || exit 1
+done
+```
+
+`browser` starts with the feature off. Chromium enables it, creates the exit, registers a device, reads the five download blobs without writing profiles to disk, decodes both lossless QR canvases and checks that closing the dialog removes the private profile. It sets policy and enables both switches. The kernel client and amneziawg-go use decoded settings; mihomo and sing-box use exported fragments with a local SOCKS test input and a route to the exported peer. Each must reach the target through the exit over TCP and UDP and advance the same ledger by exactly the payload size. `browser-udp` reverses the order and reports a local retry if the target has not received the first UDP request after two seconds. These tests do not exercise a phone camera, public network or system DNS.
+
+`mihomo` and `amneziawg-go` inject faults and a 30-second outage. `mihomo-clean` retains the outage without corrupting packets or dropping the first handshake response. `mihomo-cold` reproduces the pinned client's initial TCP failure when the first handshake response is lost and checks recovery on an immediate fresh connection. Count logged UDP retries separately from first-attempt successes. Never infer a public loss rate from these runs.
+
 ## SSH throughput
 
 Use a release binary. The following compares plain TCP and OpenSSH `-L` with each allowed cipher. The second and third runs add 7 ms in each direction on the client leg only. The last run shares one SSH connection across four independent transfers. Keep the `tc` commands inside `unshare` so they cannot affect the host.

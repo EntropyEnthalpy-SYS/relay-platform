@@ -1,10 +1,12 @@
 import { t as translate, msg, localize, getLanguage, setupLanguageSwitcher, eventMessage, incidentMessage } from '/assets/i18n.js';
 import { createConsoleUI, canVisit, parseRoute, navView } from '/assets/console-ui.js';
 import { createGlobe, cities, cityFor } from '/assets/globe.js';
+import { exitProfiles, exitQr } from '/assets/exit-config.js';
+import { wireguardExitKey } from '/assets/workflows.js';
 import { serviceKind, splitEndpoint, clientEndpoint, applicationState, buildForwardingPath, shadowsocksPath, shadowsocksClientProfile, forwardingDiagram, forwardingPathDiagram, forwardingPathRoots } from '/assets/workflows.js';
 const $ = (s, root = document) => root.querySelector(s);
 const state = { token: sessionStorage.getItem('relay-session'), actor: null, view: 'overview', overviewFilter: '', nodes: [], usage: [], nodeFilter: {}, selectedNodes: new Set(), selectedNode: null, dnsZone: null, config: null, features: {}, busy: false };
-const titles = localize({ overview: '运行总览', nodes: '节点管理', rules: '转发规则 · 按服务器', topology: '转发规则', health: '目标健康', usage: '流量账本', subscriptions: '客户端订阅', pool: '节点池', routing: '分流模板', dns: 'DNS 管理', wireguard: 'WireGuard 组网', federation: '跨面板共享', announcements: '公告', commerce: '钱包与订单', tickets: '工单', templates: '规则模板', firewall: '防火墙规则集', budgets: '共享额度', users: '用户与权限', account: '账户安全', logs: '实时日志', diagnostics: '诊断报告', audit: '操作审计', alerts: '告警通知', recovery: '恢复保护', features: '可选功能', capabilities: '功能进度', guide: '使用指南' });
+const titles = localize({ overview: '运行总览', nodes: '节点管理', rules: '转发规则 · 按服务器', topology: '转发规则', health: '目标健康', usage: '流量账本', subscriptions: '客户端订阅', pool: '节点池', routing: '分流模板', dns: 'DNS 管理', wireguard: 'WireGuard 组网', exits: '互联网出口', federation: '跨面板共享', announcements: '公告', commerce: '钱包与订单', tickets: '工单', templates: '规则模板', firewall: '防火墙规则集', budgets: '共享额度', users: '用户与权限', account: '账户安全', logs: '实时日志', diagnostics: '诊断报告', audit: '操作审计', alerts: '告警通知', recovery: '恢复保护', features: '可选功能', capabilities: '功能进度', guide: '使用指南' });
 const roleNames = localize({ system_admin: '系统管理员', tenant_admin: '租户管理员', viewer: '只读用户' });
 const canWrite = () => state.actor?.role !== 'viewer';
 const scopeNames = localize({ read: '读取全部可见数据', 'nodes:write': '节点与配置写入', 'budgets:write': '共享额度写入', 'users:write': '用户与租户写入' });
@@ -509,7 +511,7 @@ new MutationObserver(toneCards).observe($('#content'), { childList: true, subtre
 async function renderGuide() { consoleUI.renderGuide($('#content')); }
 async function refresh() {
   if (!state.actor || state.busy) return; const requestedActor = state.actor, requestedView = state.view, requestedNode = state.selectedNode, requestedHash = location.hash, requestedLanguage = getLanguage(), requestedOverviewLayout = overviewLayout; state.busy = true; $('#refresh').disabled = true;
-  try { await ({ overview: renderOverview, nodes: renderNodes, rules: renderRules, usage: renderUsage, subscriptions: renderSubscriptions, pool: renderPool, routing: renderRouting, dns: renderDns, wireguard: renderWireguard, federation: renderFederation, announcements: renderAnnouncements, commerce: renderCommerce, tickets: renderTickets, templates: renderTemplates, firewall: renderFirewall, budgets: renderBudgets, users: renderUsers, account: renderAccount, audit: renderAudit, logs: renderLogs, diagnostics: renderDiagnostics, alerts: renderAlerts, recovery: renderRecovery, features: renderFeatures, topology: renderTopology, health: renderHealth, capabilities: renderCapabilities, guide: renderGuide })[state.view](); $('#refreshed').textContent = msg`更新于 ${new Date().toLocaleTimeString(getLanguage(), { hour12: false })}`; }
+  try { await ({ overview: renderOverview, nodes: renderNodes, rules: renderRules, usage: renderUsage, subscriptions: renderSubscriptions, pool: renderPool, routing: renderRouting, dns: renderDns, wireguard: renderWireguard, exits: renderExits, federation: renderFederation, announcements: renderAnnouncements, commerce: renderCommerce, tickets: renderTickets, templates: renderTemplates, firewall: renderFirewall, budgets: renderBudgets, users: renderUsers, account: renderAccount, audit: renderAudit, logs: renderLogs, diagnostics: renderDiagnostics, alerts: renderAlerts, recovery: renderRecovery, features: renderFeatures, topology: renderTopology, health: renderHealth, capabilities: renderCapabilities, guide: renderGuide })[state.view](); $('#refreshed').textContent = msg`更新于 ${new Date().toLocaleTimeString(getLanguage(), { hour12: false })}`; }
   catch (error) { if (state.actor === requestedActor && state.actor && state.view === requestedView && location.hash === requestedHash && $('#content .loading-state')) $('#content').replaceChildren(empty(translate('页面暂时无法加载'), error.message, button(translate('重新加载'), () => { $('#notification').classList.add('hidden'); return refresh(); }, 'primary'))); throw error; }
   finally { state.busy = false; $('#refresh').disabled = false; if (state.actor && (state.actor !== requestedActor || getLanguage() !== requestedLanguage || state.view !== requestedView || location.hash !== requestedHash || (state.view === 'overview' && requestedOverviewLayout !== overviewLayout) || (['rules', 'health'].includes(requestedView) && requestedNode !== state.selectedNode))) queueMicrotask(() => refresh().catch(e => notify(e.message, true))); }
 }
@@ -4901,6 +4903,149 @@ function editAlertChannel(existing) {
   });
   modal(existing ? msg`编辑通知通道 · ${existing.name}` : translate('添加通知通道'), form);
 }
+// Exit settings never modify overlay membership or the host routing table.
+const exitsPath = '/wireguard/egresses';
+async function renderExits() {
+  const actor = state.actor;
+  if (!featureOn('wireguard-egress')) {
+    $('#content').replaceChildren(empty(translate('互联网出口未开启'), '', button(translate('前往可选功能'), () => navigate('features'), 'primary')));
+    return;
+  }
+  const [rows, nodes, users] = await Promise.all([api(exitsPath), api('/nodes'), api('/users')]);
+  if (state.view !== 'exits' || actor !== state.actor) return;
+  const available = nodes.filter(n => !rows.some(r => r.exit.node_id === n.id));
+  const actions = el('div', undefined, 'row-actions');
+  actions.append(button(translate('刷新'), renderExits));
+  if (available.length) actions.append(button(translate('＋ 新建出口'), () => exitForm(available), 'primary'));
+  const head = panel(translate('WireGuard 互联网出口'), translate('先选择节点，再登记设备。设备和出口都启用后才能上网。不会改变原有组网。'), actions);
+  if (!rows.length) head.append(empty(translate('还没有互联网出口'), available.length ? translate('新建后等待节点确认公钥。') : translate('先注册节点，再创建规则。')));
+  $('#content').replaceChildren(head, ...rows.map(row => exitPanel(row, nodes.find(n => n.id === row.exit.node_id), users)));
+}
+async function changeExit(exit, path, fields, method = 'PATCH') {
+  return api(`${exitsPath}/${exit.node_id}${path}`, { method, body: { expected_revision: exit.revision, ...fields } });
+}
+function exitPanel({ exit, udp, prepared_public_key: next, key_confirmed: confirmed }, node, users) {
+  const { endpoint, udp_port, awg_port, mtu, ipv6 } = exit.settings;
+  const ready = confirmed && udp && (!awg_port || udp.awg_basic);
+  const controls = el('div', undefined, 'row-actions');
+  const toggle = (device = null) => {
+    const enabled = (device || exit).enabled;
+    const action = button(enabled ? translate('停用') : translate('启用'), async () => {
+      const prompt = enabled ? translate('停用后，相关连接会中断。确认停用？') : translate('启用后，已授权设备可以通过此节点访问互联网。确认启用？');
+      if (!await confirmAction(prompt)) return;
+      await changeExit(exit, device ? `/devices/${device.id}` : '', { enabled: !enabled });
+      await renderExits();
+    }, enabled ? 'subtle danger' : 'primary');
+    action.disabled = !enabled && !ready;
+    return action;
+  };
+  controls.append(button(translate('编辑'), () => exitForm([node], exit)), toggle());
+  const port = `${endpoint.includes(':') ? `[${endpoint}]` : endpoint}:${udp_port}`;
+  const card = panel(node.name, `${port}${awg_port ? ` · AWG ${awg_port}` : ''} · MTU ${mtu} · ${ipv6 ? 'IPv4 + IPv6' : 'IPv4'}`, controls);
+  const body = el('div', undefined, 'panel-body'), tools = el('div', undefined, 'toolbar');
+  const applied = exit.enabled && udp?.applied === exit.revision;
+  const status = !exit.enabled ? translate('已停用') : applied ? translate('已应用') : translate('等待应用');
+  tools.append(badge(status, applied ? 'green' : exit.enabled ? 'orange' : ''));
+  if (!ready) body.append(el('p', translate('等待节点确认。请检查 Agent 版本、出口授权和 AWG 支持。'), 'fine'));
+  if (udp?.error) body.append(el('p', udp.error, 'error'));
+  if (confirmed) {
+    tools.append(button(translate('＋ 设备'), () => exitKeyForm(exit, users.filter(u => !u.disabled && u.tenant_id === node.tenant_id))));
+    if (!exit.keys.prepare || next) tools.append(button(next ? translate('切换节点公钥') : translate('准备新公钥'), async () => {
+      if (next && !await confirmAction(translate('请先向所有设备分发新公钥。切换后旧配置失效，确认切换？'))) return;
+      await changeExit(exit, '/rotate', { rotation_id: exit.keys.prepare || crypto.randomUUID(), confirm_public_key: next }, 'POST');
+      await renderExits();
+    }));
+  }
+  body.append(tools);
+  if (exit.public_key) body.append(el('p', `${translate('节点公钥')} · ${exit.public_key}`, 'mono wrap'));
+  if (exit.keys.prepare) body.append(el('p', `${translate('新公钥')} · ${next || translate('等待节点报告')}`, 'mono wrap'));
+  if (udp) body.append(el('p', `${translate('拒绝次数')} ${udp.refused} · ${translate('内存不足拒绝')} ${udp.memory_refused} · ${translate('队列丢包')} ${udp.queue_drops} · ${translate('已预留')} ${bytes(udp.reserved_bytes)}`, 'fine'));
+  if (exit.devices.length) body.append(table([translate('用户'), translate('设备'), translate('状态'), translate('操作')], exit.devices.map(d => {
+    const buttons = el('div', undefined, 'row-actions');
+    buttons.append(toggle(d), button(translate('策略'), () => exitPolicy(exit, d)));
+    if (confirmed) buttons.append(button(translate('配置参数'), () => showExitConfig(exit, d)), button(translate('更换密钥'), () => exitKeyForm(exit, [], d)));
+    return [users.find(u => u.id === d.owner_id)?.username || d.owner_id, d.ipv4, badge(d.enabled ? translate('已启用') : translate('已停用'), d.enabled ? 'green' : ''), buttons];
+  })));
+  card.append(body);
+  return card;
+}
+function exitForm(nodes, exit) {
+  const form = el('form'), grid = el('div', undefined, 'form-grid'), s = exit?.settings;
+  if (!exit) select(grid, 'node_id', translate('节点'), nodes.map(n => [n.id, n.name]), nodes[0].id);
+  field(grid, 'endpoint', translate('出口公网 IP'), s?.endpoint);
+  for (const [key, label, value] of [['udp_port', translate('UDP 端口'), s?.udp_port ?? 51821], ['awg_port', translate('AWG 端口（留空关闭）'), s?.awg_port]]) {
+    const port = field(grid, key, label, value, 'number', key === 'udp_port'); port.min = 1; port.max = 65535;
+  }
+  const mtu = field(grid, 'mtu', 'MTU', s?.mtu ?? 1380, 'number'); mtu.min = 1280; mtu.max = 1420;
+  field(grid, 'dns', translate('公网 DNS（用逗号分隔）'), s?.dns.join(', '));
+  select(grid, 'ipv6', 'IPv6', [['off', translate('拒绝')], ['on', translate('允许')]], s?.ipv6 ? 'on' : 'off');
+  form.append(grid, el('p', translate('两个端口必须不同。修改端点、DNS 或端口后，请同步更新客户端。关闭 IPv6 时仍接管并拒绝 IPv6 流量。'), 'fine'));
+  submit(form, translate('保存'), async data => {
+    const settings = { endpoint: data.get('endpoint').trim(), udp_port: number(data, 'udp_port'), awg_port: number(data, 'awg_port'), mtu: number(data, 'mtu'), dns: wgList(data.get('dns')), ipv6: data.get('ipv6') === 'on' };
+    if (exit) await changeExit(exit, '', { settings });
+    else await api(exitsPath, { method: 'POST', body: { node_id: data.get('node_id'), settings } });
+    $('#dialog').close(); await renderExits();
+  });
+  modal(translate('WireGuard 互联网出口'), form);
+}
+function exitPolicy(exit, d) {
+  const form = el('form'), grid = el('div', undefined, 'form-grid');
+  const limits = { quota_bytes: translate('配额（字节）'), rate_bytes_per_sec: translate('限速（字节/秒）'), max_connections: translate('最大连接数') };
+  const lists = { allow_sources: translate('允许来源'), deny_sources: translate('拒绝来源'), allow_destinations: translate('允许目的 IP 或网段'), deny_destinations: translate('拒绝目的 IP 或网段'), allow_destination_ports: translate('允许目的端口'), deny_destination_ports: translate('拒绝目的端口') };
+  for (const [k, name] of Object.entries(limits)) field(grid, k, name, d.policy[k], 'number', false).min = 1;
+  for (const [k, name] of Object.entries(lists)) field(grid, k, name, d.policy[k].join(', '), 'text', false);
+  form.append(grid, el('p', translate('多项用逗号分隔。留空不加设备限制，用户额度、防火墙和保留地址限制仍然生效。'), 'fine'));
+  submit(form, translate('保存'), async data => {
+    const policy = { ...d.policy };
+    for (const k in limits) policy[k] = number(data, k);
+    for (const k in lists) policy[k] = wgList(data.get(k));
+    await changeExit(exit, `/devices/${d.id}`, { policy });
+    $('#dialog').close(); await renderExits();
+  });
+  modal(`${translate('策略')} · ${d.ipv4}`, form);
+}
+function exitKeyForm(exit, users, device) {
+  const form = el('form');
+  if (!device) select(form, 'owner_id', translate('用户'), users.map(u => [u.id, u.username]), users[0]?.id).required = true;
+  field(form, 'public_key', translate('设备公钥（留空在浏览器生成）'), '', 'text', false).autocomplete = 'off';
+  form.append(el('p', translate('请勿粘贴私钥。自动生成时只上传公钥，完整配置仅显示一次。'), 'fine'));
+  if (device) form.append(el('p', translate('更换后旧密钥失效，设备需要重新导入配置。'), 'error'));
+  submit(form, device ? translate('更换密钥') : translate('登记设备'), async data => {
+    const supplied = data.get('public_key').trim();
+    const pair = supplied ? null : await wireguardExitKey();
+    if (!supplied && !pair) throw new Error(translate('浏览器无法生成密钥，请使用 HTTPS 或填写设备公钥。'));
+    const public_key = supplied || pair.public_key;
+    const result = await changeExit(exit, device ? `/devices/${device.id}/rekey` : '/devices', device ? { public_key } : { public_key, owner_id: data.get('owner_id') }, 'POST');
+    const secret = await pair?.takePrivateKey();
+    if (form.isConnected && $('#dialog').open) showExitConfig(result.exit, result.exit.devices.find(d => d.public_key === public_key), secret);
+    await renderExits();
+  });
+  modal(device ? translate('更换密钥') : translate('登记设备'), form);
+}
+function showExitConfig(exit, device, secret) {
+  const body = el('div'), formats = exitProfiles(exit, device, secret);
+  body.append(el('p', secret ? translate('含设备私钥，仅显示一次。请扫码或下载后再关闭，勿分享截图。') : translate('仅显示公开参数。请在设备上保留自己的私钥。')));
+  const picker = select(body, 'format', translate('配置格式'), formats.map(([name], i) => [i, name]), '0');
+  const preview = el('div'); body.append(preview);
+  picker.onchange = () => {
+    const [, filename, text] = formats[picker.value];
+    preview.replaceChildren();
+    if (secret && filename.endsWith('.conf')) {
+      const cells = exitQr(text), canvas = el('canvas', undefined, 'qr-code');
+      canvas.width = canvas.height = (cells.length + 8) * 5;
+      const ctx = canvas.getContext('2d'); ctx.fillStyle = 'white'; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.fillStyle = 'black';
+      cells.forEach((row, y) => row.forEach((dark, x) => { if (dark) ctx.fillRect((x + 4) * 5, (y + 4) * 5, 5, 5); }));
+      preview.append(canvas);
+    }
+    if (filename === 'relay-awg.conf') preview.append(el('p', translate('基础 AWG 配置，小火箭扫码和连接尚未验证。'), 'fine'));
+    textarea(preview, 'profile', device.ipv4, text).readOnly = true;
+    if (secret) preview.append(button(translate('下载配置'), () => {
+      const link = el('a'); link.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' })); link.download = filename; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }, 'primary'));
+  };
+  picker.onchange(); modal(translate('配置参数'), body);
+}
+
 // WireGuard networks: nodes join with the key their agent reports; devices get a configuration once.
 const wgStates = localize({ up: '已连通', updating: '更新中', waiting: '等待节点报告', error: '出错', offline: '节点离线', connected: '已连接', idle: '未连接', disabled: '已停用' });
 const wgList = value => String(value || '').split(/[\s,]+/).filter(Boolean);
@@ -5209,6 +5354,7 @@ function federationRuleForm(remote) {
 }
 // Optional features start switched off; their settings stay out of forms until a system administrator switches them on.
 const featureInfo = localize({
+  'wireguard-egress': ['WireGuard 互联网出口', '让已授权设备通过选定的节点上网，不改变原有组网。', '节点需设置 RELAY_WIREGUARD_EGRESS=1。标准 UDP 始终保留，基础 AWG 使用独立端口。'],
   mptcp: ['Linux MPTCP', '转发规则的入口或出口可以使用多路径 TCP（MPTCP）。两端都支持时，一条连接可以同时使用多条网络路径。', '开启后，规则编辑器显示“Linux MPTCP”设置。需要两端的 Linux 内核支持；要真正走多条路径，服务器还需要多个网卡或地址。'],
   'dns-health': ['DNS 健康摘除', '入口服务器失联或目标全部不可用时，自动从 DNS 移除它的解析记录，恢复后自动加回。', '开启后，DNS 记录表单显示健康摘除设置。只在“应用”模式的区域生效；剩余有效记录少于“最少保留”数量时，记录不会被移除。'],
   'budget-recovery': ['额度灾难恢复', '节点状态丢失或控制器从旧备份恢复后，核销无法再上报的预留，或结束旧备份留下的额度锁定。未知用量一律按已消耗计算。', '开启后，「恢复保护」页显示未结束的预留和恢复锁定。只有系统管理员可以操作，每次操作都写入审计日志。'],

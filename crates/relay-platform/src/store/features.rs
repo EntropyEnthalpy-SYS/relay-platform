@@ -13,6 +13,7 @@ pub const FEATURES: &[&str] = &[
     "mptcp-paths",
     "dns-authoritative",
     "wireguard",
+    "wireguard-egress",
     "nat-traversal",
     "federation",
 ];
@@ -142,6 +143,9 @@ impl Store {
                     format!("{feature} works on top of {id}; switch {feature} off first"),
                 );
             }
+        }
+        if !on && id == "wireguard-egress" {
+            wireguard::egress::disable_all(&tx)?;
         }
         tx.execute(
             "INSERT INTO metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",

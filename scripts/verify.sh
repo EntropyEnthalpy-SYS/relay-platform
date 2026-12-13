@@ -2,6 +2,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 sh tools/hardening/check-russh.sh
+sh tools/hardening/check-smoltcp.sh
+sh tools/hardening/check-boringtun.sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 RUST_TEST_THREADS=1 cargo test --locked --all-targets

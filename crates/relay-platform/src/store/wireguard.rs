@@ -11,6 +11,8 @@ use crate::wireguard::{
 };
 use std::{collections::HashMap, net::Ipv4Addr};
 
+pub(crate) mod egress;
+
 const FEATURE: &str = "wireguard";
 const TRAVERSAL: &str = "nat-traversal";
 /// A device counts as connected while its newest handshake is this recent.

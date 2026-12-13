@@ -15,6 +15,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
 };
 
+pub mod egress;
 pub mod punch;
 
 pub const MAX_NETWORKS: usize = 16;
@@ -184,6 +185,8 @@ pub struct Issued {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Desired {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub egress_v1: Option<egress::KeyRequest>,
     /// The feature is on: an agent allowed to manage WireGuard makes its key.
     pub enabled: bool,
     pub digest: String,
@@ -221,6 +224,8 @@ pub struct Peer {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Report {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub egress_v1: Option<egress::KeyReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_key: Option<String>,
     /// The server lets the agent manage WireGuard.
@@ -340,6 +345,7 @@ impl Desired {
         let encoded =
             serde_json::to_vec(&(enabled, &interfaces)).expect("desired state serializes");
         Self {
+            egress_v1: None,
             enabled,
             digest: blake3::hash(&encoded).to_hex()[..16].to_string(),
             interfaces,
@@ -352,6 +358,10 @@ impl Report {
     pub fn within_limits(&self) -> bool {
         let short = |text: &Option<String>| text.as_ref().is_none_or(|t| t.len() <= 2048);
         short(&self.problem)
+            && self
+                .egress_v1
+                .as_ref()
+                .is_none_or(egress::KeyReport::within_limits)
             && self.applied.len() <= 64
             && self.interfaces.len() <= MAX_NODE_NETWORKS
             && self.interfaces.iter().all(|i| {
@@ -375,7 +385,7 @@ pub fn private_key() -> String {
     key[31] = (key[31] & 127) | 64;
     STANDARD.encode(key)
 }
-fn decode_key(text: &str) -> Result<[u8; 32]> {
+pub(crate) fn decode_key(text: &str) -> Result<[u8; 32]> {
     STANDARD
         .decode(text)
         .ok()

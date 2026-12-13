@@ -91,7 +91,7 @@ pub(super) fn valid(rate: Option<u64>) -> bool {
 pub struct UserRates {
     /// Combined, upload and download.
     allocators: [Allocator; 3],
-    signature: Option<(u64, u64, u64, u64, i64)>,
+    signature: Option<(u64, u64, u64, u64, u64, i64)>,
     /// Owner id to (tenant id, node ids).
     nodes: HashMap<String, (String, Vec<String>)>,
 }
@@ -99,9 +99,9 @@ impl UserRates {
     fn refresh(&mut self, tx: &Transaction<'_>) -> Result<()> {
         let now = now_ms();
         let signature = tx.query_row(
-            "SELECT COUNT(*),(SELECT COALESCE(MAX(rowid),0) FROM config_history),COALESCE(SUM(applied_revision),0),(SELECT COALESCE(SUM(json_extract(value,'$.revision')),0) FROM metadata WHERE key GLOB 'node_profile:*') FROM nodes",
+            "SELECT COUNT(*),(SELECT COALESCE(MAX(rowid),0) FROM config_history),COALESCE(SUM(applied_revision),0),(SELECT COALESCE(SUM(json_extract(value,'$.revision')),0) FROM metadata WHERE key GLOB 'node_profile:*'),(SELECT COALESCE(SUM(json_extract(value,'$.revision')),0) FROM metadata WHERE key GLOB 'wg_egress:*') FROM nodes",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, now / 60_000)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, now / 60_000)),
         )?;
         if self.signature == Some(signature) {
             return Ok(());
@@ -120,6 +120,25 @@ impl UserRates {
                 != crate::node::NodeLifecycle::Active
             {
                 continue;
+            }
+            if let Some(exit) = wireguard::egress::configured(tx, &node)? {
+                let tenant: String =
+                    tx.query_row("SELECT tenant_id FROM nodes WHERE id=?1", [&node], |r| {
+                        r.get(0)
+                    })?;
+                for d in exit
+                    .devices
+                    .iter()
+                    .filter(|d| exit.enabled && d.enabled || exit.draining_until_ms > now)
+                {
+                    let (_, nodes) = self
+                        .nodes
+                        .entry(d.owner_id.clone())
+                        .or_insert_with(|| (tenant.clone(), vec![]));
+                    if !nodes.contains(&node) {
+                        nodes.push(node.clone());
+                    }
+                }
             }
             // The desired revision has not necessarily been activated. Keep
             // every still-running revision too, so a rejected update cannot

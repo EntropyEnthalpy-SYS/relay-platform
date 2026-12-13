@@ -6,6 +6,7 @@ export const pageInfo = localize({
   topology: ['转发配置', 'STEP 2 · FORWARDING', '第二步：建立转发。每条转发从客户端出发，经过一台或多台服务器到达目标。', 'rules', 'chain route path forward reverse tunnel nat speed test connections blocked 链路 路径 转发 多跳 反向隧道 内网穿透 路径测速 测速 连接 拦截'],
   rules: ['转发配置', 'STEP 2 · FORWARDING', '同一份转发配置，按服务器列出它上面运行的监听端口和服务。', 'rules', 'proxy gateway vless reality tuic hysteria2 socks http2 connections blocked 代理 网关 节点规则 连接 拦截 拦截记录'],
   wireguard: ['转发配置', 'WIREGUARD NETWORKS', '把节点和设备连进同一个私有网络。没有公网地址的节点经中继节点互通，设备扫码加入。', 'rules', 'wireguard vpn mesh overlay nat relay device 组网 隧道 设备 中继'],
+  exits: ['转发配置', 'WIREGUARD EXITS', '管理设备的互联网出口。', 'rules', 'wireguard vpn internet exit awg amneziawg 出口 上网'],
   federation: ['转发配置', 'CROSS-PANEL SHARING', '把节点上的一段端口共享给另一个面板，或接收其他面板共享的端口。对方用邀请码接入，限制由共享方决定。', 'rules', 'federation share invite peer panel 共享 邀请码 跨面板 对方'],
   firewall: ['转发配置', 'FIREWALL RULE SETS', '命名的允许 / 拒绝规则集：绑定到服务器的入站、出站或单条规则，按顺序第一条匹配生效。修改后自动送达服务器，Agent 确认后生效。', 'rules', 'firewall acl allow deny block blacklist whitelist source destination tester 防火墙 规则集 黑名单 白名单 拦截 来源 目的地 测试'],
   templates: ['转发配置', 'REUSABLE TEMPLATES', '把常用的协议、目标和限制保存为模板，之后在任意服务器上一键创建规则。', 'rules', 'template 模板 模板库 端口'],
@@ -32,7 +33,7 @@ export const pageInfo = localize({
 });
 // "By server" is a tab of Forwarding rules, so the sidebar highlights that entry.
 export const navView = view => view === 'rules' ? 'topology' : view;
-const adminViews = new Set(['dns', 'wireguard', 'federation', 'audit', 'recovery', 'logs', 'diagnostics', 'features']);
+const adminViews = new Set(['dns', 'wireguard', 'exits', 'federation', 'audit', 'recovery', 'logs', 'diagnostics', 'features']);
 export function canVisit(view, actor) {
   return !!actor && Object.hasOwn(pageInfo, view) && (!adminViews.has(view) || actor.role === 'system_admin') && (!['alerts', 'templates', 'pool', 'routing'].includes(view) || actor.role !== 'viewer');
 }
