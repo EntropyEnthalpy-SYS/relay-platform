@@ -7,6 +7,8 @@ use tokio_rustls::rustls::pki_types::ServerName;
 mod pool;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod udp_aggregation;
 use pool::Pool;
 mod tls;
 pub(crate) use tls::Identity;

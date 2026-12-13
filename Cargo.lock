@@ -2478,6 +2478,7 @@ dependencies = [
  "md-5",
  "nix",
  "qrcode",
+ "quinn",
  "rand 0.8.8",
  "reqwest",
  "ring",

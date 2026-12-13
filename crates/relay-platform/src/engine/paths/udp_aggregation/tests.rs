@@ -1,0 +1,142 @@
+use super::*;
+use anyhow::{Context, ensure};
+use quinn::congestion::{BbrConfig, CubicConfig, NewRenoConfig};
+use quinn::{Connection, Endpoint};
+use std::time::Duration;
+use tokio::net::UdpSocket;
+use tokio::time::{Instant, sleep_until, timeout};
+
+async fn pair(transport: TransportConfig, wrong: &str) -> Result<(Connection, Connection)> {
+    let a = Identity::new()?;
+    let b = Identity::new()?;
+    let stale = Identity::new()?;
+    let transport = Arc::new(transport);
+    let server_pin = if wrong == "server" { &stale } else { &b };
+    let client_pin = if wrong == "client" { &stale } else { &a };
+    let rx = Endpoint::server(
+        server(&b, client_pin.public(), transport.clone())?,
+        "127.0.0.1:0".parse()?,
+    )?;
+    let tx = Endpoint::client("127.0.0.1:0".parse()?)?;
+    let outgoing = tx.connect_with(
+        client(&a, server_pin.public(), transport)?,
+        rx.local_addr()?,
+        "relay.invalid",
+    )?;
+    let incoming = async { Ok::<_, anyhow::Error>(rx.accept().await.context("closed")?.await?) };
+    tokio::try_join!(async { Ok::<_, anyhow::Error>(outgoing.await?) }, incoming)
+}
+
+#[tokio::test]
+async fn datagrams_require_both_pins_and_preserve_packet_boundaries() -> Result<()> {
+    let wait = Duration::from_secs(3);
+    for wrong in ["client", "server"] {
+        let err = timeout(wait, pair(TransportConfig::default(), wrong))
+            .await?
+            .unwrap_err();
+        assert!(err.to_string().contains("unapproved path peer"), "{err:#}");
+    }
+    let (a, b) = timeout(wait, pair(TransportConfig::default(), "")).await??;
+    for bytes in [b"a".as_slice(), b"b\0c"] {
+        a.send_datagram(bytes.into())?;
+        assert_eq!(timeout(wait, b.read_datagram()).await??, bytes);
+        b.send_datagram(bytes.into())?;
+        assert_eq!(timeout(wait, a.read_datagram()).await??, bytes);
+    }
+    Ok(())
+}
+
+// Measure the receiver, not the size of the sender's QUIC queue. The same
+// application clock caps the bare UDP control and all three controllers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run under netem with tools/hardening/udp-congestion.sh"]
+async fn udp_congestion_sample() -> Result<()> {
+    let algo = std::env::var("RELAY_BENCH_CC")?;
+    let mut transport = TransportConfig::default();
+    transport
+        .initial_mtu(1400)
+        .mtu_discovery_config(None)
+        .enable_segmentation_offload(false)
+        .datagram_send_buffer_size(64 * 1024);
+    match algo.as_str() {
+        "bbr" => {
+            transport.congestion_controller_factory(Arc::new(BbrConfig::default()));
+        }
+        "reno" => {
+            transport.congestion_controller_factory(Arc::new(NewRenoConfig::default()));
+        }
+        "cubic" => {
+            transport.congestion_controller_factory(Arc::new(CubicConfig::default()));
+        }
+        "bare" => {}
+        _ => anyhow::bail!("unknown controller"),
+    }
+    let bare = algo == "bare";
+    let quic = if bare {
+        None
+    } else {
+        Some(timeout(Duration::from_secs(8), pair(transport, "")).await??)
+    };
+    let rx = UdpSocket::bind("127.0.0.1:0").await?;
+    let tx = UdpSocket::bind("127.0.0.1:0").await?;
+    tx.connect(rx.local_addr()?).await?;
+    rx.connect(tx.local_addr()?).await?;
+    let start = Instant::now() + Duration::from_secs(3);
+    let end = start + Duration::from_secs(10);
+    let len = if bare { 1200 } else { 1230 };
+    let sender = quic.as_ref().map(|(a, _)| a.clone());
+    let task = tokio::spawn(async move {
+        let mut next = Instant::now();
+        let mut n = 0u64;
+        while Instant::now() < end {
+            let mut data = vec![0; len];
+            data[len - 8..].copy_from_slice(&n.to_be_bytes());
+            if let Some(a) = &sender {
+                a.send_datagram_wait(data.into()).await?;
+            } else {
+                tx.send(&data).await?;
+            }
+            n += 1;
+            next += Duration::from_micros(96); // 1200 bytes at 100 Mbit/s
+            let now = Instant::now();
+            if next > now {
+                sleep_until(next).await;
+            }
+            if now > next + Duration::from_millis(2) {
+                next = now;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    });
+    let mut buf = [0; 1500];
+    let mut received = 0u64;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let packet = async {
+            if let Some((_, b)) = &quic {
+                let data = b.read_datagram().await?;
+                ensure!(data.len() == len);
+                buf[..len].copy_from_slice(&data);
+            } else {
+                ensure!(rx.recv(&mut buf).await? == len);
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::select! {
+            biased;
+            _ = sleep_until(end) => break,
+            result = packet => result?,
+        }
+        if Instant::now() >= start && seen.insert(u64::from_be_bytes(buf[len - 8..len].try_into()?))
+        {
+            received += 1;
+        }
+    }
+    timeout(Duration::from_secs(3), task).await???;
+    ensure!(received > 0);
+    println!(
+        "udp-goodput {algo} {:.3}",
+        received as f64 * 1200.0 * 8.0 / 10e6
+    );
+    Ok(())
+}
