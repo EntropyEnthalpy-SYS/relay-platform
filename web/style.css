@@ -333,6 +333,7 @@ pre {
 .qr-code { display: block; width: 200px; height: 200px; margin: 8px auto 16px; border-radius: 8px; background: #fff; padding: 8px; }
 /* Subscription links are long, so their codes are dense. */
 .qr-code.large { width: 260px; height: 260px; }
+canvas.qr-code { width: min(100%, 420px); height: auto; padding: 0; image-rendering: pixelated; }
 .recovery-codes { white-space: pre-line; line-height: 2; font-size: 14px; font-family: var(--mono); }
 
 /* Brand: an accent tile with a white diamond beside the wordmark. */

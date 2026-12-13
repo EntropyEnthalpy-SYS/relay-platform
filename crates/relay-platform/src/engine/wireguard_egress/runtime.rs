@@ -21,6 +21,8 @@ use tokio::{
 };
 
 mod flow;
+mod transport;
+use transport::Transport;
 
 const POOL: usize = 256 << 20;
 // 64 queued packets, bounded stack output batches, application I/O and task state.
@@ -67,6 +69,7 @@ impl Exit {
             .as_ref()
             .filter(|r| !r.task.is_finished() && *r.renew.borrow() > Clock::now());
         UdpStatus {
+            awg_basic: true,
             applied: active.map(|r| r.grant.revision),
             refused: self.counts.refused.load(Ordering::Relaxed),
             memory_refused: self.counts.full.load(Ordering::Relaxed),
@@ -147,13 +150,13 @@ impl Exit {
             },
             settings.udp_port,
         );
-        let socket = UdpSocket::bind(endpoint).await?;
-        let fd = socket2::SockRef::from(&socket);
-        fd.set_recv_buffer_size(4 << 20)?;
-        tracing::info!(
-            receive_bytes = fd.recv_buffer_size()?,
-            "WireGuard exit UDP receive buffer"
-        );
+        let standard = Transport::bind(endpoint, false).await?;
+        let awg = if let Some(port) = settings.awg_port {
+            ensure!(port != 0 && port != endpoint.port(), "invalid AWG port");
+            Some(Transport::bind(SocketAddr::new(endpoint.ip(), port), true).await?)
+        } else {
+            None
+        };
         let local = local_ips()?;
         let mut seen = HashSet::new();
         let mut keys = HashMap::new();
@@ -207,18 +210,7 @@ impl Exit {
                 mtu: settings.mtu as usize,
                 ipv6: settings.ipv6,
             });
-            peers.push(Client {
-                access,
-                endpoint: None,
-                tunnel: Tunn::new(
-                    key.clone(),
-                    bytes.into(),
-                    None,
-                    None,
-                    index as u32,
-                    Some(limiter.clone()),
-                ),
-            });
+            peers.push((access, bytes));
         }
         ensure!(until > Clock::now(), "expired exit lease");
         self.engine.store.exit_meters(&grant.peers)?;
@@ -226,18 +218,44 @@ impl Exit {
         let pool = self.pool.clone();
         let task = tokio::spawn(async move {
             let mut tasks = JoinSet::new();
-            let service = Service {
+            let mut alternate_tasks = JoinSet::new();
+            // Session keys, receiver indices, replay windows and return addresses
+            // belong to one port. Neither port gets a second policy allowance.
+            let service = |socket: Transport| Service {
+                peers: peers
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (access, bytes))| Client {
+                        access: access.clone(),
+                        endpoint: None,
+                        tunnel: Tunn::new(
+                            key.clone(),
+                            (*bytes).into(),
+                            None,
+                            None,
+                            index as u32,
+                            Some(limiter.clone()),
+                        )
+                        .with_message_types(socket.types),
+                    })
+                    .collect(),
                 socket,
-                local,
-                key,
+                local: local.clone(),
+                key: key.clone(),
                 public,
-                limiter,
-                keys,
-                peers,
-                pool,
+                limiter: limiter.clone(),
+                keys: keys.clone(),
+                pool: pool.clone(),
             };
             let result = {
-                let worker = service.run(&mut tasks);
+                let worker = service(standard).run(&mut tasks);
+                let alternate = async {
+                    match awg {
+                        Some(socket) => service(socket).run(&mut alternate_tasks).await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::pin!(alternate);
                 tokio::pin!(worker);
                 loop {
                     let end = *deadline.borrow_and_update();
@@ -245,10 +263,12 @@ impl Exit {
                         _ = sleep_until(end) => break Ok(()),
                         changed = deadline.changed() => if changed.is_err() { break Ok(()); },
                         result = &mut worker => break result,
+                        result = &mut alternate => break result,
                     }
                 }
             };
             tasks.shutdown().await;
+            alternate_tasks.shutdown().await;
             result
         });
         self.running = Some(Running {
@@ -302,7 +322,7 @@ struct Client {
     tunnel: Tunn,
 }
 struct Service {
-    socket: UdpSocket,
+    socket: Transport,
     local: HashSet<IpAddr>,
     key: StaticSecret,
     public: PublicKey,
@@ -366,12 +386,12 @@ impl Service {
                         self.socket.send_to(bytes,addr).await?;
                     }
                 }
-                received = self.socket.recv_from(&mut wire) => {
+                received = self.socket.udp.recv_from(&mut wire) => {
                     let (n,from) = received?;
                     if n > 1500 || self.peers[0].access.engine.firewall.load().inbound_refusal(None,from.ip()).is_some() { continue; }
-                    let packet = &wire[..n];
+                    let packet = self.socket.frame(&wire[..n]);
                     // Verify the MAC and challenge floods before anonymous X25519 lookup.
-                    let index = match self.limiter.verify_packet(Some(from.ip()),packet,&mut plain) {
+                    let index = match self.limiter.verify_with_types(Some(from.ip()),packet,&mut plain,self.socket.types) {
                         Ok(Packet::HandshakeInit(init)) => {
                             let Ok(h) = parse_handshake_anon(&self.key,&self.public,&init) else {continue};
                             let Some(&i) = self.keys.get(&h.peer_static_public) else {continue}; i
@@ -391,7 +411,7 @@ impl Service {
                     let bytes = match peer.tunnel.decapsulate(Some(from.ip()),packet,&mut plain) {
                         TunnResult::WriteToTunnelV4(bytes,_) | TunnResult::WriteToTunnelV6(bytes,_) => bytes,
                         TunnResult::WriteToNetwork(bytes) => {
-                            if bytes.starts_with(&2u32.to_le_bytes()) { peer.endpoint = Some(from); }
+                            if bytes.starts_with(&self.socket.types[1].to_le_bytes()) { peer.endpoint = Some(from); }
                             self.socket.send_to(bytes,from).await?;
                             while let TunnResult::WriteToNetwork(bytes) = peer.tunnel.decapsulate(None,&[],&mut plain) {self.socket.send_to(bytes,from).await?;}
                             continue;

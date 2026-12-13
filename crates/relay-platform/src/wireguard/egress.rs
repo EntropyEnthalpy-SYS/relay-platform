@@ -33,6 +33,8 @@ pub struct Peer {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UdpStatus {
+    #[serde(default)]
+    pub awg_basic: bool,
     pub applied: Option<u64>,
     pub refused: u64,
     pub memory_refused: u64,
@@ -83,6 +85,8 @@ pub(crate) fn valid_public(text: &str) -> bool {
 pub struct Settings {
     pub endpoint: IpAddr,
     pub udp_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awg_port: Option<u16>,
     pub mtu: u16,
     pub ipv6: bool,
     pub dns: Vec<IpAddr>,

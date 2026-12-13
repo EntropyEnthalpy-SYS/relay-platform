@@ -3,6 +3,7 @@ members = ["crates/relay-platform"]
 resolver = "2"
 
 [patch.crates-io]
+boringtun = { path = "third_party/boringtun/boringtun-0.7.1" }
 russh = { path = "third_party/russh/russh-0.65.1" }
 smoltcp = { path = "third_party/smoltcp/smoltcp-0.14.0" }
 

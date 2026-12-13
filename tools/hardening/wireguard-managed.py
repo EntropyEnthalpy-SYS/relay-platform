@@ -134,6 +134,13 @@ def main(stack, binary):
     target, client = namespace(stack), namespace(stack)
     outer = stack.enter_context(open('/proc/self/ns/net', 'rb'))
     run('ip link set lo up')
+    mode = sys.argv[2] if len(sys.argv) == 3 else 'policy'
+    awg = mode in ('mihomo', 'mihomo-cold', 'mihomo-clean', 'amneziawg-go')
+    browser = mode in ('browser', 'browser-udp')
+    if awg or browser:
+        run(f'ip link add link0 type veth peer name client0 netns {client}')
+        run('ip addr add 10.50.0.1/30 dev link0')
+        run('ip link set link0 up')
     run(f'ip link add exit0 type veth peer name echo0 netns {target}')
     run('ip link set exit0 up')
     run('ip addr add 11.22.33.1/30 dev exit0')
@@ -162,9 +169,10 @@ def main(stack, binary):
     created = api('nodes', dict(name='exit'))
     node = created['node']['id']
     path = 'wireguard/egresses/' + node
-    api('features/wireguard-egress', dict(enabled=True), 'PUT')
-    api('wireguard/egresses', dict(node_id=node, settings=dict(endpoint='11.22.33.1', udp_port=51821,
-        mtu=1380, ipv6=True, dns=['1.1.1.1'])))
+    if not browser:
+        api('features/wireguard-egress', dict(enabled=True), 'PUT')
+        api('wireguard/egresses', dict(node_id=node, settings=dict(endpoint='11.22.33.1', udp_port=51821,
+            awg_port=51822 if awg else None, mtu=1380, ipv6=True, dns=['1.1.1.1'])))
     def launch(*args):
         process = sp.Popen([binary, 'agent', '--state', work / 'agent', '--node-id', node,
             '--controller', url, '--poll-seconds', '1', *args],
@@ -184,8 +192,12 @@ def main(stack, binary):
             time.sleep(.2)
         raise RuntimeError(('condition timeout', api(path)['udp']))
 
+    if browser:
+        import exit_browser
+        profiles = exit_browser.register(url, session, lambda: api(path), wait)
+        return exit_browser.transfer(stack, fixture, target, client, outer, profiles, work, wait,
+                                     api(path)['exit']['devices'][0]['id'], mode == 'browser-udp')
     wait(lambda: api(path)['udp'])
-    mode = sys.argv[2] if len(sys.argv) == 3 else 'policy'
     owner = login['user']['id']
     policy = dict(allow_destination_ports=['17421'], max_connections=2000, rate_bytes_per_sec=250000000)
     if mode == 'budget':
@@ -249,6 +261,19 @@ def main(stack, binary):
     if mode in ('memory', 'up1', 'down1', 'up8', 'down8'):
         return benchmark(stack, agent, listeners[1][0], outer, client, api, path, wait, mode)
     pool = stack.enter_context(ThreadPoolExecutor(1))
+    if awg:
+        from awg_clients import verify
+        fixture['exchange'](pool, *listeners[0])
+        verify(stack, mode, client, outer, run, enter, work, key, endpoint, device, listeners, pool, fixture)
+        os.setns(outer.fileno(), os.CLONE_NEWNET)
+        expected = 1231 + 2 * (131073 + 1231)
+        wait(lambda: usage() == (expected, expected))
+        print('standard and AWG shared ledger', usage(), flush=True)
+        api(device_path, dict(expected_revision=4, enabled=False), 'PATCH')
+        wait(lambda: api(path)['udp']['applied'] is None)
+        for port in (51821, 51822):
+            assert not run(f'ss -Huln sport = :{port}')
+        return
     if mode in ('budget', 'quota'):
         fixture['exchange'](pool, *listeners[0])
         blocked()

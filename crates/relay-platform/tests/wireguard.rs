@@ -105,6 +105,11 @@ fn exit_keys_are_independent_of_overlay_support_and_rotation_requires_a_fresh_re
     ] {
         assert_eq!(rejection(db.create_wireguard_exit(&admin, create(ip))), 400);
     }
+    for port in [0, 51821] {
+        let mut bad: wireguard::egress::Create = create("11.22.33.1");
+        bad.settings.awg_port = Some(port);
+        assert_eq!(rejection(db.create_wireguard_exit(&admin, bad)), 400);
+    }
     let draft = db
         .create_wireguard_exit(&admin, create("11.22.33.1"))
         .unwrap();

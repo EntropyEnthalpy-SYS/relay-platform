@@ -49,7 +49,9 @@ pub(crate) fn desired(
     if exit.enabled
         && let Some((revision, hash)) = ready
         && let Some(r) = report
-        && r.udp.is_some()
+        && r.udp
+            .as_ref()
+            .is_some_and(|u| exit.settings.awg_port.is_none() || u.awg_basic)
         && r.generation == exit.keys.generation
         && Some(&r.public_key) == exit.public_key.as_ref()
         && stats.rate_limits.is_some()
@@ -174,6 +176,7 @@ fn settings(conn: &Connection, node: &str, s: &Settings) -> Result<()> {
     };
     if !public(s.endpoint)
         || s.udp_port == 0
+        || s.awg_port.is_some_and(|p| p == 0 || p == s.udp_port)
         || !(1280..=1420).contains(&s.mtu)
         || !(1..=wg::MAX_DNS_SERVERS).contains(&s.dns.len())
         || s.dns
@@ -185,16 +188,18 @@ fn settings(conn: &Connection, node: &str, s: &Settings) -> Result<()> {
             "expected a public exit, a UDP port, MTU 1280..1420 and reachable public DNS addresses",
         );
     }
-    port_clash(conn, node, s.udp_port, "")?;
-    if reverse_tunnels::current_config(conn, node)?.is_some_and(|c| {
-        c.rules
-            .iter()
-            .any(|r| r.listen_addresses().any(|a| a.port() == s.udp_port))
-    }) || reverse_tunnels::reserved_ports(conn, node)?
-        .iter()
-        .any(|&(a, b)| (a..=b).contains(&s.udp_port))
-    {
-        return reject(409, "exit port already in use");
+    let config = reverse_tunnels::current_config(conn, node)?;
+    let reserved = reverse_tunnels::reserved_ports(conn, node)?;
+    for port in std::iter::once(s.udp_port).chain(s.awg_port) {
+        port_clash(conn, node, port, "")?;
+        if config.as_ref().is_some_and(|c| {
+            c.rules
+                .iter()
+                .any(|r| r.listen_addresses().any(|a| a.port() == port))
+        }) || reserved.iter().any(|&(a, b)| (a..=b).contains(&port))
+        {
+            return reject(409, "exit port already in use");
+        }
     }
     Ok(())
 }
@@ -403,6 +408,15 @@ impl Store {
                 if let Some(s) = input.settings {
                     settings(tx, node, &s)?;
                     exit.settings = s;
+                }
+                if exit.enabled
+                    && exit.settings.awg_port.is_some()
+                    && !self
+                        .exit_status(tx, exit.clone())?
+                        .udp
+                        .is_some_and(|u| u.awg_basic)
+                {
+                    return reject(409, "agent has no basic AmneziaWG capability");
                 }
                 Ok(())
             },

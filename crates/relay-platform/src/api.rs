@@ -842,6 +842,15 @@ pub fn router(state: AppState) -> Router {
             }),
         )
         .route(
+            "/assets/exit-config.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../../../web/exit-config.js"),
+                )
+            }),
+        )
+        .route(
             "/assets/workflows.js",
             get(|| async {
                 (

@@ -49,6 +49,20 @@ done
 
 `policy` checks both IP families, the ledger, forbidden destinations with live receivers, server firewall changes and revocation. `rollback` generates pending traffic before restarting the controller on the old version. `outage` drops traffic for 30 seconds, then suspends only the controller past lease expiry. Neither it nor `restart` resets the client peer. `memory` needs a file descriptor limit above 2,500. Benchmarks pin the agent to CPUs 4–7 and use a shared 1 Gbit/s netem queue with 7 ms one-way delay. After 5 seconds of warmup, measure received payload for 60 seconds. `MEASURE_SECONDS` overrides the sample length for diagnostics. Client retransmits measure only the client TCP sender, not the exit's inner download stream.
 
+### Browser exports and basic AmneziaWG
+
+Use the managed exit prerequisites above, plus Python Playwright, a Chromium installation with working fonts, `/dev/net/tun`, mihomo 1.19.34 and [the pinned amneziawg-go build](../../docs/WIREGUARD_EGRESS.md). Set `CHROMIUM` to the browser executable, `MIHOMO_HOME` to the directory with `mihomo`, `geoip.metadb` and `geosite.dat`, `AWG_GO` to `amneziawg-go`, and `RELAY_TEST_PROTOCOL_ENGINE` to sing-box 1.14.4 with WireGuard support. No external connectivity is needed. Isolate `/run` for each client's control socket.
+
+```sh
+for mode in browser browser-udp mihomo mihomo-clean mihomo-cold amneziawg-go; do
+  unshare -Urnm sh -ec 'mount -t tmpfs tmpfs /run; python3 tools/hardening/wireguard-managed.py target/release/relay "$1"' sh "$mode" || exit 1
+done
+```
+
+`browser` starts with the feature off. Chromium enables it, creates the exit, registers a device, reads the five download blobs without writing profiles to disk, decodes both lossless QR canvases and checks that closing the dialog removes the private profile. It sets policy and enables both switches. The kernel client and amneziawg-go use decoded settings; mihomo and sing-box use exported fragments with a local SOCKS test input and a route to the exported peer. Each must reach the target through the exit over TCP and UDP and advance the same ledger by exactly the payload size. `browser-udp` reverses the order and reports a local retry if the target has not received the first UDP request after two seconds. These tests do not exercise a phone camera, public network or system DNS.
+
+`mihomo` and `amneziawg-go` inject faults and a 30-second outage. `mihomo-clean` retains the outage without corrupting packets or dropping the first handshake response. `mihomo-cold` reproduces the pinned client's initial TCP failure when the first handshake response is lost and checks recovery on an immediate fresh connection. Count logged UDP retries separately from first-attempt successes. Never infer a public loss rate from these runs.
+
 ## SSH throughput
 
 Use a release binary. The following compares plain TCP and OpenSSH `-L` with each allowed cipher. The second and third runs add 7 ms in each direction on the client leg only. The last run shares one SSH connection across four independent transfers. Keep the `tc` commands inside `unshare` so they cannot affect the host.

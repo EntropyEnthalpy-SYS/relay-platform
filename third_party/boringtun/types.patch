@@ -1,0 +1,171 @@
+--- a/src/noise/handshake.rs
++++ b/src/noise/handshake.rs
+@@ -295,6 +295,7 @@
+ }
+ 
+ pub struct Handshake {
++    pub(super) types: [u32; 4],
+     params: NoiseParams,
+     /// Index of the next session
+     next_index: u32,
+@@ -423,6 +424,7 @@
+         );
+ 
+         Handshake {
++            types: super::STANDARD_TYPES,
+             params,
+             next_index: global_idx,
+             previous: HandshakeState::None,
+@@ -731,7 +733,7 @@
+         let ephemeral_private = x25519::ReusableSecret::random_from_rng(OsRng);
+         // msg.message_type = 1
+         // msg.reserved_zero = { 0, 0, 0 }
+-        message_type.copy_from_slice(&super::HANDSHAKE_INIT.to_le_bytes());
++        message_type.copy_from_slice(&self.types[0].to_le_bytes());
+         // msg.sender_index = little_endian(initiator.sender_index)
+         sender_index.copy_from_slice(&local_index.to_le_bytes());
+         // msg.unencrypted_ephemeral = DH_PUBKEY(initiator.ephemeral_private)
+@@ -818,7 +820,7 @@
+         let local_index = self.inc_index();
+         // msg.message_type = 2
+         // msg.reserved_zero = { 0, 0, 0 }
+-        message_type.copy_from_slice(&super::HANDSHAKE_RESP.to_le_bytes());
++        message_type.copy_from_slice(&self.types[1].to_le_bytes());
+         // msg.sender_index = little_endian(responder.sender_index)
+         sender_index.copy_from_slice(&local_index.to_le_bytes());
+         // msg.receiver_index = little_endian(initiator.sender_index)
+--- a/src/noise/mod.rs
++++ b/src/noise/mod.rs
+@@ -78,6 +78,7 @@
+ const HANDSHAKE_RESP: MessageType = 2;
+ const COOKIE_REPLY: MessageType = 3;
+ const DATA: MessageType = 4;
++pub const STANDARD_TYPES: [u32; 4] = [HANDSHAKE_INIT, HANDSHAKE_RESP, COOKIE_REPLY, DATA];
+ 
+ const HANDSHAKE_INIT_SZ: usize = 148;
+ const HANDSHAKE_RESP_SZ: usize = 92;
+@@ -124,8 +125,18 @@
+ }
+ 
+ impl Tunn {
++    /// Set fixed wire types before the first handshake.
++    pub fn with_message_types(mut self, types: [u32; 4]) -> Self {
++        self.handshake.types = types;
++        self
++    }
++
+     #[inline(always)]
+     pub fn parse_incoming_packet(src: &[u8]) -> Result<Packet, WireGuardError> {
++        Self::parse_with_types(src, STANDARD_TYPES)
++    }
++
++    fn parse_with_types(src: &[u8], types: [u32; 4]) -> Result<Packet, WireGuardError> {
+         if src.len() < 4 {
+             return Err(WireGuardError::InvalidPacket);
+         }
+@@ -133,7 +144,9 @@
+         // Checks the type, as well as the reserved zero fields
+         let packet_type = u32::from_le_bytes(src[0..4].try_into().unwrap());
+ 
+-        Ok(match (packet_type, src.len()) {
++        let kind = types.iter().position(|&t| t == packet_type)
++            .ok_or(WireGuardError::InvalidPacket)?;
++        Ok(match (STANDARD_TYPES[kind], src.len()) {
+             (HANDSHAKE_INIT, HANDSHAKE_INIT_SZ) => Packet::HandshakeInit(HandshakeInit {
+                 sender_idx: u32::from_le_bytes(src[4..8].try_into().unwrap()),
+                 unencrypted_ephemeral: <&[u8; 32] as TryFrom<&[u8]>>::try_from(&src[8..40])
+@@ -251,7 +264,7 @@
+         let current = self.current;
+         if let Some(ref session) = self.sessions[current % N_SESSIONS] {
+             // Send the packet using an established session
+-            let packet = session.format_packet_data(src, dst);
++            let packet = session.format_packet_data(src, dst, self.handshake.types[3]);
+             self.timer_tick(TimerName::TimeLastPacketSent);
+             // Exclude Keepalive packets from timer update.
+             if !src.is_empty() {
+@@ -287,7 +300,7 @@
+         let mut cookie = [0u8; COOKIE_REPLY_SZ];
+         let packet = match self
+             .rate_limiter
+-            .verify_packet(src_addr, datagram, &mut cookie)
++            .verify_with_types(src_addr, datagram, &mut cookie, self.handshake.types)
+         {
+             Ok(packet) => packet,
+             Err(TunnResult::WriteToNetwork(cookie)) => {
+@@ -353,7 +366,7 @@
+ 
+         let session = self.handshake.receive_handshake_response(p)?;
+ 
+-        let keepalive_packet = session.format_packet_data(&[], dst);
++        let keepalive_packet = session.format_packet_data(&[], dst, self.handshake.types[3]);
+         // Store new session in ring buffer
+         let l_idx = session.local_index();
+         let index = l_idx % N_SESSIONS;
+--- a/src/noise/rate_limiter.rs
++++ b/src/noise/rate_limiter.rs
+@@ -114,6 +114,7 @@
+ 
+     pub(crate) fn format_cookie_reply<'a>(
+         &self,
++        kind: u32,
+         idx: u32,
+         cookie: Cookie,
+         mac1: &[u8],
+@@ -130,7 +131,7 @@
+ 
+         // msg.message_type = 3
+         // msg.reserved_zero = { 0, 0, 0 }
+-        message_type.copy_from_slice(&super::COOKIE_REPLY.to_le_bytes());
++        message_type.copy_from_slice(&kind.to_le_bytes());
+         // msg.receiver_index = little_endian(initiator.sender_index)
+         receiver_index.copy_from_slice(&idx.to_le_bytes());
+         nonce.copy_from_slice(&self.nonce()[..]);
+@@ -156,7 +157,18 @@
+         src: &'a [u8],
+         dst: &'b mut [u8],
+     ) -> Result<Packet<'a>, TunnResult<'b>> {
+-        let packet = Tunn::parse_incoming_packet(src)?;
++        self.verify_with_types(src_addr, src, dst, super::STANDARD_TYPES)
++    }
++
++    /// Classify without rewriting the authenticated bytes.
++    pub fn verify_with_types<'a, 'b>(
++        &self,
++        src_addr: Option<IpAddr>,
++        src: &'a [u8],
++        dst: &'b mut [u8],
++        types: [u32; 4],
++    ) -> Result<Packet<'a>, TunnResult<'b>> {
++        let packet = Tunn::parse_with_types(src, types)?;
+ 
+         // Verify and rate limit handshake messages only
+         if let Packet::HandshakeInit(HandshakeInit { sender_idx, .. })
+@@ -181,7 +193,7 @@
+ 
+                 if verify_slices_are_equal(&computed_mac2[..16], mac2).is_err() {
+                     let cookie_packet = self
+-                        .format_cookie_reply(sender_idx, cookie, mac1, dst)
++                        .format_cookie_reply(types[2], sender_idx, cookie, mac1, dst)
+                         .map_err(TunnResult::Err)?;
+                     return Err(TunnResult::WriteToNetwork(cookie_packet));
+                 }
+--- a/src/noise/session.rs
++++ b/src/noise/session.rs
+@@ -193,7 +193,7 @@
+     /// src - an IP packet from the interface
+     /// dst - pre-allocated space to hold the encapsulating UDP packet to send over the network
+     /// returns the size of the formatted packet
+-    pub(super) fn format_packet_data<'a>(&self, src: &[u8], dst: &'a mut [u8]) -> &'a mut [u8] {
++    pub(super) fn format_packet_data<'a>(&self, src: &[u8], dst: &'a mut [u8], kind: u32) -> &'a mut [u8] {
+         if dst.len() < src.len() + super::DATA_OVERHEAD_SZ {
+             panic!("The destination buffer is too small");
+         }
+@@ -204,7 +204,7 @@
+         let (receiver_index, rest) = rest.split_at_mut(4);
+         let (counter, data) = rest.split_at_mut(8);
+ 
+-        message_type.copy_from_slice(&super::DATA.to_le_bytes());
++        message_type.copy_from_slice(&kind.to_le_bytes());
+         receiver_index.copy_from_slice(&self.sending_index.to_le_bytes());
+         counter.copy_from_slice(&sending_key_counter.to_le_bytes());
+ 
