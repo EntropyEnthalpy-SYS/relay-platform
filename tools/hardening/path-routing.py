@@ -73,9 +73,16 @@ class Control(socketserver.BaseRequestHandler):
 
 class Echo(socketserver.BaseRequestHandler):
     probes = queue.SimpleQueue()
+    replayed = threading.Event()
 
     def handle(self):
         data = self.request.recv(4096)
+        if data == b'burst-lost':
+            self.replayed.set()
+        if data == b'bulk':
+            from path_bench import receive
+            receive(self.request)
+            return
         if not data:
             self.probes.put(self.client_address[0])
         while data:
@@ -100,7 +107,7 @@ def wait(fn, limit=12):
 def exchange(addr, payload):
     start = monotonic()
     try:
-        with socket.create_connection(addr, 1) as client:
+        with socket.create_connection(addr, 6 if payload.startswith(b'burst') else 1) as client:
             client.sendall(payload)
             data = client.makefile('rb').read(len(nodes['X']) + 1 + len(payload))
             if not data:
@@ -114,11 +121,20 @@ def exchange(addr, payload):
         return None
 
 
-def check(root, stack, binary, old):
+def check(root, stack, binary, old, performance=False):
     network()
-    for node, other, delay in [('E','A',1), ('E','B',9), ('A','X',55), ('A','Y',55),
-                               ('A','C',40), ('C','X',50), ('C','Y',50), ('X','T',70), ('Y','T',1)]:
-        condition(node, other, f'delay {delay}ms')
+    if performance:
+        from path_bench import impair
+        # Apply loss to packets rather than large offloaded batches of TCP data.
+        for node in 'EBCY':
+            run(f'ip netns exec {node} ethtool -K eth0 tso off gso off gro off')
+            if os.getenv('RELAY_BENCH_CUBIC') == '1':
+                run(f'ip netns exec {node} sysctl -w net.ipv4.tcp_congestion_control=cubic')
+        impair(condition)
+    else:
+        for node, other, delay in [('E','A',1), ('E','B',9), ('A','X',55), ('A','Y',55),
+                                   ('A','C',40), ('C','X',50), ('C','Y',50), ('X','T',70), ('Y','T',1)]:
+            condition(node, other, f'delay {delay}ms')
     seed = root/'seed'
     port = c.free_port()
     c.free_port = lambda: port
@@ -168,12 +184,13 @@ def check(root, stack, binary, old):
         path = f'chains/{chain}'
         body = dict(entry_node_id=ids['E'], name='Echo', protocol='tcp', target='%s:%s'%echo.server_address)
         if smart:
-            body['path_routing'] = dict(optional_layers=[2],skip_edges=[{'from':1,'to':3}])
+            body['path_routing'] = (dict(optional_layers=[],skip_edges=[]) if performance else
+                                    dict(optional_layers=[2],skip_edges=[{'from':1,'to':3}]))
         preview = api(path+'/plan',body)
         body['expected_revisions'] = {u['node_id']:u['expected_revision'] for u in preview['batch']['updates']}
         if smart:
             routes = preview['path_routing']['paths']
-            assert len(routes)==8
+            assert len(routes)==(1 if performance else 8)
             body['path_routing']['confirmed_paths']=[r['id'] for r in routes]
         applied = api(path+'/apply',body)
         address = nodes['E'], int(applied['hops'][0]['advertise'].split(':')[1])
@@ -181,6 +198,29 @@ def check(root, stack, binary, old):
             return address
         names = {v:k for k,v in ids.items()}
         return address, path+'/uses/'+applied['entry_rule_id']+'/paths', {r['id']:''.join(names[n] for n in r['nodes']) for r in routes}
+    if performance:
+        from path_bench import measure
+        plain = build('BCY',False)
+        smart, path, routes = build('BCY',True)
+        measure(root, agents, plain, smart, lambda: api(path), condition, exchange, nodes, wait, Echo)
+        endpoint = f'nodes/{ids["B"]}/config'
+        cfg = api(endpoint)
+        change = dict(expected_revision=cfg['revision'], rules=cfg['rules'], rate_bytes_per_sec=262144)
+        code, result = c.json_request(origin, '/api/v1/'+endpoint, change, session, method='PUT')
+        assert code == 200, (code, result.get('error'))
+        wait(lambda: next(n for n in api('nodes') if n['id']==ids['B'])['applied_revision'] > cfg['revision'])
+        wait(lambda: (api(path) or {}).get('active'))
+        with socket.create_connection(smart,12) as client:
+            client.sendall(b'bulk')
+            assert client.recv(1) == b'+'
+            from path_bench import received
+            start = monotonic()
+            client.sendall(bytes(1048576))
+            wait(lambda: received[-1] == 1048576)
+            elapsed = monotonic()-start
+            print('1 MiB at B limit 256 KiB/s', round(elapsed,2),'s')
+            assert elapsed >= 2.9
+        return
     smart, path, routes = build(['AB','C','XY'], True)
     plain = build(['B','Y'],False)
     def current():
@@ -309,4 +349,4 @@ def check(root, stack, binary, old):
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
-        check(Path(work),stack,*map(Path,sys.argv[1:]))
+        check(Path(work),stack,*map(Path,sys.argv[1:3]),performance=sys.argv[3:]==['--performance'])
