@@ -72,6 +72,7 @@ async fn lower_limit_applies_during_a_rejected_revision() {
     let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     r.id = "replacement".into();
     r.owner_id = other.id;
+    r.targets[0].address = "192.0.2.1:80".into();
     r.listen = blocker.local_addr().unwrap();
     control.set_config(&admin, &node.id, 1, vec![r]).unwrap();
     let until = Instant::now() + Duration::from_secs(5);

@@ -125,6 +125,7 @@ async fn rejected_revision_renews_the_running_limit_instead_of_removing_it() {
     let blocker = TcpListener::bind("127.0.0.1:0").await.unwrap();
     r.id = "replacement".into();
     r.owner_id = other.id;
+    r.targets[0].address = "192.0.2.1:80".into();
     r.listen = blocker.local_addr().unwrap();
     let replacement = db.set_config(&admin, &node.id, 1, vec![r]).unwrap();
     let failed = engine

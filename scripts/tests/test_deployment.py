@@ -61,6 +61,25 @@ class DeploymentTests(unittest.TestCase):
     def deploy(self, revision=0, config=None, **kwargs):
         return install.deploy(self.layout, self.verified[revision], config or self.default_settings, **kwargs)
 
+    def test_caddy_upgrade_trusts_only_the_matching_local_proxy(self):
+        path = self.layout.path('/etc/caddy/Caddyfile')
+        path.parent.mkdir(parents=True)
+        listen = self.default_settings['listen']
+        path.write_text(f'panel.example {{\n reverse_proxy {listen}\n}}\n')
+        self.deploy()
+        wrapper = self.layout.current / 'run'
+        self.assertNotIn('RELAY_TRUSTED_PROXIES', wrapper.read_text())
+        self.deploy(1)
+        self.assertIn('RELAY_TRUSTED_PROXIES=127.0.0.1 ', wrapper.read_text())
+        self.deploy(1, {**self.default_settings, 'trusted_proxies': []})
+        self.assertIn('RELAY_TRUSTED_PROXIES= ', wrapper.read_text())
+        self.deploy(0)
+        self.assertIn('RELAY_TRUSTED_PROXIES= ', wrapper.read_text())
+        path.write_text(f'# reverse_proxy {listen}\n reverse_proxy {listen}0\n')
+        config = self.default_settings.copy()
+        install.migrate_caddy(self.layout, self.default_settings, config)
+        self.assertNotIn('trusted_proxies', config)
+
     def break_at(self, boundary):
         def fail(at):
             if at == boundary:

@@ -1112,6 +1112,15 @@ async fn main() -> Result<()> {
                 listen.ip().is_loopback() || behind_tls_proxy,
                 "a non-loopback control listener requires --behind-tls-proxy and an HTTPS reverse proxy"
             );
+            let trusted_proxies = match std::env::var("RELAY_TRUSTED_PROXIES") {
+                Ok(value) if !value.is_empty() => value
+                    .split(',')
+                    .map(|ip| ip.trim().parse())
+                    .collect::<Result<Vec<_>, _>>()
+                    .context("RELAY_TRUSTED_PROXIES requires comma-separated IP addresses")?,
+                Ok(_) | Err(std::env::VarError::NotPresent) => vec![],
+                Err(error) => return Err(error.into()),
+            };
             private_directory(&state)?;
             let store = Store::open(&state.join("controller.sqlite"))?;
             let _instance = store.lock_instance()?;
@@ -1178,6 +1187,7 @@ async fn main() -> Result<()> {
                 listener,
                 api::router(
                     AppState::new(store)
+                        .with_trusted_proxies(trusted_proxies)
                         .with_sync_batch_size(sync_batch_size as usize)?
                         .with_shutdown(stop.clone()),
                 )

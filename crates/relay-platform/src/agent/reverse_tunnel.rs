@@ -78,6 +78,7 @@ impl Tunnels {
                 target: dial.target.clone(),
                 tcp: dial.protocol.tcp(),
                 udp: dial.protocol.udp(),
+                restricted: dial.restricted_destinations,
             })
             .collect();
         self.client.reconcile(&dials);

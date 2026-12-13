@@ -78,7 +78,21 @@ async fn login(client: &reqwest::Client, origin: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_share_runs_on_the_owner_node_within_its_limits_until_revoked() {
-    let echo = tcp_echo().await;
+    check_forward(tcp_echo().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires an isolated private test address"]
+async fn a_share_reaches_an_allowed_private_destination() {
+    let ip: std::net::Ipv4Addr = std::env::var("RELAY_TEST_PRIVATE_ADDRESS")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(ip.is_private());
+    check_forward(tcp_echo_at(&format!("{ip}:0"), None).await).await;
+}
+
+async fn check_forward(echo: Echo) {
     let temp = tempfile::tempdir().unwrap();
     let (owner, admin) = panel(&temp.path().join("owner.db"));
     let (receiver, receiver_admin) = panel(&temp.path().join("receiver.db"));
@@ -188,7 +202,11 @@ async fn a_share_runs_on_the_owner_node_within_its_limits_until_revoked() {
     let revision = remote["shared"]["revision"].as_u64().unwrap();
     let ask = |port: u16, kind: &str| {
         let targets = if kind == "forward" {
-            json!([echo.address.to_string()])
+            if echo.address.ip().is_loopback() {
+                json!([format!("localhost:{}", echo.address.port())])
+            } else {
+                json!([echo.address.to_string()])
+            }
         } else {
             json!([])
         };
@@ -241,6 +259,14 @@ async fn a_share_runs_on_the_owner_node_within_its_limits_until_revoked() {
     assert_eq!(shared.rate_bytes_per_sec, Some(1 << 20));
     assert_eq!(shared.expires_at_ms, share["expires_at_ms"].as_i64());
     assert_eq!(shared.allow_sources, vec!["127.0.0.1/32".parse().unwrap()]);
+    assert_eq!(
+        shared
+            .deny_destinations
+            .iter()
+            .filter(|s| *s == "127.0.0.0/8")
+            .count(),
+        1
+    );
 
     // The owner's own publishes can neither change nor drop it.
     let mut edited = config.rules.clone();
@@ -259,7 +285,18 @@ async fn a_share_runs_on_the_owner_node_within_its_limits_until_revoked() {
     let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(after_drop).await.unwrap();
     let address = SocketAddr::from(([127, 0, 0, 1], port));
-    assert_eq!(exchange(address, b"shared").await, b"shared");
+    if echo.address.ip().is_loopback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let _ = client.write_all(b"shared").await;
+        let mut buf = [0; 6];
+        let read = tokio::time::timeout(std::time::Duration::from_secs(3), client.read(&mut buf))
+            .await
+            .unwrap();
+        assert_eq!(read.unwrap_or(0), 0);
+    } else {
+        assert_eq!(exchange(address, b"shared").await, b"shared");
+    }
 
     // Pausing disables the rule and freezes the receiver's rules.
     let (status, _) = call(

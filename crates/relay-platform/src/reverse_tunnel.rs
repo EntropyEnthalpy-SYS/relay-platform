@@ -67,6 +67,13 @@ pub struct ReverseTunnel {
     pub owner_id: String,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    /// Whether this tunnel's dial is held to the controller's reserved
+    /// destination set, decided once when a real write (create or update)
+    /// stored it. `None`: written or re-saved by a controller before 0.151.0;
+    /// always judged by the owner's role then (restricted unless the owner
+    /// is a system administrator). Never recomputed at sync time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restricted: Option<bool>,
 }
 
 /// Create and edit input.
@@ -85,6 +92,12 @@ pub struct TunnelInput {
     pub tunnel_port: Option<u16>,
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// Lifts this tunnel's destination restriction. Only an enabled system
+    /// administrator may send `true`, and only for a tunnel whose owner is a
+    /// system administrator; any other caller gets a 4xx naming the reason.
+    /// Absent or `false`: no effect, exactly as before this field existed.
+    #[serde(default)]
+    pub lift_restriction: bool,
 }
 impl TunnelInput {
     /// Checks what needs no database: 400 on failure.
@@ -170,6 +183,43 @@ pub struct TunnelView {
     /// Traffic of the public end's current meter period.
     pub upload_bytes: u64,
     pub download_bytes: u64,
+    /// Whether the private server's dial is held to the reserved
+    /// destination set now, and why (see [`RestrictionReason`]).
+    pub restricted: bool,
+    pub restriction_reason: RestrictionReason,
+}
+
+/// Why a tunnel is or is not restricted, from what its last real write
+/// stored and its owner's role now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestrictionReason {
+    /// Stored before 0.151.0 (or re-saved by 0.150.0): judged by the
+    /// owner's role, restricted unless the owner is a system administrator.
+    LegacyOwnerRole,
+    /// Restricted, and the owner is not a system administrator.
+    OwnerNotSystemAdmin,
+    /// Restricted although the owner is a system administrator: the write
+    /// that last decided it was not made by an enabled system administrator
+    /// (or the owner became one only afterwards).
+    ChangedByNonSystemAdmin,
+    /// Not restricted: an enabled system administrator decided it for a
+    /// tunnel a system administrator owns.
+    ApprovedBySystemAdmin,
+    /// Not restricted, as approved, although the owner is no longer a
+    /// system administrator; the next edit restricts it.
+    ApprovedOwnerNoLongerSystemAdmin,
+}
+impl RestrictionReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LegacyOwnerRole => "legacy_owner_role",
+            Self::OwnerNotSystemAdmin => "owner_not_system_admin",
+            Self::ChangedByNonSystemAdmin => "changed_by_non_system_admin",
+            Self::ApprovedBySystemAdmin => "approved_by_system_admin",
+            Self::ApprovedOwnerNoLongerSystemAdmin => "approved_owner_no_longer_system_admin",
+        }
+    }
 }
 
 /// What one agent should run, sent with every sync. Unknown fields are
@@ -204,6 +254,10 @@ pub struct Dial {
     pub token: String,
     pub target: String,
     pub protocol: TunnelProtocol,
+    /// Whether this dial enforces the controller's reserved destination set.
+    /// Absent means not restricted: an older controller sent it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restricted_destinations: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,6 +405,7 @@ mod tests {
             owner_id: "admin".into(),
             created_at_ms: 1,
             updated_at_ms: 1,
+            restricted: None,
         }
     }
 
@@ -404,6 +459,7 @@ mod tests {
             target: target.into(),
             tunnel_port,
             enabled: None,
+            lift_restriction: false,
         };
         assert!(input("a", 18080, None, "127.0.0.1:8080").validate().is_ok());
         for bad in [

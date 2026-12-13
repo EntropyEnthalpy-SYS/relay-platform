@@ -52,6 +52,28 @@ pub struct RuleChange {
 pub struct BatchResult {
     pub configs: Vec<NodeConfig>,
     pub changes: Vec<ConfigChange>,
+    /// What the controller did to rules on its own while publishing, such
+    /// as a rule it published disabled; absent when nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<RuleNotice>,
+}
+/// Something the panel shows on a rule, derived from the controller's
+/// current state and never stored (`GET /api/v1/nodes/{node}/rule-notices`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleNotice {
+    pub rule_id: String,
+    pub kind: RuleNoticeKind,
+    /// Counts only: never a key, password or fingerprint.
+    pub facts: std::collections::BTreeMap<String, u64>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleNoticeKind {
+    /// Disabled, owned by someone other than a system administrator, and
+    /// its deny list would exceed 256 entries once the panel's reserved
+    /// entries were added: re-enabling it as it is would be refused.
+    ReservedOverflow,
+    SshHostKeyMissing,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Edge {

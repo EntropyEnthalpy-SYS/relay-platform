@@ -32,6 +32,7 @@ mod network;
 pub mod node;
 pub mod pcp;
 pub mod proxy;
+pub mod restricted;
 pub mod reverse;
 pub mod reverse_mux;
 pub mod reverse_tunnel;

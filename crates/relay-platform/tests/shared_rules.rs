@@ -143,6 +143,26 @@ fn member_rule(view: &SharedRuleView, index: usize) -> Rule {
 }
 
 #[test]
+fn tenant_shared_rules_protect_every_member() {
+    let f = Fixture::new(2);
+    let ops = f
+        .store
+        .create_user(&f.admin, "default", "ops", PASSWORD, Role::TenantAdmin)
+        .unwrap();
+    let create = |target| {
+        f.store
+            .create_shared_rule(&ops, f.input("Web", &[0, 1], 21500, target))
+    };
+    assert!(create("127.0.0.1:8080").is_err());
+    assert_eq!(f.revisions(), [0, 0]);
+    let view = create("192.0.2.1:443").unwrap();
+    for i in 0..2 {
+        assert_eq!(f.config(i).rules[0].deny_destinations.len(), 23);
+        assert_eq!(member_rule(&view, i).owner_id, ops.id);
+    }
+}
+
+#[test]
 fn create_publishes_the_same_rule_on_every_line_in_one_batch() {
     let f = Fixture::new(3);
     // Line 1 binds its forwarding listener to one address; the others have

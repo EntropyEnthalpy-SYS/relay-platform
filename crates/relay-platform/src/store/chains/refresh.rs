@@ -23,6 +23,9 @@ const ONLINE_MS: i64 = 90_000;
 const AUTO_BACKOFF_MS: i64 = 5 * 60_000;
 const AUTO_MAX_FAILURES: u32 = 3;
 const SYSTEM: &str = "chain-refresh";
+
+/// Only this module can construct the proof of an internal recovery write.
+pub(in crate::store) struct Restore(());
 /// Agents get at least this long after a rewire to confirm it, even when it
 /// was published just before the deadline.
 const CONFIRM_GRACE_MS: i64 = 60_000;
@@ -1548,7 +1551,7 @@ fn note(conn: &mut LoggedConnection, op: &Refresh) -> Result<()> {
 }
 /// Publishes `updates` as `step` of `op` and stores `op` as `edit` leaves
 /// it, in one transaction. A rejected publish changes nothing and comes
-/// back as the inner error. Only a restore passes `restorable`.
+/// back as the inner error. Restoration has its own transaction below.
 #[allow(clippy::too_many_arguments)]
 fn publish_step(
     conn: &mut LoggedConnection,
@@ -1558,7 +1561,6 @@ fn publish_step(
     step: RefreshStep,
     audit_as: Option<&str>,
     updates: Vec<ConfigUpdate>,
-    restorable: Option<&topology::Restorable>,
     now: i64,
     edit: impl FnOnce(&Transaction<'_>, &mut Refresh) -> Result<()>,
 ) -> Result<std::result::Result<(), anyhow::Error>> {
@@ -1566,10 +1568,7 @@ fn publish_step(
     let mut next = op.clone();
     if !updates.is_empty() {
         let batch = ConfigBatch { updates };
-        let published = match restorable {
-            Some(restorable) => topology::publish_in_with(&tx, clocks, actor, batch, restorable),
-            None => topology::publish_in(&tx, clocks, actor, batch),
-        };
+        let published = topology::publish_in(&tx, clocks, actor, batch);
         let result = match published {
             Ok(result) => result,
             Err(error) if error.downcast_ref::<Rejection>().is_some() => return Ok(Err(error)),
@@ -2000,7 +1999,6 @@ fn step(
         step,
         None,
         updates,
-        None,
         now,
         |tx, op| {
             op.phase = next;
@@ -2622,6 +2620,7 @@ fn restore(
                 updates: updates.to_vec(),
             },
             &plan.restorable,
+            Some(Restore(())),
         ) {
             Ok(_) => Ok(Ok(())),
             Err(error) if error.downcast_ref::<Rejection>().is_some() => Ok(Err(message(&error))),
@@ -2690,6 +2689,7 @@ fn restore(
             &system,
             ConfigBatch { updates: passing },
             &plan.restorable,
+            Some(Restore(())),
         )?)
     };
     let Some(result) = result else {
@@ -2943,7 +2943,6 @@ fn cleanup(
         RefreshStep::Cleanup,
         None,
         updates,
-        None,
         now,
         |_, op| {
             op.retry_error = None;
@@ -3145,7 +3144,6 @@ fn begin(
         RefreshStep::Add,
         Some("start"),
         updates,
-        None,
         now,
         |_, _| Ok(()),
     )? {
@@ -3879,5 +3877,101 @@ impl Store {
     /// automatic-refresh backoff in tests.
     pub fn advance_chain_refreshes_at(&self, now: i64) -> Result<()> {
         self.advance(None, now)
+    }
+}
+
+#[cfg(test)]
+mod recovery_policy {
+    use super::*;
+    use crate::restricted::{RESTRICTED, carries_all};
+
+    fn check(
+        actor: &str,
+        owner: &str,
+        restricted: bool,
+        recovery: bool,
+        edit: impl FnOnce(&mut Rule),
+    ) -> Rule {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE users(id TEXT,role TEXT,disabled INTEGER);
+            INSERT INTO users VALUES('root','system_admin',0),('tenant','tenant_admin',0),('disabled','system_admin',1);").unwrap();
+        let actor = Actor {
+            id: actor.into(),
+            username: actor.into(),
+            tenant_id: "default".into(),
+            role: Role::SystemAdmin,
+        };
+        let mut old: NodeConfig = serde_json::from_value(serde_json::json!({
+            "node_id":"n", "api_version":crate::model::API_VERSION,"revision":1,
+            "rules":[{"id":"r","name":"rule","listen":"127.0.0.1:8800","owner_id":owner,"tenant_id":"default",
+                "protocol":"tcp","targets":[{"address":"192.0.2.1:80"}],"meter_epoch":"e","max_connections":10,
+                "udp_max_sessions":10,"idle_timeout_secs":60,"enabled":false}]
+        })).unwrap();
+        if restricted {
+            old.rules[0].deny_destinations = RESTRICTED.map(String::from).to_vec();
+        }
+        let mut rules = old.rules.clone();
+        rules[0].enabled = true;
+        edit(&mut rules[0]);
+        restricted_destinations::merge(
+            &conn,
+            &actor,
+            &old,
+            &mut rules,
+            recovery.then_some(Restore(())).as_ref(),
+        )
+        .unwrap();
+        rules.remove(0)
+    }
+
+    #[test]
+    fn only_restore_may_resume_an_exempt_rule() {
+        let restored = check(SYSTEM, "root", false, true, |r| {
+            r.targets[0].paused = true;
+            r.targets[0].paused_until_ms = Some(123);
+        });
+        assert!(restored.deny_destinations.is_empty());
+        for actor in [SYSTEM, "reverse-tunnel", "federation", "tenant", "disabled"] {
+            assert!(
+                carries_all(&check(actor, "root", false, false, |_| {}).deny_destinations),
+                "{actor}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<ConfigBatch>(serde_json::json!({"updates":[],"restore":true}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn restore_never_exempts_tenant_rules() {
+        assert!(carries_all(
+            &check(SYSTEM, "tenant", false, true, |_| {}).deny_destinations
+        ));
+    }
+
+    #[test]
+    fn restore_keeps_restricted_admin_rules_restricted() {
+        let r = check(SYSTEM, "root", true, true, |_| {});
+        assert!(carries_all(&r.deny_destinations));
+        assert!(carries_all(
+            &check(SYSTEM, "root", true, true, |r| r.deny_destinations.clear()).deny_destinations
+        ));
+    }
+
+    #[test]
+    fn restore_that_changes_a_target_or_any_other_field_loses_the_exception() {
+        for edit in [
+            (|r: &mut Rule| r.targets[0].address = "192.0.2.2:80".into()) as fn(&mut Rule),
+            |r| r.name.push('!'),
+            |r| r.budget_ids.push("b".into()),
+            |r| r.deny_destinations.push(RESTRICTED[0].into()),
+            |r| r.targets[0].weight += 1,
+            |r| r.targets.clear(),
+        ] {
+            assert!(carries_all(
+                &check(SYSTEM, "root", false, true, edit).deny_destinations
+            ));
+        }
     }
 }

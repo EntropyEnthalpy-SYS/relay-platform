@@ -16,4 +16,16 @@ for (const view of views) {
   const key = /^[a-zA-Z_$][\w$]*$/.test(view) ? view : `'${view}'`;
   assert.ok(refresh[1].includes(`${key}: render`), `missing renderer for view ${view}`);
 }
+const vm = require('node:vm');
+const { loadI18n } = require('./web_i18n_helpers.cjs');
+const cell = (tag, text = '') => ({ text, append(...items) { this.text += items.map(i => i.text).join(' '); } });
+const context = { ...loadI18n(), state: {}, el: cell, namedCell: cell, canWrite: () => false, api: () => new Promise(() => {}) };
+vm.runInNewContext(source.slice(source.indexOf('function sshHostCell('), source.indexOf('function egressCell(')), context);
+const rule = { id: 'r' };
+for (const present of [true, false]) {
+  context.state.ruleNotices = present ? ['reserved_overflow', 'ssh_host_key_missing'].map(kind => ({ kind, rule_id: 'r' })) : [];
+  assert.equal(context.ruleNameCell(rule).text.includes('256'), present);
+  const missing = context.translate('缺少 SSH 主机密钥。重新发布后请让客户端核对新指纹。');
+  assert.equal(context.sshHostCell({}, rule).text.includes(missing), present);
+}
 console.log(JSON.stringify({ views }));

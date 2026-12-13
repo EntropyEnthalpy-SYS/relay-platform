@@ -13,6 +13,9 @@ unshare -Urn sh -ec 'ip link set lo up; ip addr add 10.255.77.1/32 dev lo; RELAY
 python3 scripts/check_subscriptions.py --binary target/release/relay
 python3 tools/hardening/upgrade.py target/release/relay "$OLD154" "$OLD151"
 sh tools/hardening/mutations.sh
+sh tools/hardening/policy-mutations.sh
+unshare -Urn sh -ec 'ip link set lo up; ip addr add 10.255.77.1/32 dev lo; ip addr add 10.255.77.2/32 dev lo; cargo test --locked --offline --test egress_proxy tenant_destination_ports -- --ignored'
+RELAY_TRUSTED_PROXIES=127.0.0.1 python3 tools/hardening/upgrade.py target/release/relay "$OLD154" "$OLD151"
 export RUN=$(mktemp -d)
 unshare -Urn sh -ec 'ip link set lo up; python3 tools/hardening/inc1a-probe.py --relay "$PWD/target/release/relay" --singbox "$RELAY_TEST_PROTOCOL_ENGINE" --work "$RUN/work" --out "$RUN/results"'
 ```

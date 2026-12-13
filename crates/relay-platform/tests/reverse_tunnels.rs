@@ -10,7 +10,9 @@ use relay_platform::{
     model::*,
     node::{ForwardingDefaults, NodeSettings, NodeUpdate},
     reverse_mux::managed::{self, Identity},
-    reverse_tunnel::{Desired, Report, State, TunnelInput, TunnelProtocol, TunnelView},
+    reverse_tunnel::{
+        Desired, Dial, Report, RestrictionReason, State, TunnelInput, TunnelProtocol, TunnelView,
+    },
     shared_rule::{LineErrors, SharedRuleInput},
     store::{Actor, Node, Rejection, Role, Scope, Store, write_secret},
 };
@@ -221,6 +223,7 @@ impl Fixture {
             target: "127.0.0.1:8080".into(),
             tunnel_port: None,
             enabled: None,
+            lift_restriction: false,
         }
     }
     fn create(&self, input: TunnelInput) -> anyhow::Result<TunnelView> {
@@ -1137,6 +1140,7 @@ async fn real_agents_carry_metered_tcp_and_udp_through_the_tunnel() {
             target: "127.0.0.1:9".into(),
             tcp: true,
             udp: false,
+            restricted: false,
         }]);
         client
     };
@@ -1573,6 +1577,65 @@ async fn the_private_end_holds_its_targets_to_its_outbound_set() {
         third["desired_revision"], first["desired_revision"],
         "no configuration was published"
     );
+    // Remove the server policy altogether. A tenant rename tightens the
+    // existing localhost tunnel without changing its destination.
+    let (code, _) = api
+        .call(
+            reqwest::Method::PUT,
+            &format!("/nodes/{}/firewall", private.id),
+            &token,
+            Some(json!({"inbound_set_id":null,"outbound_set_id":null})),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !works([127, 0, 0, 6]).await {
+        assert!(Instant::now() < until);
+    }
+    let tenant = control
+        .create_user(&admin, "default", "operator", PASSWORD, Role::TenantAdmin)
+        .unwrap();
+    let tunnel = control.reverse_tunnels(&admin).unwrap().remove(0);
+    let mut input = crate::edit(&tunnel);
+    input.name.push('!');
+    let restricted = control
+        .update_reverse_tunnel(&tenant, &tunnel.id, input)
+        .unwrap();
+    assert!(restricted.restricted);
+    let until = Instant::now() + Duration::from_secs(10);
+    while works([127, 0, 0, 7]).await {
+        assert!(Instant::now() < until);
+        sleep(Duration::from_millis(50)).await;
+    }
+    let before = target.reached();
+    assert!(
+        exchange_from([127, 0, 0, 8], entry, b"tcp")
+            .await
+            .unwrap_or_default()
+            .is_empty()
+    );
+    assert!(datagram_from([127, 0, 0, 9], entry, b"udp").await.is_none());
+    for (source, protocol) in [("127.0.0.8", "tcp"), ("127.0.0.9", "udp")] {
+        let block = blocks(source).await;
+        assert_eq!(block["rule_id"], rule_id);
+        assert_eq!(block["protocol"], protocol);
+        let detail = block["detail"].as_str().unwrap();
+        assert!(
+            detail.starts_with("reverse tunnel private server: reserved destination "),
+            "{detail}"
+        );
+        assert!(detail.contains("the panel restricts"));
+    }
+    assert_eq!(target.reached(), before);
+    let mut lift = crate::edit(&restricted);
+    lift.lift_restriction = true;
+    control
+        .update_reverse_tunnel(&admin, &tunnel.id, lift)
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !works([127, 0, 0, 10]).await {
+        assert!(Instant::now() < until);
+    }
     for (stop, task) in agents {
         stop.cancel();
         timeout(Duration::from_secs(10), task)
@@ -1701,4 +1764,881 @@ fn a_private_server_bound_to_an_outbound_set_needs_an_agent_that_holds_its_tunne
     bind(None).unwrap();
     assert_eq!(uncovered(), Vec::<String>::new());
     assert_eq!(refusal(bind(Some(&set))), refused);
+}
+
+// A tunnel's destination restriction (`restricted`, §9.7a): judged once by
+// the write that stores it, shown with its reason, sent to the private end
+// as `Dial.restricted_destinations`, and lifted only by an enabled system
+// administrator.
+
+/// The stored record, byte for byte.
+fn record(f: &Fixture, id: &str) -> String {
+    f.store
+        .metadata(&format!("reverse_tunnel:{id}"))
+        .unwrap()
+        .unwrap()
+}
+/// `restricted` as stored: `None` when the record has no such field.
+fn stored(f: &Fixture, id: &str) -> Option<bool> {
+    let record: Value = serde_json::from_str(&record(f, id)).unwrap();
+    record.get("restricted").map(|v| v.as_bool().unwrap())
+}
+/// Changes an account's role behind the panel's back, as no API does.
+fn set_role(f: &Fixture, user: &str, role: &str) {
+    let conn = rusqlite::Connection::open(f._temp.path().join("controller.db")).unwrap();
+    let changed = conn
+        .execute(
+            "UPDATE users SET role=?1 WHERE id=?2",
+            rusqlite::params![role, user],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+/// The controller's own actors: system administrators by role, no users.
+fn controller_actors(tenant: &str) -> Vec<Actor> {
+    ["federation", "reverse-tunnel", "chain-refresh"]
+        .into_iter()
+        .map(|id| Actor {
+            id: id.into(),
+            tenant_id: tenant.into(),
+            username: id.into(),
+            role: Role::SystemAdmin,
+        })
+        .collect()
+}
+/// `node` behind the same cloud NAT as [`Fixture::behind_nat`].
+fn behind_nat_at(f: &Fixture, node: &str) {
+    let node = f
+        .store
+        .nodes(&f.admin)
+        .unwrap()
+        .into_iter()
+        .find(|n| n.id == node)
+        .unwrap();
+    f.store
+        .update_node(
+            &f.admin,
+            &node.id,
+            NodeUpdate {
+                expected_revision: node.profile.revision,
+                name: node.name.clone(),
+                settings: NodeSettings {
+                    forwarding: Some(ForwardingDefaults {
+                        host: "gw.example.net".into(),
+                        listen_ip: Some("203.0.113.5".parse().unwrap()),
+                        port_start: 20000,
+                        port_end: 29999,
+                        public_port_start: Some(40000),
+                    }),
+                    ..Default::default()
+                },
+            },
+        )
+        .unwrap();
+}
+/// What the private end of `tunnel` is told to dial, once both ends can
+/// run tunnels and the public one reported `key`.
+fn dial(f: &Fixture, key: &str, public: &str, private: &str, tunnel: &str) -> Dial {
+    sync(&f.store, public, Some(able(Some(key))));
+    sync(&f.store, private, Some(able(None)))
+        .dials
+        .into_iter()
+        .find(|d| d.id == tunnel)
+        .expect("the private end dials the tunnel")
+}
+/// An edit that keeps what `view` shows.
+fn edit(view: &TunnelView) -> TunnelInput {
+    TunnelInput {
+        name: view.name.clone(),
+        public_node_id: view.public_node_id.clone(),
+        private_node_id: view.private_node_id.clone(),
+        public_port: view.public_port,
+        listen_ip: view.listen_ip,
+        protocol: view.protocol,
+        target: view.target.clone(),
+        tunnel_port: Some(view.tunnel_port),
+        enabled: Some(view.enabled),
+        lift_restriction: false,
+    }
+}
+/// The API body of [`edit`], without `lift_restriction`, as clients before
+/// 0.151.0 send it.
+fn body_of(view: &TunnelView) -> Value {
+    json!({
+        "name": view.name, "public_node_id": view.public_node_id,
+        "private_node_id": view.private_node_id, "public_port": view.public_port,
+        "listen_ip": view.listen_ip, "protocol": view.protocol, "target": view.target,
+        "tunnel_port": view.tunnel_port, "enabled": view.enabled,
+    })
+}
+/// Applies `change` to the tunnel as it is now, as `actor`.
+fn update(
+    f: &Fixture,
+    actor: &Actor,
+    id: &str,
+    change: impl FnOnce(&mut TunnelInput),
+) -> anyhow::Result<TunnelView> {
+    let mut input = edit(&f.view(id));
+    change(&mut input);
+    f.store.update_reverse_tunnel(actor, id, input)
+}
+fn rejection(result: anyhow::Result<TunnelView>) -> Rejection {
+    let error = result.unwrap_err();
+    let rejection = error.downcast_ref::<Rejection>().unwrap();
+    Rejection {
+        status: rejection.status,
+        message: rejection.message.clone(),
+    }
+}
+/// A tenant with its administrator and two servers, the first behind NAT.
+struct Tenant {
+    admin: Actor,
+    public: String,
+    private: String,
+}
+fn tenant(f: &Fixture, name: &str) -> Tenant {
+    let id = f.store.create_tenant(&f.admin, name).unwrap();
+    let admin = f
+        .store
+        .create_user(
+            &f.admin,
+            &id,
+            &format!("{name}-admin"),
+            PASSWORD,
+            Role::TenantAdmin,
+        )
+        .unwrap();
+    let (public, _) = f
+        .store
+        .create_node(&f.admin, &id, &format!("{name}-public"))
+        .unwrap();
+    let (private, _) = f
+        .store
+        .create_node(&f.admin, &id, &format!("{name}-private"))
+        .unwrap();
+    behind_nat_at(f, &public.id);
+    Tenant {
+        admin,
+        public: public.id,
+        private: private.id,
+    }
+}
+impl Tenant {
+    fn input(&self, port: u16, target: &str) -> TunnelInput {
+        TunnelInput {
+            name: format!("tenant-{port}"),
+            public_node_id: self.public.clone(),
+            private_node_id: self.private.clone(),
+            public_port: port,
+            listen_ip: None,
+            protocol: TunnelProtocol::Tcp,
+            target: target.into(),
+            tunnel_port: None,
+            enabled: None,
+            lift_restriction: false,
+        }
+    }
+}
+fn lift_audits(f: &Fixture) -> Vec<Value> {
+    f.store
+        .audit_log(&f.admin)
+        .unwrap()
+        .into_iter()
+        .filter(|a| a["action"] == "reverse_tunnel.lift_restriction")
+        .collect()
+}
+
+#[test]
+fn a_tunnel_is_judged_once_when_it_is_written() {
+    let f = Fixture::new(2);
+    f.behind_nat(0);
+    let key = Identity::generate().unwrap().fingerprint();
+    let root = f
+        .store
+        .create_user(&f.admin, "default", "root", PASSWORD, Role::SystemAdmin)
+        .unwrap();
+    // A real system administrator on the default tenant's servers owns the
+    // tunnel: not restricted, even towards this host's loopback, and the
+    // dial does not carry the field.
+    let mut input = f.input(0, 1, 22000);
+    input.target = "127.0.0.1:18090".into();
+    let own = f.store.create_reverse_tunnel(&root, input).unwrap();
+    assert_eq!(stored(&f, &own.id), Some(false));
+    assert_eq!(
+        (own.restricted, own.restriction_reason),
+        (false, RestrictionReason::ApprovedBySystemAdmin)
+    );
+    let unrestricted = dial(&f, &key, &f.id(0), &f.id(1), &own.id);
+    assert!(!unrestricted.restricted_destinations);
+    assert!(
+        serde_json::to_value(&unrestricted)
+            .unwrap()
+            .get("restricted_destinations")
+            .is_none(),
+        "absent when false, as older controllers send it"
+    );
+
+    // On a tenant's servers the owner is the tenant's administrator: the
+    // tunnel is restricted, and a target in the reserved set is refused
+    // before anything is written, whoever asks.
+    let acme = tenant(&f, "acme");
+    for target in [
+        "127.0.0.1:18090",
+        "169.254.169.254:80",
+        "[::1]:8080",
+        "[::ffff:127.0.0.1]:8080",
+        "[fe80::1]:8080",
+        "localhost:8080",
+        "Web.LocalHost.:8080",
+    ] {
+        for actor in [&f.admin, &acme.admin] {
+            let refused = rejection(
+                f.store
+                    .create_reverse_tunnel(actor, acme.input(23000, target)),
+            );
+            assert_eq!(refused.status, 400, "{target}");
+            for part in [
+                format!("target {target} is a reserved destination"),
+                "this tunnel is restricted (owner_not_system_admin)".into(),
+                "a system administrator can lift the restriction".into(),
+            ] {
+                assert!(refused.message.contains(&part), "{}", refused.message);
+            }
+        }
+    }
+    assert_eq!(f.store.reverse_tunnels(&f.admin).unwrap().len(), 1);
+    // A name that resolves to loopback passes here; the private server's
+    // agent refuses what it resolves to.
+    let named = f.create(acme.input(23000, "loopback.test:18090")).unwrap();
+    assert_eq!(stored(&f, &named.id), Some(true));
+    assert_eq!(
+        (named.restricted, named.restriction_reason),
+        (true, RestrictionReason::OwnerNotSystemAdmin)
+    );
+    assert!(dial(&f, &key, &acme.public, &acme.private, &named.id).restricted_destinations);
+
+    let config = f.store.config(&acme.admin, &acme.public, None).unwrap();
+    let mut normal = rule("192.0.2.1:443".parse().unwrap(), Protocol::Tcp);
+    normal.owner_id = acme.admin.id.clone();
+    normal.tenant_id = acme.admin.tenant_id.clone();
+    normal.listen.set_port(23601);
+    let mut forged = normal.clone();
+    forged.reverse_tunnel = Some(named.id.clone());
+    assert_eq!(
+        status(
+            f.store
+                .set_config(&acme.admin, &acme.public, config.revision, vec![forged])
+        ),
+        400
+    );
+    let mixed = f
+        .store
+        .set_config(&acme.admin, &acme.public, config.revision, vec![normal])
+        .unwrap();
+    assert_eq!(mixed.rules.len(), 2);
+    for r in &mixed.rules {
+        assert_eq!(
+            r.deny_destinations.contains(&"127.0.0.0/8".to_string()),
+            r.reverse_tunnel.is_none()
+        );
+    }
+    for _ in 0..2 {
+        dial(&f, &key, &acme.public, &acme.private, &named.id);
+        let after = f.store.config(&acme.admin, &acme.public, None).unwrap();
+        assert_eq!(after.revision, mixed.revision);
+        assert_eq!(after.rules, mixed.rules);
+    }
+
+    // Judged once: the owners' roles change afterwards, the dials do not;
+    // only the reasons shown follow the roles.
+    set_role(&f, &acme.admin.id, "system_admin");
+    set_role(&f, &root.id, "tenant_admin");
+    assert!(dial(&f, &key, &acme.public, &acme.private, &named.id).restricted_destinations);
+    assert!(!dial(&f, &key, &f.id(0), &f.id(1), &own.id).restricted_destinations);
+    assert_eq!(
+        (stored(&f, &named.id), stored(&f, &own.id)),
+        (Some(true), Some(false))
+    );
+    assert_eq!(
+        f.view(&named.id).restriction_reason,
+        RestrictionReason::ChangedByNonSystemAdmin
+    );
+    assert_eq!(
+        f.view(&own.id).restriction_reason,
+        RestrictionReason::ApprovedOwnerNoLongerSystemAdmin
+    );
+}
+
+#[test]
+fn edits_only_restrict_a_tunnel_unless_its_target_is_chosen_again() {
+    let f = Fixture::new(3);
+    f.behind_nat(0);
+    let key = Identity::generate().unwrap().fingerprint();
+    let ops = f
+        .store
+        .create_user(&f.admin, "default", "ops", PASSWORD, Role::TenantAdmin)
+        .unwrap();
+    let mut input = f.input(0, 1, 22000);
+    input.target = "192.168.10.20:8080".into();
+    let id = f.create(input).unwrap().id;
+    assert_eq!(stored(&f, &id), Some(false));
+    // The default tenant's administrator picks a target: judged again, and
+    // restricted, as the owner is a system administrator but the writer not.
+    update(&f, &ops, &id, |i| i.target = "loopback.test:18090".into()).unwrap();
+    assert_eq!(stored(&f, &id), Some(true));
+    assert!(dial(&f, &key, &f.id(0), &f.id(1), &id).restricted_destinations);
+    // While restricted, a literal reserved target is refused.
+    assert_eq!(
+        rejection(update(&f, &ops, &id, |i| i.target = "127.0.0.1:18090".into())).status,
+        400
+    );
+    // Any other edit can only restrict: a rename, then the system
+    // administrator only disabling and enabling it again, renaming it, or
+    // moving its private end to another server.
+    update(&f, &ops, &id, |i| i.name = "renamed".into()).unwrap();
+    assert_eq!(stored(&f, &id), Some(true));
+    update(&f, &f.admin, &id, |i| i.enabled = Some(false)).unwrap();
+    assert_eq!(stored(&f, &id), Some(true));
+    update(&f, &f.admin, &id, |i| i.enabled = Some(true)).unwrap();
+    assert_eq!(stored(&f, &id), Some(true));
+    update(&f, &f.admin, &id, |i| i.name = "again".into()).unwrap();
+    assert_eq!(stored(&f, &id), Some(true));
+    update(&f, &f.admin, &id, |i| i.private_node_id = f.id(2)).unwrap();
+    assert_eq!(stored(&f, &id), Some(true));
+    assert!(dial(&f, &key, &f.id(0), &f.id(2), &id).restricted_destinations);
+    // The system administrator chooses the target again: not restricted.
+    update(&f, &f.admin, &id, |i| {
+        i.target = "192.168.10.21:8080".into()
+    })
+    .unwrap();
+    assert_eq!(stored(&f, &id), Some(false));
+    assert!(!dial(&f, &key, &f.id(0), &f.id(2), &id).restricted_destinations);
+
+    // A tunnel that already dials a reserved address does not block edits
+    // that leave the dial alone; its dial starting again is refused while
+    // it is restricted, unless the same request lifts the restriction.
+    update(&f, &f.admin, &id, |i| i.target = "127.0.0.1:18090".into()).unwrap();
+    assert_eq!(stored(&f, &id), Some(false));
+    update(&f, &ops, &id, |i| i.name = "tenant rename".into()).unwrap();
+    assert_eq!(stored(&f, &id), Some(true));
+    update(&f, &f.admin, &id, |i| i.enabled = Some(false)).unwrap();
+    let refused = rejection(update(&f, &f.admin, &id, |i| i.enabled = Some(true)));
+    assert_eq!(refused.status, 400);
+    assert!(
+        refused
+            .message
+            .contains("restricted (changed_by_non_system_admin)"),
+        "{}",
+        refused.message
+    );
+    let lifted = update(&f, &f.admin, &id, |i| {
+        i.enabled = Some(true);
+        i.lift_restriction = true;
+    })
+    .unwrap();
+    assert!(lifted.enabled && !lifted.restricted);
+    assert_eq!(stored(&f, &id), Some(false));
+}
+
+/// `ReverseTunnel` of 0.150.0, as `git show 91cc656:crates/relay-platform/
+/// src/reverse_tunnel.rs` defines it (lines 50-70): no `restricted` and no
+/// `deny_unknown_fields`. Its update builds the record from the old one
+/// with `..old.clone()` (store/reverse_tunnels.rs:796-806 there), so a
+/// tunnel 0.150.0 edits is written back without the field.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ReverseTunnel0150 {
+    id: String,
+    tenant_id: String,
+    name: String,
+    public_node_id: String,
+    private_node_id: String,
+    public_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    listen_ip: Option<std::net::IpAddr>,
+    protocol: TunnelProtocol,
+    target: String,
+    tunnel_port: u16,
+    enabled: bool,
+    owner_id: String,
+    created_at_ms: i64,
+    updated_at_ms: i64,
+}
+/// Reads and writes back `id`'s record as 0.150.0 does when it edits it.
+fn saved_by_0150(f: &Fixture, id: &str) {
+    let old: ReverseTunnel0150 = serde_json::from_str(&record(f, id)).unwrap();
+    f.store
+        .set_metadata(
+            &format!("reverse_tunnel:{id}"),
+            &serde_json::to_string(&old).unwrap(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_tunnel_saved_by_0_150_0_loses_its_restriction_and_follows_its_owner() {
+    let f = Fixture::new(2);
+    f.behind_nat(0);
+    let key = Identity::generate().unwrap().fingerprint();
+    let acme = tenant(&f, "acme");
+    let mut input = f.input(0, 1, 22000);
+    input.target = "192.168.10.20:8080".into();
+    let own = f.create(input).unwrap();
+    let theirs = f.create(acme.input(23000, "192.168.10.30:8080")).unwrap();
+    assert!(record(&f, &own.id).contains("\"restricted\":false"));
+    assert!(record(&f, &theirs.id).contains("\"restricted\":true"));
+    for id in [&own.id, &theirs.id] {
+        saved_by_0150(&f, id);
+        assert!(!record(&f, id).contains("restricted"), "0.150.0 drops it");
+        assert_eq!(stored(&f, id), None);
+    }
+    // Without the field the owner decides: a system administrator's tunnel
+    // is not restricted, a tenant administrator's is.
+    let unrestricted = dial(&f, &key, &f.id(0), &f.id(1), &own.id);
+    assert!(!unrestricted.restricted_destinations);
+    assert!(dial(&f, &key, &acme.public, &acme.private, &theirs.id).restricted_destinations);
+    for (id, restricted) in [(&own.id, false), (&theirs.id, true)] {
+        let view = f.view(id);
+        assert_eq!(
+            (view.restricted, view.restriction_reason),
+            (restricted, RestrictionReason::LegacyOwnerRole)
+        );
+    }
+    // The next write by this release stores a judgement again, starting
+    // from the owner's.
+    update(&f, &f.admin, &own.id, |i| i.name = "own".into()).unwrap();
+    update(&f, &f.admin, &theirs.id, |i| i.name = "theirs".into()).unwrap();
+    assert_eq!(
+        (stored(&f, &own.id), stored(&f, &theirs.id)),
+        (Some(false), Some(true))
+    );
+}
+
+#[test]
+fn the_controllers_own_actors_never_lift_a_restriction() {
+    let f = Fixture::new(2);
+    f.behind_nat(0);
+    let key = Identity::generate().unwrap().fingerprint();
+    let mut input = f.input(0, 1, 22000);
+    input.target = "192.168.10.20:8080".into();
+    let id = f.create(input).unwrap().id;
+    let acme = tenant(&f, "acme");
+    let theirs = f
+        .create(acme.input(23000, "192.168.10.30:8080"))
+        .unwrap()
+        .id;
+    let records = || (record(&f, &id), record(&f, &theirs));
+    let before = records();
+    // The public ends are published by the controller's reverse-tunnel
+    // actor once the agents report, and republished by the federation and
+    // chain-refresh actors through the ordinary publish: the tunnels'
+    // records stay as they were, byte for byte.
+    let revision = f.config(0).revision;
+    assert!(!dial(&f, &key, &f.id(0), &f.id(1), &id).restricted_destinations);
+    dial(&f, &key, &acme.public, &acme.private, &theirs);
+    assert!(
+        f.config(0).revision > revision,
+        "published by reverse-tunnel"
+    );
+    assert_eq!(f.tunnel_rules(0).len(), 1);
+    for actor in controller_actors("default") {
+        for node in [f.id(0), acme.public.clone()] {
+            let config = f.store.config(&f.admin, &node, None).unwrap();
+            let revision = f
+                .store
+                .set_config(&actor, &node, config.revision, config.rules)
+                .unwrap()
+                .revision;
+            assert!(revision > config.revision, "{}", actor.id);
+        }
+        assert_eq!(records(), before, "{}", actor.id);
+    }
+    // Writing the tunnel themselves, they are no users, so never a real
+    // system administrator: the target they choose is restricted.
+    for actor in controller_actors("default") {
+        update(&f, &actor, &id, |i| i.target = "192.168.10.40:8080".into()).unwrap();
+        assert_eq!(stored(&f, &id), Some(true), "{}", actor.id);
+        assert_eq!(
+            f.view(&id).restriction_reason,
+            RestrictionReason::ChangedByNonSystemAdmin
+        );
+        assert!(dial(&f, &key, &f.id(0), &f.id(1), &id).restricted_destinations);
+        update(&f, &f.admin, &id, |i| {
+            i.target = "192.168.10.20:8080".into()
+        })
+        .unwrap();
+        assert_eq!(stored(&f, &id), Some(false));
+    }
+}
+
+#[test]
+fn a_tunnel_shows_its_restriction_and_why_and_dials_the_same() {
+    let f = Fixture::new(2);
+    f.behind_nat(0);
+    let key = Identity::generate().unwrap().fingerprint();
+    let acme = tenant(&f, "acme");
+    let mut input = f.input(0, 1, 22000);
+    input.target = "192.168.10.20:8080".into();
+    let own = f.create(input).unwrap().id;
+    let theirs = f
+        .create(acme.input(23000, "192.168.10.30:8080"))
+        .unwrap()
+        .id;
+    let store_as = |id: &str, restricted: Option<bool>| {
+        let mut record: Value = serde_json::from_str(&record(&f, id)).unwrap();
+        match restricted {
+            Some(value) => record["restricted"] = value.into(),
+            None => {
+                record.as_object_mut().unwrap().remove("restricted");
+            }
+        }
+        f.store
+            .set_metadata(&format!("reverse_tunnel:{id}"), &record.to_string())
+            .unwrap();
+    };
+    use RestrictionReason::*;
+    // (stored, owner is a system administrator) → (restricted, reason).
+    for (restricted, owner_admin, expected, reason, name) in [
+        (None, true, false, LegacyOwnerRole, "legacy_owner_role"),
+        (None, false, true, LegacyOwnerRole, "legacy_owner_role"),
+        (
+            Some(true),
+            false,
+            true,
+            OwnerNotSystemAdmin,
+            "owner_not_system_admin",
+        ),
+        (
+            Some(true),
+            true,
+            true,
+            ChangedByNonSystemAdmin,
+            "changed_by_non_system_admin",
+        ),
+        (
+            Some(false),
+            true,
+            false,
+            ApprovedBySystemAdmin,
+            "approved_by_system_admin",
+        ),
+        (
+            Some(false),
+            false,
+            false,
+            ApprovedOwnerNoLongerSystemAdmin,
+            "approved_owner_no_longer_system_admin",
+        ),
+    ] {
+        let (id, public, private) = if owner_admin {
+            (&own, f.id(0), f.id(1))
+        } else {
+            (&theirs, acme.public.clone(), acme.private.clone())
+        };
+        store_as(id, restricted);
+        let view = f.view(id);
+        assert_eq!(
+            (view.restricted, view.restriction_reason),
+            (expected, reason)
+        );
+        let shown = serde_json::to_value(&view).unwrap();
+        assert_eq!(
+            (&shown["restricted"], &shown["restriction_reason"]),
+            (&json!(expected), &json!(name))
+        );
+        // Both layers use this one result.
+        assert_eq!(
+            dial(&f, &key, &public, &private, id).restricted_destinations,
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn only_an_enabled_system_administrator_lifts_a_restriction_and_it_is_audited() {
+    let f = Fixture::new(2);
+    f.behind_nat(0);
+    let key = Identity::generate().unwrap().fingerprint();
+    let ops = f
+        .store
+        .create_user(&f.admin, "default", "ops", PASSWORD, Role::TenantAdmin)
+        .unwrap();
+    let viewer = f
+        .store
+        .create_user(&f.admin, "default", "viewer", PASSWORD, Role::Viewer)
+        .unwrap();
+    let root = f
+        .store
+        .create_user(&f.admin, "default", "root", PASSWORD, Role::SystemAdmin)
+        .unwrap();
+    f.store.set_user_disabled(&f.admin, &root.id, true).unwrap();
+    let mut input = f.input(0, 1, 22000);
+    input.target = "192.168.10.20:8080".into();
+    let id = f.create(input).unwrap().id;
+    update(&f, &ops, &id, |i| i.target = "loopback.test:18090".into()).unwrap();
+    assert_eq!(
+        f.view(&id).restriction_reason,
+        RestrictionReason::ChangedByNonSystemAdmin
+    );
+    let acme = tenant(&f, "acme");
+    let theirs = f
+        .create(acme.input(23000, "192.168.10.30:8080"))
+        .unwrap()
+        .id;
+
+    // Refused, with the reason, and nothing of the request is written: not
+    // the restriction, not the new name sent with it, no audit.
+    let lift = |i: &mut TunnelInput| {
+        i.name = "lifted".into();
+        i.lift_restriction = true;
+    };
+    let mut refusals: Vec<(Actor, &str, u16, &str)> = vec![
+        (
+            ops.clone(),
+            &id,
+            403,
+            "requires an enabled system administrator account",
+        ),
+        (
+            root.clone(),
+            &id,
+            403,
+            "requires an enabled system administrator account",
+        ),
+        (viewer.clone(), &id, 403, "read-only role"),
+        (
+            f.admin.clone(),
+            &theirs,
+            409,
+            "owner is not a system administrator, so its destination restriction cannot be lifted",
+        ),
+    ];
+    for actor in controller_actors("default") {
+        refusals.push((
+            actor,
+            &id,
+            403,
+            "requires an enabled system administrator account",
+        ));
+    }
+    for (actor, tunnel, code, reason) in refusals {
+        let before = record(&f, tunnel);
+        let refused = rejection(update(&f, &actor, tunnel, lift));
+        assert_eq!(refused.status, code, "{}", actor.username);
+        assert!(refused.message.contains(reason), "{}", refused.message);
+        assert_eq!(record(&f, tunnel), before, "{}", actor.username);
+        assert!(lift_audits(&f).is_empty(), "{}", actor.username);
+    }
+    // Creating with it is refused whoever asks; with false it is no field.
+    let count = f.store.reverse_tunnels(&f.admin).unwrap().len();
+    let mut creators = vec![f.admin.clone(), ops.clone(), viewer.clone()];
+    creators.extend(controller_actors("default"));
+    for actor in creators {
+        let mut input = f.input(0, 1, 22100);
+        input.lift_restriction = true;
+        let refused = rejection(f.store.create_reverse_tunnel(&actor, input));
+        assert_eq!(refused.status, 400, "{}", actor.username);
+        assert!(
+            refused
+                .message
+                .contains("lift_restriction applies only when updating an existing tunnel"),
+            "{}",
+            refused.message
+        );
+    }
+    assert_eq!(f.store.reverse_tunnels(&f.admin).unwrap().len(), count);
+    let mut input = f.input(0, 1, 22100);
+    input.lift_restriction = false;
+    assert!(!f.create(input).unwrap().restricted);
+
+    // An enabled system administrator on a tunnel a system administrator
+    // owns: lifted, in the same write as the rest, and audited.
+    let started = now_ms();
+    let lifted = update(&f, &f.admin, &id, lift).unwrap();
+    let ended = now_ms();
+    assert_eq!(lifted.name, "lifted");
+    assert_eq!(
+        (lifted.restricted, lifted.restriction_reason),
+        (false, RestrictionReason::ApprovedBySystemAdmin)
+    );
+    assert_eq!(stored(&f, &id), Some(false));
+    assert!(!dial(&f, &key, &f.id(0), &f.id(1), &id).restricted_destinations);
+    let audits = lift_audits(&f);
+    assert_eq!(audits.len(), 1);
+    let entry = &audits[0];
+    assert_eq!(
+        (&entry["actor_id"], &entry["resource"]),
+        (&json!(f.admin.id), &json!(id))
+    );
+    let at = entry["at_ms"].as_i64().unwrap();
+    assert!((started..=ended).contains(&at));
+    assert_eq!(
+        serde_json::from_str::<Value>(entry["detail"].as_str().unwrap()).unwrap(),
+        json!({"before": true, "after": false})
+    );
+    // Lifting an unrestricted tunnel is accepted too and audited as such.
+    update(&f, &f.admin, &id, |i| i.lift_restriction = true).unwrap();
+    let audits = lift_audits(&f);
+    assert_eq!(audits.len(), 2);
+    assert_eq!(
+        serde_json::from_str::<Value>(audits[0]["detail"].as_str().unwrap()).unwrap(),
+        json!({"before": false, "after": false})
+    );
+    assert_eq!(stored(&f, &id), Some(false));
+}
+
+#[test]
+fn clients_that_send_no_lift_restriction_get_what_they_got_before() {
+    let f = Fixture::new(3);
+    let ops = f
+        .store
+        .create_user(&f.admin, "default", "ops", PASSWORD, Role::TenantAdmin)
+        .unwrap();
+    let mut input = f.input(0, 1, 22000);
+    input.target = "192.168.10.20:8080".into();
+    let id = f.create(input).unwrap().id;
+    // The edits of the table in §9.7a point 3, each made once with a body
+    // that has no `lift_restriction` and once, from the same record, with
+    // `false`: the same record results, without its edit time.
+    type Change<'a> = Box<dyn Fn(&mut Value) + 'a>;
+    let third = f.id(2);
+    let steps: Vec<(&Actor, Change, bool)> = vec![
+        (
+            &ops,
+            Box::new(|b| b["target"] = "loopback.test:18090".into()),
+            true,
+        ),
+        (&ops, Box::new(|b| b["name"] = "renamed".into()), true),
+        (&f.admin, Box::new(|b| b["enabled"] = false.into()), true),
+        (&f.admin, Box::new(|b| b["enabled"] = true.into()), true),
+        (&f.admin, Box::new(|b| b["name"] = "again".into()), true),
+        (
+            &f.admin,
+            Box::new(move |b| b["private_node_id"] = third.clone().into()),
+            true,
+        ),
+        (
+            &f.admin,
+            Box::new(|b| b["target"] = "192.168.10.21:8080".into()),
+            false,
+        ),
+    ];
+    let without_time = |id: &str| {
+        let mut record: Value = serde_json::from_str(&record(&f, id)).unwrap();
+        record.as_object_mut().unwrap().remove("updated_at_ms");
+        record
+    };
+    for (index, (actor, change, restricted)) in steps.iter().enumerate() {
+        let start = record(&f, &id);
+        let mut results = vec![];
+        for lift in [None, Some(false)] {
+            f.store
+                .set_metadata(&format!("reverse_tunnel:{id}"), &start)
+                .unwrap();
+            let mut body = body_of(&f.view(&id));
+            change(&mut body);
+            if let Some(lift) = lift {
+                body["lift_restriction"] = lift.into();
+            }
+            let input: TunnelInput = serde_json::from_value(body).unwrap();
+            f.store.update_reverse_tunnel(actor, &id, input).unwrap();
+            assert_eq!(stored(&f, &id), Some(*restricted), "step {index}");
+            results.push(without_time(&id));
+        }
+        assert_eq!(results[0], results[1], "step {index}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lifting_a_restriction_over_the_api() {
+    let f = Fixture::new(2);
+    let ops = f
+        .store
+        .create_user(&f.admin, "default", "ops", PASSWORD, Role::TenantAdmin)
+        .unwrap();
+    let root = f
+        .store
+        .create_user(&f.admin, "default", "root", PASSWORD, Role::SystemAdmin)
+        .unwrap();
+    let mut input = f.input(0, 1, 22000);
+    input.target = "192.168.10.20:8080".into();
+    let id = f.create(input).unwrap().id;
+    update(&f, &ops, &id, |i| i.target = "loopback.test:18090".into()).unwrap();
+    let (address, stop) = serve(f.store.clone()).await;
+    let api = Api {
+        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        origin: format!("http://{address}"),
+    };
+    use reqwest::Method;
+    let admin = login(&api.client, &api.origin, "admin").await;
+    let tenant_admin = login(&api.client, &api.origin, "ops").await;
+    let session = login(&api.client, &api.origin, "root").await;
+    let (token, _) = f
+        .store
+        .create_api_token(&root, "lift", &[Scope::Read, Scope::NodesWrite], 1)
+        .unwrap();
+    let path = format!("/reverse-tunnels/{id}");
+    let (code, listed) = api
+        .call(Method::GET, "/reverse-tunnels", &token, None)
+        .await;
+    assert_eq!(code, 200);
+    assert_eq!(listed[0]["restricted"], true);
+    assert_eq!(
+        listed[0]["restriction_reason"],
+        "changed_by_non_system_admin"
+    );
+    let body = |lift: Option<bool>| {
+        let mut body = body_of(&f.view(&id));
+        if let Some(lift) = lift {
+            body["lift_restriction"] = lift.into();
+        }
+        body
+    };
+    // A disabled administrator's session and token end with the account:
+    // 401 before any check of the request.
+    f.store.set_user_disabled(&f.admin, &root.id, true).unwrap();
+    let before = record(&f, &id);
+    for credential in [&session, &token] {
+        let (code, reply) = api
+            .call(Method::PUT, &path, credential, Some(body(Some(true))))
+            .await;
+        assert_eq!(code, 401, "{reply}");
+        assert!(reply.to_string().contains("expired or invalid"), "{reply}");
+    }
+    // A tenant administrator: 403 with the reason.
+    let (code, reply) = api
+        .call(Method::PUT, &path, &tenant_admin, Some(body(Some(true))))
+        .await;
+    assert_eq!(code, 403, "{reply}");
+    assert!(
+        reply.to_string().contains("enabled system administrator"),
+        "{reply}"
+    );
+    assert_eq!(record(&f, &id), before);
+    assert!(lift_audits(&f).is_empty());
+    // Creating with it: 400.
+    let mut create = body(Some(true));
+    create["public_port"] = 22100.into();
+    let (code, reply) = api
+        .call(Method::POST, "/reverse-tunnels", &admin, Some(create))
+        .await;
+    assert_eq!(code, 400, "{reply}");
+    assert!(reply.to_string().contains("only when updating"), "{reply}");
+    // Without the field, or with false, an edit is an edit.
+    for lift in [None, Some(false)] {
+        let (code, reply) = api.call(Method::PUT, &path, &admin, Some(body(lift))).await;
+        assert_eq!(code, 200, "{reply}");
+        assert_eq!(reply["restricted"], true);
+    }
+    // An enabled system administrator lifts it.
+    let (code, reply) = api
+        .call(Method::PUT, &path, &admin, Some(body(Some(true))))
+        .await;
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(
+        (&reply["restricted"], &reply["restriction_reason"]),
+        (&json!(false), &json!("approved_by_system_admin"))
+    );
+    assert_eq!(lift_audits(&f).len(), 1);
+    stop.cancel();
 }

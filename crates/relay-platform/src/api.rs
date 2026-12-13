@@ -56,6 +56,7 @@ impl Default for ApiMetrics {
 #[derive(Clone)]
 pub struct AppState {
     pub store: Store,
+    trusted_proxies: Arc<[std::net::IpAddr]>,
     api_metrics: Arc<ApiMetrics>,
     instance: String,
     login_attempts: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
@@ -71,6 +72,7 @@ impl AppState {
         Self {
             sync_queue: crate::sync_queue::SyncQueue::new(store.clone(), 16).unwrap(),
             store,
+            trusted_proxies: Arc::default(),
             api_metrics: Arc::new(ApiMetrics::default()),
             instance: uuid::Uuid::new_v4().to_string(),
             login_attempts: Arc::new(Mutex::new(HashMap::new())),
@@ -79,6 +81,10 @@ impl AppState {
             subscription_hits: Arc::new(Mutex::new(HashMap::new())),
             stopping: Default::default(),
         }
+    }
+    pub fn with_trusted_proxies(mut self, addresses: Vec<std::net::IpAddr>) -> Self {
+        self.trusted_proxies = addresses.into();
+        self
     }
     pub fn with_shutdown(mut self, stopping: tokio_util::sync::CancellationToken) -> Self {
         self.stopping = stopping;
@@ -264,7 +270,20 @@ fn scope_permits(scopes: &[Scope], method: &Method, path: &str) -> bool {
     };
     scopes.contains(&needed)
 }
-async fn security_headers(request: Request, next: Next) -> Response {
+async fn security_headers(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    // Strip both claims together, before login, source ACLs and URL generation.
+    if !request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|peer| state.trusted_proxies.contains(&peer.0.ip()))
+    {
+        request.headers_mut().remove("x-forwarded-for");
+        request.headers_mut().remove("x-forwarded-proto");
+    }
     let mut response = next.run(request).await;
     for (name, value) in [
         ("cache-control", "no-store"),
@@ -334,6 +353,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/nodes/{node}/config", get(config).put(publish))
         .route("/api/v1/nodes/{node}/history", get(history))
+        .route("/api/v1/nodes/{node}/rule-notices", get(rule_notices))
         .route("/api/v1/nodes/{node}/credential", get(node_credential))
         .route(
             "/api/v1/nodes/{node}/credential/revoke",
@@ -884,7 +904,10 @@ pub fn router(state: AppState) -> Router {
             )
         })
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_headers,
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             api_metrics_middleware,
@@ -908,10 +931,8 @@ struct LoginResponse {
     expires_in_seconds: u32,
 }
 /// The client's address, for sign-in limits and subscription source lists.
-/// Behind a reverse proxy on this host every request arrives from loopback,
-/// so the visitor is the last X-Forwarded-For entry, the one the proxy
-/// appended. Earlier entries are the client's own claims, and headers from
-/// remote peers are never trusted.
+/// Only a trusted proxy's headers survive `security_headers`. Use the entry
+/// it appended, never earlier claims from the client.
 fn client_address(peer: SocketAddr, headers: &HeaderMap) -> std::net::IpAddr {
     let forwarded = headers
         .get_all("x-forwarded-for")
@@ -920,10 +941,7 @@ fn client_address(peer: SocketAddr, headers: &HeaderMap) -> std::net::IpAddr {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.rsplit(',').next())
         .and_then(|value| value.trim().parse::<std::net::IpAddr>().ok());
-    match forwarded {
-        Some(visitor) if peer.ip().is_loopback() => visitor,
-        _ => peer.ip(),
-    }
+    forwarded.unwrap_or(peer.ip())
 }
 async fn login(
     State(state): State<AppState>,
@@ -1093,6 +1111,16 @@ async fn config(
 ) -> ApiResult<NodeConfig> {
     Ok(Json(
         database(state.store, move |db| db.config(&actor, &node, None)).await?,
+    ))
+}
+
+async fn rule_notices(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Path(node): Path<String>,
+) -> ApiResult<Vec<crate::topology::RuleNotice>> {
+    Ok(Json(
+        database(state.store, move |db| db.rule_notices(&actor, &node)).await?,
     ))
 }
 

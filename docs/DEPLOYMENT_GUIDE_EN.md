@@ -105,6 +105,10 @@ echo '{"listen":"127.0.0.1:18090","behind_tls_proxy":false}' > controller.json
 
 `controller.json` makes the panel listen only inside the server, on port 18090. The HTTPS web server from step 5 is the only thing reachable from the internet. (`behind_tls_proxy` only has to be `true` if you make the panel listen on a non-local address, which this guide does not do.)
 
+**For 1b and later**, add `"trusted_proxies":["127.0.0.1"]` to that JSON object when using the same-host Caddy or nginx example. Older installers reject this setting. For a controller started directly, set `RELAY_TRUSTED_PROXIES` to comma-separated IPs. Trust only immediate peers that set the original scheme and append or overwrite the visitor address. Any process connecting from a trusted address can claim a visitor's identity. Restrict access to the controller port. `behind_tls_proxy` alone does not grant trust.
+
+Without a trusted peer, the panel ignores `X-Forwarded-For` and `X-Forwarded-Proto`, including on loopback. On upgrade with an unchanged listener the installer preserves existing trust settings, or recognizes a matching `reverse_proxy 127.0.0.1:18090` line (also IPv6 loopback, using the configured port) in `/etc/caddy/Caddyfile`. Set `"trusted_proxies":[]` to opt out. For other configurations, including imported Caddy snippets and nginx, configure the peer explicitly before upgrading. Verify visitor-specific login limits and subscription source lists, and check the HTTPS URL on the first line of a Surge download. Keep the old settings file for rollback; old executables ignore the environment variable.
+
 Check first. These two commands change nothing:
 
 ```sh

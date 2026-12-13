@@ -23,6 +23,29 @@
 - **令牌更换。** 更换隧道的公网服务器或内网服务器时生成新令牌，原来的服务器不再持有可用的令牌。
 - **何时下发。** 两台服务器都回报了能力标志（`managed: true`），且公网服务器已回报指纹之前，控制器不会把这条隧道发给任何一端，公网端规则也不会生成（旧版 Agent 会拒绝带 `reverse_tunnel` 字段的规则）。面板显示原因：“Agent 版本过旧”或“等待公网服务器的密钥”。
 
+## 目的地限制（`restricted`）
+
+隧道的目标由内网服务器去连接。从 1b 起，受限的隧道不能连接[面板保留的 23 个网段](DESTINATION_ACL.md)，包括回环、未指定地址、链路本地（含 169.254.169.254）、组播、广播、云元数据地址和对应的 IPv6 形式。面板也拒绝 `localhost` 和 `*.localhost`。私有网段（例如 `192.168.10.20`）不受影响。公网端没有隧道服务时拒绝连接，不会改为自己直连目标。
+
+- **只在写入时判定一次，存在记录里。** 新建与修改隧道（`POST`、`PUT /reverse-tunnels`）时判定，结果存为 `reverse_tunnel:<id>` 的 `restricted`；同步时不重新判定，所有者或执行者之后改变角色也不影响已存的值。判定：**不受限，只有当所有者是 system_admin，且这次写入的执行者是账户表中真实存在、未停用的 system_admin**（按账户表查询，不看请求自带的角色）；否则受限。所以控制器自己的执行者（跨面板共享、反向隧道、链路刷新与还原）永远不会得到“不受限”；它们只重新发布公网端规则，不写隧道记录。
+- **什么时候重新判定。** 新建，以及修改时换了目标（`target`），按上面的判据重新判定；其他修改（只换内网服务器、只改协议、启用、停用、改名、改端口或监听 IP）只会变严：新值是“原来的生效值或这次的判定”，于是 system_admin 只是重新启用或改名，不会解除租户留下的限制，换内网服务器也不会。
+- **`restricted` 缺失时按所有者判定**：所有者是 system_admin 就不受限，否则受限（所有者已被删除也算不是 system_admin）。1b 之前写入或重新保存的记录都没有这个字段。
+- **写入时检查（对所有版本的 Agent 都有效）**：结果为受限、内网服务器的拨号又会开始或改变（新建，或启用的隧道被启用、换了内网服务器、目标或协议），而目标是保留地址的字面形式或 `localhost`、`*.localhost` 时，返回 400：`target 127.0.0.1:18090 is a reserved destination and this tunnel is restricted (<原因>); a system administrator can lift the restriction on tunnels owned by a system administrator`。解析到回环的其他名字在这里不能判断，写入成功。只改名、改限制等不改变拨号的修改不检查，已有的这类隧道不会挡住无关的修改。
+- **下发**：控制器把生效值随内网端的 `dials` 发出（`restricted_destinations: true`，不受限时省略）。
+- **解除限制（`lift_restriction`）**：`PUT /reverse-tunnels/{id}` 的请求体可以带 `lift_restriction: true`，在同一次修改中把限制解除为“不受限”。只有账户表中真实存在、未停用的 system_admin，并且隧道所有者也是 system_admin 时才接受；在写入任何内容之前检查，不符合时整个请求被拒、其他字段也不写：执行者不符合 403 `lifting a reverse tunnel's destination restriction requires an enabled system administrator account`（只读角色照旧 403），所有者不是 system_admin 409 `this tunnel's owner is not a system administrator, so its destination restriction cannot be lifted`，新建时带 `true` 一律 400 `lift_restriction applies only when updating an existing tunnel`。不带这个字段或带 `false` 与 0.150.0 完全相同。被停用的管理员经 HTTP 得到的是 401：停用账户会结束它的全部会话与 API 令牌，请求在认证这一步就被拒；上面的 403 只在服务层被直接调用、或认证之后恰好被停用时出现。每次被接受都在同一事务中写审计 `reverse_tunnel.lift_restriction`（执行者、时间、隧道 id，详情 `{"before":true|false,"after":false}`），另照常写 `reverse_tunnel.update`。对本来不受限的隧道再解除一次也接受，照写审计。
+- **视图**：`GET /reverse-tunnels` 的每条隧道带 `restricted`（生效值）与 `restriction_reason`：
+
+| 记录中的值 | 所有者现在 | `restricted` | `restriction_reason` |
+| --- | --- | --- | --- |
+| 缺失 | system_admin | false | `legacy_owner_role` |
+| 缺失 | 不是 | true | `legacy_owner_role` |
+| `true` | 不是 | true | `owner_not_system_admin` |
+| `true` | system_admin | true | `changed_by_non_system_admin`（最近一次判定它的写入不是真实 system_admin 做的，或所有者之后才升为 system_admin） |
+| `false` | system_admin | false | `approved_by_system_admin` |
+| `false` | 不是 | false | `approved_owner_no_longer_system_admin` |
+
+- **所有者降级后与规则不同**：已判定为不受限的隧道，所有者之后被降级仍不受限（只在写入时判定），视图显示 `approved_owner_no_longer_system_admin`；下一次任何修改都按“只会变严”重新收紧。
+
 ## 端口与地址
 
 - **公网端口**给用户连接；**隧道端口**给内网服务器连出。两者不能相同。公网端口的监听 IP 为隧道的 `listen_ip`，留空时取公网服务器转发设置中的监听 IP（未设置时监听全部地址），与共同规则相同；隧道端口的监听 IP 总是取转发设置中的监听 IP。
@@ -50,16 +73,16 @@
 
 ## 数据与权限
 
-- 记录保存在 `metadata` 的 `reverse_tunnel:<id>`，schema 和恢复日志格式不变：`{id, tenant_id, name, public_node_id, private_node_id, public_port, listen_ip?, protocol: tcp|udp|tcp_udp, target, tunnel_port, enabled, owner_id, created_at_ms, updated_at_ms}`。`owner_id` 是公网端规则及其流量所属的账户：操作者属于该租户时为操作者，否则为租户的第一个管理员。
+- 记录保存在 `metadata` 的 `reverse_tunnel:<id>`，schema 和恢复日志格式不变：`{id, tenant_id, name, public_node_id, private_node_id, public_port, listen_ip?, protocol: tcp|udp|tcp_udp, target, tunnel_port, enabled, owner_id, created_at_ms, updated_at_ms, restricted?}`。`owner_id` 是公网端规则及其流量所属的账户：操作者属于该租户时为操作者，否则为租户的第一个管理员。
 - 令牌在 `reverse_tunnel_token:<id>`；每台服务器回报的能力与指纹在 `reverse_tunnel_node:<服务器 id>`（只在变化时写入）。Agent 在自己的状态中保存密钥（`agent_reverse_tunnel_key`）和最近一次收到的隧道（`agent_reverse_tunnels`），重启后在连上控制器之前就恢复运行。
 - 两台服务器必须属于同一租户且不同；暂停或到期的服务器不能运行隧道（409）。
 - 读取需要登录会话或带 `read` 的 API 令牌；新建、修改、删除需要可写角色，API 令牌还需 `nodes:write`，并检查对两台服务器的写权限。其他租户看不到这些记录，访问返回 404；只读用户返回 403。
-- 审计动作为 `reverse_tunnel.create`、`reverse_tunnel.update`、`reverse_tunnel.delete`，详情不含令牌。公网端规则的发布另记 `config.publish`。
+- 审计动作为 `reverse_tunnel.create`、`reverse_tunnel.update`、`reverse_tunnel.delete` 和 `reverse_tunnel.lift_restriction`，详情不含令牌。公网端规则的发布另记 `config.publish`。
 - 删除服务器不受隧道记录阻止：它所在隧道的公网端规则随之移除，隧道显示该服务器“已删除”，可以删除隧道记录。
 
 ## 同步协议
 
-- 控制器在每次同步中发送 `SyncResponse.reverse_tunnels` `{key, listeners:[{listen, tunnels:[{id, token}]}], dials:[{id, server, fingerprint, token, target, protocol}]}`。`key` 表示这台服务器是某条隧道的公网端、应生成密钥；`listeners` 是作为公网端的隧道监听及其接受的隧道；`dials` 是作为内网端要保持的隧道。没有隧道时各项为空。旧版 Agent 忽略这个字段；对新版 Agent，旧控制器没有这个字段表示没有隧道。
+- 控制器在每次同步中发送 `SyncResponse.reverse_tunnels` `{key, listeners:[{listen, tunnels:[{id, token}]}], dials:[{id, server, fingerprint, token, target, protocol, restricted_destinations?}]}`。`key` 表示这台服务器是某条隧道的公网端、应生成密钥；`listeners` 是作为公网端的隧道监听及其接受的隧道；`dials` 是作为内网端要保持的隧道。没有隧道时各项为空。旧版 Agent 忽略这个字段；对新版 Agent，旧控制器没有这个字段表示没有隧道。
 - Agent 只向发送了这个字段的控制器返回 `EngineStats.reverse_tunnel` `{managed, fingerprint?, tunnels:[{id, role: public|private, connected_secs?, error?}]}`，因为旧控制器拒绝未知的统计字段。控制器忽略其中的未知字段。`managed: true` 是能力标志；`fingerprint` 在 Agent 生成密钥后出现。最多回报 1024 条隧道，单条错误最长 512 字节，超出时整个同步返回 400。
 - `GET /agent/watch` 在某台服务器的隧道变化后返回一次 `reverse_tunnels_changed: true`，新版 Agent 立即同步，旧版忽略。
 
@@ -67,18 +90,20 @@
 
 - **旧 Agent + 新控制器**：旧 Agent 不回报 `managed`，隧道停在“Agent 版本过旧”，控制器不发送公网端规则，也不让它出现在发给任一端的配置中；其他功能不受影响。升级后自动下发。
 - **新 Agent + 旧控制器**：旧控制器不发送 `reverse_tunnels`，新 Agent 不回报 `reverse_tunnel` 统计，也不运行任何隧道。
+- **`restricted_destinations`**：1b 之前的 Agent 忽略这个字段，只有面板的写入检查生效。新 Agent 读到没有这个字段的 `Dial`（旧控制器发的，或升级前保存在 `agent_reverse_tunnels` 中的）按不受限处理，直到与新控制器第一次同步。务必升级内网端才能拦住解析到保留地址的域名。
+- **控制器换回 0.150.0**：0.150.0 读隧道记录时忽略多出的 `restricted`，但它修改隧道时按旧记录重写整条记录，**这个字段随之丢失**；再换回新版后，丢失字段的记录按所有者判定（所有者是 system_admin 就不受限，否则受限，视图原因为 `legacy_owner_role`），直到下一次新建或修改时重新判定。因此在 0.150.0 下被租户管理员改过、所有者是 system_admin 的隧道，换回新版后不受限；0.150.0 本身没有这项限制，所以不比 0.150.0 更宽。0.150.0 删除服务器时已排除 `reverse_tunnel:*` 记录，加这个字段不改变这一点。面板在 0.150.0 下不发送 `lift_restriction`（只有“解除限制”这一个请求带它）；换回时仍开着、未刷新的新面板若点“解除限制”，0.150.0 返回 400（未知字段），普通修改照常。
 - **降级**：控制器无法区分“旧 Agent”和“新 Agent 重启后的第一次同步”（两者都不带能力标志），所以一台服务器回报过能力之后，控制器不会因为某次同步没有带它就收回隧道，否则每次 Agent 重启都会撤下又重建公网端规则。旧 Agent 的规则格式拒绝未知字段，会拒绝带 `reverse_tunnel` 的整份配置并继续运行上一修订。因此把公网服务器降级到不支持反向隧道的版本之前，请先删除它作为公网端的隧道。
 
 ## API
 
 | 方法 | 路径 | 请求 / 结果 |
 | --- | --- | --- |
-| GET | `/api/v1/reverse-tunnels` | 可见的隧道：记录字段（不含 `owner_id`）加 `{public_node_name, private_node_name, public_missing, private_missing, state, reason, connected_since_ms, connected_for_secs, entry, rule_id, upload_bytes, download_bytes}` |
-| POST | `/api/v1/reverse-tunnels` | `{name, public_node_id, private_node_id, public_port, listen_ip?, protocol, target, tunnel_port?, enabled?}` → 隧道视图；`tunnel_port` 缺省 29123，`enabled` 缺省 true |
-| PUT | `/api/v1/reverse-tunnels/{id}` | 同上；`enabled` 省略时保持不变 |
+| GET | `/api/v1/reverse-tunnels` | 可见的隧道：记录字段（不含 `owner_id` 与 `restricted`）加 `{public_node_name, private_node_name, public_missing, private_missing, state, reason, connected_since_ms, connected_for_secs, entry, rule_id, upload_bytes, download_bytes, restricted, restriction_reason}` |
+| POST | `/api/v1/reverse-tunnels` | `{name, public_node_id, private_node_id, public_port, listen_ip?, protocol, target, tunnel_port?, enabled?}` → 隧道视图；`tunnel_port` 缺省 29123，`enabled` 缺省 true；带 `lift_restriction: true` 为 400 |
+| PUT | `/api/v1/reverse-tunnels/{id}` | 同上，另可带 `lift_restriction`（见“目的地限制”）；`enabled` 省略时保持不变 |
 | DELETE | `/api/v1/reverse-tunnels/{id}` | `{ok:true}` |
 
-错误：输入无效 400（名称 1–120 字节、两端为同一台服务器、跨租户、端口为 0 或两端口相同、目标不是 `host:端口`、监听 IP 为组播地址、未知字段或无法解析的请求体），权限 403，不存在或不可见 404，冲突 409（端口被占用、服务器已暂停或到期）。
+错误：输入无效 400（名称 1–120 字节、两端为同一台服务器、跨租户、端口为 0 或两端口相同、目标不是 `host:端口`、监听 IP 为组播地址、未知字段或无法解析的请求体、受限的隧道以保留地址为目标、新建时带 `lift_restriction: true`），权限 403（含不符合条件的解除限制），不存在或不可见 404，冲突 409（端口被占用、服务器已暂停或到期、所有者不是 system_admin 的隧道被要求解除限制）。
 
 ## 面板
 
@@ -91,12 +116,21 @@
 ## 验证与限制
 
 - 单元测试：`reverse_mux::managed` 中密钥保存后指纹不变，两条隧道共用一条连接、只允许 TCP 的隧道拒绝 UDP、错误令牌和错误指纹被拒、公网端移除隧道后不能再打开；`reverse_tunnel` 中公网端规则的渲染（保留编号、计量周期和可编辑字段，更换端口开始新周期）和输入校验。
-- `crates/relay-platform/tests/reverse_tunnels.rs` 6 项集成测试：
+- `crates/relay-platform/tests/reverse_tunnels.rs` 的集成测试：
   - `tunnels_are_checked_against_servers_tenants_and_ports_in_both_directions`：同一台服务器、跨租户、两端口相同；与规则和共同规则双向的端口冲突（公网端口与隧道端口）；两条隧道共用隧道端口；隧道之间的公网端口与隧道端口冲突；编辑保留自身端口；暂停的服务器 409。
   - `nothing_is_sent_until_both_agents_can_and_the_public_key_is_reported`：旧 Agent 时什么都不发、原因依次为两端“版本过旧”和“等待公网服务器的密钥”，格式错误的指纹不算；指纹到达后公网端得到监听（监听 IP 与共用的隧道端口）和公网端规则，内网端得到经 NAT 映射的连接地址、钉住的指纹、令牌、目标和协议，第三台服务器只得到自己的隧道；令牌不出现在视图、审计和配置中；规则编辑只能改限制，改目标 400，漏掉公网端会补回；编辑隧道保留规则编号、计量周期和限制；停用与删除后两端都不再收到。
   - `changing_servers_renews_the_token_and_the_watch_wakes_both_ends`：更换内网服务器生成新令牌，新旧两端的配置等待各被唤醒一次。
   - `deleting_a_server_is_not_blocked_and_shows_it_missing`。
   - `the_api_checks_input_roles_scopes_and_tenants`：400 / 409、只读用户与只有 `read` 的令牌 403、`nodes:write` 令牌可写、其他租户 404 且不能使用本租户的服务器、响应中没有令牌。
+  - 目的地限制：
+    - `a_tunnel_is_judged_once_when_it_is_written`：真实 system_admin 在 default 租户的服务器上新建（所有者是自己），以 `127.0.0.1:18090` 为目标也不受限，下发的 `Dial` 不带该字段；在租户的服务器上新建（所有者是租户管理员）为受限，`127.0.0.1`、`169.254.169.254`、`[::1]`、`[::ffff:127.0.0.1]`、`[fe80::1]`、`localhost`、`Web.LocalHost.` 七种目标对 system_admin 和租户管理员都返回 400，原因和解除办法写在 detail 中，什么都没写入；解析到回环的名字写入成功、`Dial` 受限；之后改变两个所有者的角色，下发的值不变，只有视图的原因随之变化。
+    - `edits_only_restrict_a_tunnel_unless_its_target_is_chosen_again`：租户管理员改目标后受限，受限时改为字面保留地址 400；之后改名、system_admin 停用再启用、改名、换内网服务器都保持受限；system_admin 改目标后不受限；已指向保留地址的隧道被租户改名后受限但不报错，重新启用 400，同一请求带 `lift_restriction` 则启用并解除。
+    - `a_tunnel_saved_by_0_150_0_loses_its_restriction_and_follows_its_owner`：用测试中 0.150.0 的记录类型读写后字段消失，`Dial` 与视图按所有者判定（`legacy_owner_role`），新版再写入时重新存下判定。
+    - `the_controllers_own_actors_never_lift_a_restriction`：反向隧道执行者发布公网端、跨面板共享与链路刷新执行者重新发布配置后，两条隧道的记录逐字节不变；这三个执行者直接修改隧道目标时得到受限。
+    - `a_tunnel_shows_its_restriction_and_why_and_dials_the_same`：视图表的六种情形，JSON 中的取值，以及下发的 `Dial` 与视图的生效值一致。
+    - `only_an_enabled_system_administrator_lifts_a_restriction_and_it_is_audited`：租户管理员、已停用的 system_admin、只读用户和三个控制器执行者 403，所有者不是 system_admin 409，记录逐字节不变（同一请求中的改名也没写入）、没有审计；新建时带 `true` 对每种调用方都是 400，带 `false` 照常；真实 system_admin 解除后不受限、`Dial` 不受限、审计一条 `{"before":true,"after":false}`，对不受限的隧道再解除也接受、审计 `before` 为 false。
+    - `clients_that_send_no_lift_restriction_get_what_they_got_before`：同一组修改分别不带字段和带 `false` 各做一次，结果按“只会变严”的表，两份记录除修改时间外完全相同。
+    - `lifting_a_restriction_over_the_api`：已停用的 system_admin 用原来的会话和 API 令牌请求解除，都是 401；租户管理员 403；新建时带 `true` 400；不带字段或带 `false` 是普通修改；system_admin 解除后视图为 `approved_by_system_admin`、审计一条。
   - `the_private_end_holds_its_targets_to_its_outbound_set`：两个真实 Agent，目标写作 `localhost:端口`；内网服务器绑定拒绝该名称的出站规则集后，TCP 和 UDP 都到不了目标（目标没有收到连接或数据报），公网端为两个来源各写一条拦截记录；改为只拒绝 `::1` 后经 `127.0.0.1` 照常连通，再拒绝两个地址又被拒绝，都无需发布。
   - `a_private_server_bound_to_an_outbound_set_needs_an_agent_that_holds_its_tunnels_to_it`：旧 Agent 时新建、启用和改目标返回 409，停用的隧道可以新建；升级后通过；降级后已有隧道照常下发、改名可以、改目标 409，`uncovered` 为 `reverse_tunnels`。
   - `real_agents_carry_metered_tcp_and_udp_through_the_tunnel`：控制器、公网与内网两个真实 Agent 和回显目标在本机回环上运行；TCP 与 UDP 经隧道往返，流量账本与流量页面的字节数精确相等，拒绝来源生效，错误指纹和错误令牌被拒，隧道连接被切断后内网端重连，停用后公网端口和隧道端口关闭且内网端不再连出。

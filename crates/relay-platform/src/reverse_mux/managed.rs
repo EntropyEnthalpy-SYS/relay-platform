@@ -826,11 +826,20 @@ pub(super) enum Unreached {
 pub(super) async fn permitted(
     firewall: &crate::firewall::Runtime,
     target: &str,
+    restricted: bool,
 ) -> Result<Vec<SocketAddr>, Unreached> {
-    let addresses: Vec<SocketAddr> = tokio::net::lookup_host(target)
+    let mut addresses: Vec<SocketAddr> = tokio::net::lookup_host(target)
         .await
         .map_err(Unreached::Failed)?
         .collect();
+    if restricted && let Some(first) = addresses.first().copied() {
+        addresses.retain(|a| !crate::restricted::reserved(a.ip()));
+        if addresses.is_empty() {
+            return Err(Unreached::Refused(format!(
+                "reserved destination {first}: the panel restricts this tunnel's destinations"
+            )));
+        }
+    }
     if !firewall.server_outbound() {
         return Ok(addresses);
     }
@@ -844,12 +853,13 @@ pub(super) async fn permitted(
 pub(super) async fn connect(
     firewall: &crate::firewall::Runtime,
     target: &str,
+    restricted: bool,
 ) -> Result<TcpStream, Unreached> {
-    if !firewall.server_outbound() {
+    if !restricted && !firewall.server_outbound() {
         return TcpStream::connect(target).await.map_err(Unreached::Failed);
     }
     let mut last = None;
-    for address in permitted(firewall, target).await? {
+    for address in permitted(firewall, target, restricted).await? {
         match TcpStream::connect(address).await {
             Ok(stream) => return Ok(stream),
             Err(error) => last = Some(error),
@@ -876,12 +886,14 @@ pub struct Dial {
     pub target: String,
     pub tcp: bool,
     pub udp: bool,
+    pub restricted: bool,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Route {
     target: String,
     tcp: bool,
     udp: bool,
+    restricted: bool,
 }
 pub(super) type Routes = Arc<StdRwLock<HashMap<String, Route>>>;
 
@@ -890,7 +902,7 @@ pub(super) type Routes = Arc<StdRwLock<HashMap<String, Route>>>;
 pub(super) fn route(
     routes: &Routes,
     payload: &[u8],
-) -> Option<(bool, bool, String, Option<UdpMode>)> {
+) -> Option<(bool, bool, String, Option<UdpMode>, bool)> {
     let split = payload.iter().position(|b| *b == b' ')?;
     let (feature, tunnel) = (&payload[..split], &payload[split + 1..]);
     let tunnel = std::str::from_utf8(tunnel).ok()?;
@@ -901,9 +913,10 @@ pub(super) fn route(
             false,
             String::new(),
             Some(UdpMode::Fixed(route.target)),
+            route.restricted,
         ))
     } else if feature == FLOW_CONTROL_V1 && route.tcp {
-        Some((false, true, route.target, None))
+        Some((false, true, route.target, None, route.restricted))
     } else {
         None
     }
@@ -969,6 +982,7 @@ impl Client {
                             target: d.target.clone(),
                             tcp: d.tcp,
                             udp: d.udp,
+                            restricted: d.restricted,
                         },
                     )
                 })
@@ -1345,6 +1359,7 @@ mod tests {
             target: target.to_string(),
             tcp: !udp,
             udp,
+            restricted: false,
         };
         client.reconcile(&[
             dial("tcp", tcp_target, false),
@@ -1404,6 +1419,7 @@ mod tests {
             target: target.to_string(),
             tcp: true,
             udp,
+            restricted: false,
         };
         client.reconcile(&[dial("one", &token, tcp_target, false)]);
         wait_status(&client, "one", true).await;

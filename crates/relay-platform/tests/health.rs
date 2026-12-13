@@ -1016,6 +1016,18 @@ async fn the_server_outbound_rule_set_also_judges_health_probes() {
         r.len() == 2 && r.iter().all(|r| r.status == Status::Healthy)
     })
     .await;
+    let mut tenant = rule(a.address, Protocol::Both);
+    tenant.health_check = Some(policy(Protocol::Both));
+    tenant.deny_destinations = relay_platform::restricted::RESTRICTED
+        .map(String::from)
+        .to_vec();
+    let mut next = config(tenant);
+    next.revision = 2;
+    engine.apply(next).await.unwrap();
+    reports(&engine, |r| {
+        r.len() == 2 && r.iter().all(|r| r.status == Status::Unhealthy)
+    })
+    .await;
     engine.shutdown().await.unwrap();
     a.shutdown().await;
 }

@@ -1495,7 +1495,11 @@ async function renderRules() {
   if (!state.nodes.length) { content.replaceChildren(empty(translate('还没有节点'), translate('先注册节点，再创建规则。'), button(translate('前往节点管理'), () => navigate('nodes'), 'primary'))); return; }
   if (!state.nodes.some(n => n.id === state.selectedNode)) state.selectedNode = (state.nodes.find(online) || state.nodes[0]).id;
   const toolbar = el('div', undefined, 'toolbar node-toolbar'), selector = el('select'); selector.setAttribute('aria-label', translate('选择节点')); state.nodes.forEach(n => { const option = el('option', n.name); option.value = n.id; selector.append(option); }); selector.value = state.selectedNode; selector.onchange = async () => { state.selectedNode = selector.value; await refresh(); }; const nodeLabel = el('label', translate('运行节点 / VPS')); nodeLabel.append(selector); toolbar.append(nodeLabel);
-  const nodeId = state.selectedNode; const config = await api(`/nodes/${nodeId}/config`); if (state.view !== 'rules' || state.actor !== actor || state.selectedNode !== nodeId) return; state.config = config;
+  const nodeId = state.selectedNode;
+  const [config, notices] = await Promise.all([api(`/nodes/${nodeId}/config`), api(`/nodes/${nodeId}/rule-notices`)]);
+  if (state.view !== 'rules' || state.actor !== actor || state.selectedNode !== nodeId) return;
+  state.config = config;
+  state.ruleNotices = notices;
   const nodeStatus = el('div', undefined, 'node-toolbar-status'), nodeTools = el('div', undefined, 'node-toolbar-actions');
   const nodeLimit = rateText(config.rate_bytes_per_sec, config.rate_limits, mbit), nodeBurst = burstState(state.nodes.find(n => n.id === nodeId), '');
   nodeStatus.append(applicationBadge(state.nodes.find(n => n.id === nodeId)), badge(msg`期望修订 v${config.revision}`), badge(nodeLimit ? msg`节点总限速 ${nodeLimit}` : translate('节点不限速'), nodeLimit ? 'orange' : ''));
@@ -1712,6 +1716,9 @@ const listenPort = listen => Number(String(listen).split(':').pop());
 function sshHostCell(config, rule) {
   const cell = el('div'), path = `/nodes/${config.node_id}/rules/${rule.id}/ssh`;
   cell.append(el('strong', 'SSH · Ed25519'));
+  if (state.ruleNotices?.some(n => n.rule_id === rule.id && n.kind === 'ssh_host_key_missing')) {
+    missing(); return cell;
+  }
   api(path).then(host => {
     cell.append(el('div', host.fingerprint, 'mono'), button(translate('复制指纹'), () => navigator.clipboard.writeText(host.fingerprint), 'table-action'), button(translate('复制主机公钥'), () => navigator.clipboard.writeText(host.public_key), 'table-action'));
     if (canWrite()) cell.append(button(translate('轮换主机密钥'), async () => {
@@ -1720,15 +1727,21 @@ function sshHostCell(config, rule) {
     }, 'table-action danger'));
   }).catch(error => {
     if (error.detail?.error !== 'SSH host key not found') return cell.append(el('p', error.message, 'error'));
+    missing();
+  });
+  function missing() {
     cell.append(el('p', translate('缺少 SSH 主机密钥。重新发布后请让客户端核对新指纹。'), 'error'));
     if (canWrite()) cell.append(button(translate('内容不变重新发布'), async () => {
       if (await confirmAction(translate('将为缺少主机密钥的 SSH 入口生成新密钥，客户端会看到主机密钥变化。'))) await saveRules(config.rules, config);
     }, 'table-action'));
-  });
+  }
   return cell;
 }
 function ruleNameCell(rule, membership) {
   const cell = namedCell(rule.name, rule.id);
+  if (state.ruleNotices?.some(n => n.rule_id === rule.id && n.kind === 'reserved_overflow')) {
+    cell.append(el('p', translate('拒绝名单加上面板保留条目后超过 256 条，已停用；删减自己的条目后重新启用并发布。'), 'error wrap'));
+  }
   if (membership) cell.append(badge(msg`共同规则 · ${membership.members.length} 条线路`, 'blue'));
   if (rule.reverse_tunnel) cell.append(badge(translate('反向隧道公网端'), 'blue'));
   return cell;
@@ -2005,6 +2018,14 @@ async function editRule(existing, seed = {}) {
   const details = el('details'); details.append(el('summary', translate('高级：超时、会话上限、到期和来源网段'))); const advanced = el('div', undefined, 'form-grid');
   for (const [name, label, fallback, min, max] of [['connect_timeout_ms', translate('连接超时 / ms'), 5000, 100, 60000], ['idle_timeout_secs', translate('空闲回收 / 秒'), 120, 1, 86400], ['max_connections', translate('TCP 最大连接'), 4096, 1, 1000000], ['udp_max_sessions', translate('UDP 最大会话'), 1024, 1, 100000]]) { const input = field(advanced, name, label, r[name] ?? fallback, 'number'); input.min = min; input.max = max; }
   const expiry = field(advanced, 'expires_at_ms', translate('到期 / Unix 毫秒（留空永不过期）'), r.expires_at_ms, 'number', false); expiry.min = 0; details.append(advanced, firewall.box); textarea(details, 'allow_sources', translate('允许来源 CIDR（留空允许所有未拒绝来源，每行一个）'), (r.allow_sources || []).join('\n')); textarea(details, 'deny_sources', translate('拒绝来源 CIDR（优先于允许列表，每行一个）'), (r.deny_sources || []).join('\n')); textarea(details, 'allow_destinations', translate('允许目的地（IP/CIDR/域名/*.example.com，留空允许所有未拒绝，每行一个）'), (r.allow_destinations || []).join('\n')); textarea(details, 'deny_destinations', translate('拒绝目的地（优先于允许列表，每行一个）'), (r.deny_destinations || []).join('\n')); textarea(details, 'allow_destination_ports', translate('允许目的地端口（443、8000-8080、*，留空允许所有，每行一个）'), (r.allow_destination_ports || []).join('\n')); textarea(details, 'deny_destination_ports', translate('拒绝目的地端口（优先于允许列表，每行一个）'), (r.deny_destination_ports || []).join('\n')); form.append(details);
+  const reserved = topology.panel_destinations?.[r.id] || [];
+  if (reserved.length) {
+    const own = form.elements.namedItem('deny_destinations');
+    own.value = r.deny_destinations.filter(d => !reserved.includes(d)).join('\n');
+    const locked = textarea(details, '', translate('拒绝目的地 · 由面板添加（只读）'), reserved.join('\n'));
+    locked.readOnly = true; locked.rows = 5;
+    own.parentElement.after(locked.parentElement);
+  }
   const enabledLabel = el('label', undefined, 'inline-check'), enabled = el('input'); enabled.name = 'enabled'; enabled.type = 'checkbox'; enabled.checked = r.enabled ?? true; enabledLabel.append(enabled, document.createTextNode(translate('启用规则'))); form.append(enabledLabel);
   limits.append(el('p', translate('同一规则的所有连接共享额度和速率。速率桶允许 max(64 KiB, 一秒额度) 的突发；这不是跨节点用户总限速。'), 'fine'));
   async function readRule(data) {
@@ -2015,6 +2036,7 @@ async function editRule(existing, seed = {}) {
     if ([server, socks, http, h2, secure, wire].filter(Boolean).length > 1) throw new Error(translate('每条规则只能启用一种代理入口'));
     if (h2 && data.get('protocol') !== 'tcp') throw new Error(translate('HTTP/2 CONNECT 必须使用 TCP'));
     const rule = { id: r.id || crypto.randomUUID(), tenant_id: node.tenant_id, owner_id: r.owner_id || state.actor.id, name: data.get('name'), protocol: data.get('protocol'), listen: data.get('listen'), balance: server || socks || http || h2 || secure || wire ? 'weighted_round_robin' : data.get('balance'), enabled: data.get('enabled') === 'on', targets: server || socks || http || h2 || secure || wire ? [] : readTargets(), meter_epoch: data.get('new_meter_period')==='on'?crypto.randomUUID():(r.meter_epoch || crypto.randomUUID()), allow_sources: lines('allow_sources'), deny_sources: lines('deny_sources'), allow_destinations: lines('allow_destinations'), deny_destinations: lines('deny_destinations'), allow_destination_ports: lines('allow_destination_ports'), deny_destination_ports: lines('deny_destination_ports') };
+    rule.deny_destinations.push(...reserved);
     if (server) rule.inbound_shadowsocks = server;
     else if (socks) rule.inbound_socks5 = socks;
     else if (http) rule.inbound_http_connect = http;
@@ -4402,7 +4424,18 @@ function firewallDetail(detail) {
   return m ? msg`${translate(layers[m[1]])}规则集 ${m[2]} 在这台服务器上不可用：拒绝` : text;
 }
 function connectionHop(via) { if (!via) return '—'; const node = state.nodes?.find(n => n.id === via.node_id); return namedCell(node?.name || via.node_id, via.rule_id); }
+async function annotateTunnelBlocks(blocks, rules) {
+  const matches = blocks?.filter(b => b.reason === 'firewall' && b.detail?.startsWith('reverse tunnel private server: reserved destination '));
+  if (!matches?.length) return;
+  const tunnels = await api('/reverse-tunnels').catch(() => []);
+  for (const b of matches) {
+    const id = rules.find(r => r.id === b.rule_id)?.reverse_tunnel;
+    const tunnel = id && tunnels.find(t => t.id === id);
+    if (tunnel?.restriction_reason) b.tunnelReason = restrictionReason(tunnel);
+  }
+}
 function blockDetail(b) {
+  if (b.tunnelReason) return `${translate('保留地址：面板限制了这条隧道的目的地')} · ${b.tunnelReason} · ${b.detail}`;
   if (b.reason === 'firewall') return firewallDetail(b.detail);
   if (b.detail === 'SSH channel limit 512 for this server') return translate('每节点 SSH 通道上限 512');
   if (b.detail === 'SSH channel-holding connection limit 128 for this server') return translate('每节点持有通道的 SSH 连接上限 128');
@@ -4476,6 +4509,7 @@ async function openRuleConnections(nodeId, rule) {
       // Block records that cannot be read hide neither the sessions nor ending them.
       const [sessions, records] = await Promise.allSettled([api(`${base}/rules/${encodeURIComponent(rule.id)}/connections`), api(`${base}/blocks?rule_id=${encodeURIComponent(rule.id)}&limit=200`)]);
       blocks = records.status === 'fulfilled' ? records.value : { failed: records.reason.message };
+      if (rule.reverse_tunnel) await annotateTunnelBlocks(blocks.blocks, [rule]);
       if (sessions.status === 'rejected') throw sessions.reason;
       view = sessions.value;
       error.textContent = '';
@@ -4511,6 +4545,7 @@ async function openNodeBlocks(node, config) {
   async function load(more = null) {
     try {
       const view = await api(`/nodes/${encodeURIComponent(node.id)}/blocks?limit=200${filter.value ? `&rule_id=${encodeURIComponent(filter.value)}` : ''}${more ? `&before=${more}` : ''}`);
+      await annotateTunnelBlocks(view.blocks, config.rules);
       error.textContent = ''; shown = more ? [...shown, ...view.blocks] : view.blocks;
       list.replaceChildren(view.unavailable ? el('p', translate('控制器暂时无法读取拦截记录（原因见控制器日志，修好文件后重启控制器）；当前连接和断开不受影响。'), 'workflow-callout') : !view.supported ? el('p', translate('这台服务器的 Agent 版本过旧，不记录拦截记录；请先升级 Agent。'), 'workflow-callout') : shown.length ? blockTable(shown, names) : el('p', translate('没有拦截记录。'), 'fine'));
       if (view.supported && view.next_before) list.append(button(translate('加载更早的记录'), () => load(view.next_before)));
@@ -5703,6 +5738,16 @@ function forwardingRootsWithoutTunnels(snapshot) {
 }
 function tunnelReason(reason) { return reason ? translate(tunnelReasons[reason] || reason) : ''; }
 function tunnelDuration(secs) { return secs < 60 ? msg`${secs} 秒` : secs < 3600 ? msg`${Math.floor(secs / 60)} 分钟` : secs < 86400 ? msg`${Math.floor(secs / 3600)} 小时` : msg`${Math.floor(secs / 86400)} 天`; }
+function restrictionReason(view) {
+  const reasons = {
+    legacy_owner_role: translate('旧记录，按所有者角色判定'),
+    owner_not_system_admin: translate('所有者不是系统管理员'),
+    changed_by_non_system_admin: translate('曾由非系统管理员修改'),
+    approved_by_system_admin: translate('系统管理员已批准'),
+    approved_owner_no_longer_system_admin: translate('所有者已不是系统管理员，下次编辑时收紧')
+  };
+  return reasons[view.restriction_reason] || view.restriction_reason;
+}
 function reverseTunnelsPanel(tunnels) {
   const p = panel(translate('反向隧道（NAT 穿透）'), translate('内网服务器在 NAT 或家庭路由器之后、无法接受入站连接时使用：它主动连出，与公网服务器保持一条加密隧道；用户连接公网服务器的公网端口，每个连接经隧道送到内网服务器能访问的目标。'), canWrite() ? button(translate('＋ 新建反向隧道'), () => openReverseTunnel(), 'primary') : null);
   if (!tunnels.length) { p.append(el('p', translate('还没有反向隧道。两台服务器都需要运行支持反向隧道的 Agent。'), 'fine')); return p; }
@@ -5714,6 +5759,9 @@ function reverseTunnelsPanel(tunnels) {
     stateCell.append(badge(label, color));
     if (view.state === 'connected' && view.connected_for_secs != null) stateCell.append(el('div', msg`已建立 ${tunnelDuration(view.connected_for_secs)}`, 'subline'));
     if (view.reason) stateCell.append(el('div', tunnelReason(view.reason), 'subline wrap'));
+    if (typeof view.restricted === 'boolean') {
+      stateCell.append(badge(view.restricted ? translate('受限') : translate('不受限'), view.restricted ? 'orange' : ''), el('div', restrictionReason(view), 'subline wrap'));
+    }
     const entry = el('div');
     // The button sits in its own box so the address itself never wraps.
     if (view.entry) { const copy = el('div'); copy.append(button(translate('复制'), async () => { await navigator.clipboard.writeText(view.entry); notify(msg`已复制 ${view.entry}。`); }, 'table-action')); entry.append(el('div', view.entry, 'mono'), copy); }
@@ -5724,6 +5772,9 @@ function reverseTunnelsPanel(tunnels) {
         tools.append(button(translate('编辑'), () => openReverseTunnel(view), 'table-action'));
         if (view.rule_id) tools.append(button(translate('访问与限速'), () => limitReverseTunnel(view), 'table-action'));
         tools.append(button(view.enabled ? translate('停用') : translate('启用'), () => switchReverseTunnel(view), 'table-action'));
+        if (state.actor.role === 'system_admin' && view.restricted && view.restriction_reason === 'changed_by_non_system_admin') {
+          tools.append(button(translate('解除限制'), () => liftTunnelRestriction(view), 'table-action danger'));
+        }
       }
       tools.append(button(translate('删除'), () => deleteReverseTunnel(view), 'table-action danger'));
     }
@@ -5795,10 +5846,18 @@ async function openReverseTunnel(view = null) {
   });
   modal(view ? msg`编辑反向隧道 · ${view.name}` : translate('新建反向隧道'), form);
 }
+function tunnelBody(view) {
+  const { name, public_node_id, private_node_id, public_port, protocol, target, tunnel_port } = view;
+  return { name, public_node_id, private_node_id, public_port, listen_ip: view.listen_ip ?? null, protocol, target, tunnel_port, enabled: view.enabled };
+}
+async function liftTunnelRestriction(view) {
+  if (!await confirmAction(`${view.name} · ${view.target}\n${translate('受限')} · ${restrictionReason(view)}\n${translate('解除后，内网服务器可以连接回环、链路本地和云元数据等保留地址。确定解除限制吗？')}`)) return;
+  await api(`/reverse-tunnels/${encodeURIComponent(view.id)}`, { method: 'PUT', body: { ...tunnelBody(view), lift_restriction: true } });
+  await refresh();
+}
 async function switchReverseTunnel(view) {
   if (view.enabled && !await confirmAction(msg`停用「${view.name}」？公网端口会关闭，进行中的连接会断开，内网服务器停止连出。`)) return;
-  const { name, public_node_id, private_node_id, public_port, protocol, target, tunnel_port } = view;
-  await api(`/reverse-tunnels/${encodeURIComponent(view.id)}`, { method: 'PUT', body: { name, public_node_id, private_node_id, public_port, listen_ip: view.listen_ip ?? null, protocol, target, tunnel_port, enabled: !view.enabled } });
+  await api(`/reverse-tunnels/${encodeURIComponent(view.id)}`, { method: 'PUT', body: { ...tunnelBody(view), enabled: !view.enabled } });
   notify(view.enabled ? translate('反向隧道已停用。') : translate('反向隧道已启用。')); await refresh();
 }
 async function deleteReverseTunnel(view) {

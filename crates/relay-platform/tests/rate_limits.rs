@@ -662,7 +662,7 @@ async fn servers_whose_agent_is_too_old_refuse_the_new_limits_with_409() {
         )
         .await;
     assert_eq!(code, 200, "{view}");
-    let theirs = forward("alice-rule", &other.id, free_address());
+    let theirs = forward("alice-rule", &other.id, "192.0.2.1:80".parse().unwrap());
     let (code, error) = api
         .publish(&old.id, json!({ "rules": [rule, theirs] }))
         .await;

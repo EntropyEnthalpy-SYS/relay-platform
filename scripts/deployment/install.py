@@ -61,9 +61,14 @@ def provision_file(layout, path, data, mode, uid=None, gid=None):
 def settings(role, supplied):
     require(isinstance(supplied, dict), 'settings must be a JSON object')
     if role == 'controller':
-        require(set(supplied) <= {'listen', 'behind_tls_proxy', 'block_record_days', 'block_records_per_node'}, 'unknown controller setting')
+        require(set(supplied) <= {'listen', 'behind_tls_proxy', 'trusted_proxies', 'block_record_days', 'block_records_per_node'}, 'unknown controller setting')
         result = {'listen': '127.0.0.1:8080', 'behind_tls_proxy': False, **supplied}
         require(type(result['behind_tls_proxy']) is bool, 'behind_tls_proxy must be boolean')
+        if 'trusted_proxies' in result:
+            proxies = result['trusted_proxies']
+            require(isinstance(proxies, list) and all(isinstance(p, str) and '%' not in p for p in proxies),
+                    'trusted_proxies must be a list of IP addresses')
+            result['trusted_proxies'] = [str(ipaddress.ip_address(p)) for p in proxies]
         # Block record retention (STATE/blocks.sqlite); absent keeps the server's defaults of 30 days
         # and 10000 records per server, and an installed wrapper stays the same.
         for key, low, high in (('block_record_days', 1, 365), ('block_records_per_node', 100, 100000)):
@@ -370,6 +375,8 @@ class Layout:
             args += ['server', '--listen', config['listen'], '--state', str(self.state)]
             if config['behind_tls_proxy']:
                 args += ['--behind-tls-proxy']
+            if 'trusted_proxies' in config:
+                args = ['/usr/bin/env', 'RELAY_TRUSTED_PROXIES=' + ','.join(config['trusted_proxies']), *args]
             for key, flag in (('block_record_days', '--block-record-days'), ('block_records_per_node', '--block-records-per-node')):
                 if key in config:
                     args += [flag, str(config[key])]
@@ -557,6 +564,23 @@ def refreshed_files(layout, index):
     return changes
 
 
+def migrate_caddy(layout, previous, config):
+    """Recognize the same-host example on upgrade only. Explicit [] opts out."""
+    if 'trusted_proxies' in config or previous['listen'] != config['listen']:
+        return
+    if 'trusted_proxies' in previous:
+        config['trusted_proxies'] = previous['trusted_proxies']
+        return
+    ip = config['listen'].rpartition(':')[0].strip('[]')
+    path = layout.path('/etc/caddy/Caddyfile')
+    if ip not in ('127.0.0.1', '::1') or not path.exists():
+        return
+    layout.owned(path)
+    lines = regular(path, 1024 * 1024).decode().splitlines()
+    if any(line.partition('#')[0].split()[:2] == ['reverse_proxy', config['listen']] for line in lines):
+        config['trusted_proxies'] = [ip]
+
+
 def deploy(layout, verified, supplied, enrollment=None, ca=None, checkpoint=lambda _: None):
     report = preflight(layout, verified, supplied)
     require(report['ready'], '; '.join(report['errors']))
@@ -593,6 +617,8 @@ def deploy(layout, verified, supplied, enrollment=None, ca=None, checkpoint=lamb
                 old_verified, old_config = layout.generation(old_index['current'])
                 require(old_verified['manifest']['build']['state_contract'][layout.role] == old_index['state_contract'] and old_config['settings'] == old_index['settings'], 'installed receipt does not match selected generation')
                 require(layout.selected() == old_index['current'], 'selection differs from installation record')
+                if layout.role == 'controller':
+                    migrate_caddy(layout, old_index['settings'], config)
             require(old_index['state_contract'] == verified['manifest']['build']['state_contract'][layout.role], 'incompatible state contract; use a separately verified migration, not this deployment path')
             require(token is None, 'existing identity cannot be replaced by an installer enrollment file')
             if layout.role == 'agent':

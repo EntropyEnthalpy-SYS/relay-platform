@@ -222,10 +222,14 @@ async fn subscription_records_and_hashed_tokens_survive_a_reopen() {
 }
 
 async fn serve(store: Store) -> (SocketAddr, CancellationToken) {
+    serve_state(AppState::new(store).with_trusted_proxies(vec!["127.0.0.1".parse().unwrap()])).await
+}
+
+async fn serve_state(state: AppState) -> (SocketAddr, CancellationToken) {
     let stop = CancellationToken::new();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = api::router(AppState::new(store).with_shutdown(stop.clone()));
+    let app = api::router(state.with_shutdown(stop.clone()));
     let shutdown = stop.clone();
     tokio::spawn(async move {
         axum::serve(
@@ -252,6 +256,7 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
     store
         .set_config(&admin, &node.id, 0, vec![ss_rule()])
         .unwrap();
+    let (direct, direct_stop) = serve_state(AppState::new(store.clone())).await;
     let (address, stop) = serve(store).await;
     let origin = format!("http://{address}");
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -445,6 +450,17 @@ async fn public_subscription_http_rotation_and_rate_limit_are_real() {
         .await
         .unwrap();
     let surge_token = surge["token"].as_str().unwrap();
+    let direct_profile = client
+        .get(format!("http://{direct}/sub/{surge_token}"))
+        .header("x-forwarded-proto", "https")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(direct_profile.starts_with(&format!("#!MANAGED-CONFIG http://{direct}/sub/")));
+    direct_stop.cancel();
     let fetch = |host: &str, proto: Option<&str>| {
         let mut request = client
             .get(format!("{origin}/sub/{surge_token}"))
@@ -1652,6 +1668,7 @@ async fn edits_source_lists_and_rotation_grace_over_http() {
     let (_temp, store, admin) = controller();
     publish(&store, &admin, vec![ss_rule()]);
     drop(admin);
+    let (direct, direct_stop) = serve_state(AppState::new(store.clone())).await;
     let (address, stop) = serve(store).await;
     let origin = format!("http://{address}");
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -1714,6 +1731,14 @@ async fn edits_source_lists_and_rotation_grace_over_http() {
         refused
     );
     assert_eq!(fetch(&token, None).await, refused, "loopback is not listed");
+    let spoof = client
+        .get(format!("http://{direct}/sub/{token}"))
+        .header("x-forwarded-for", "203.0.113.9")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(spoof.status(), 401);
+    direct_stop.cancel();
     assert_eq!(
         fetch(&token, Some("198.51.100.7, 203.0.113.9")).await.0,
         200

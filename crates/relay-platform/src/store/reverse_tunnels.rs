@@ -11,8 +11,8 @@
 use super::*;
 use crate::node::ForwardingDefaults;
 use crate::reverse_tunnel::{
-    Admitted, Desired, Dial, Listener, Report, ReverseTunnel, Role as TunnelRole, State,
-    TunnelInput, TunnelView, owned, render,
+    Admitted, Desired, Dial, Listener, Report, RestrictionReason, ReverseTunnel,
+    Role as TunnelRole, State, TunnelInput, TunnelView, owned, render,
 };
 use crate::topology::{ConfigBatch, ConfigUpdate};
 use std::collections::HashSet;
@@ -71,6 +71,66 @@ fn visible(conn: &Connection, actor: &Actor, id: &str) -> Result<ReverseTunnel> 
 fn writer(actor: &Actor) -> Result<()> {
     if !actor.may_write() {
         return reject(403, "read-only role cannot change reverse tunnels");
+    }
+    Ok(())
+}
+
+use super::restricted_destinations::{
+    enabled_system_admin as is_enabled_system_admin, system_admin_owner as owner_is_system_admin,
+};
+/// What a real write by `actor` decides for a tunnel of `owner_id`:
+/// restricted (true) unless the owner is a system administrator and the
+/// actor an enabled one.
+fn judge(conn: &Connection, actor: &Actor, owner_id: &str) -> Result<bool> {
+    Ok(!(owner_is_system_admin(conn, owner_id)? && is_enabled_system_admin(conn, &actor.id)?))
+}
+/// The restriction in force: as the last real write stored it. `None`
+/// (stored before 0.151.0, or re-saved by 0.150.0) is always judged by the
+/// owner's role: restricted unless the owner is a system administrator.
+fn effective(conn: &Connection, tunnel: &ReverseTunnel) -> Result<bool> {
+    Ok(match tunnel.restricted {
+        Some(restricted) => restricted,
+        None => !owner_is_system_admin(conn, &tunnel.owner_id)?,
+    })
+}
+/// The restriction in force and why, as the panel shows it.
+fn restriction(conn: &Connection, tunnel: &ReverseTunnel) -> Result<(bool, RestrictionReason)> {
+    let owner = owner_is_system_admin(conn, &tunnel.owner_id)?;
+    Ok(match tunnel.restricted {
+        None => (!owner, RestrictionReason::LegacyOwnerRole),
+        Some(true) if owner => (true, RestrictionReason::ChangedByNonSystemAdmin),
+        Some(true) => (true, RestrictionReason::OwnerNotSystemAdmin),
+        Some(false) if owner => (false, RestrictionReason::ApprovedBySystemAdmin),
+        Some(false) => (false, RestrictionReason::ApprovedOwnerNoLongerSystemAdmin),
+    })
+}
+/// A target a restricted tunnel may never dial, seen without resolving it:
+/// a literal address of the reserved set (the one clients may never choose,
+/// [`crate::shadowsocks::never_a_destination`]) or a name that always means
+/// this host's loopback. Other names are refused by the private server's
+/// agent after it resolved them.
+fn reserved_target(target: &str) -> bool {
+    if let Ok(address) = target.parse::<SocketAddr>() {
+        return crate::restricted::reserved(address.ip());
+    }
+    let host = target.rsplit_once(':').map_or(target, |(host, _)| host);
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost")
+}
+/// 400 when a restricted tunnel would now dial a reserved target. Checked
+/// only when the private server's dial starts or changes, so an existing
+/// tunnel does not block unrelated edits; the agent refuses at run time.
+fn refuse_reserved(conn: &Connection, tunnel: &ReverseTunnel) -> Result<()> {
+    let (restricted, reason) = restriction(conn, tunnel)?;
+    if restricted && reserved_target(&tunnel.target) {
+        return reject(
+            400,
+            format!(
+                "target {} is a reserved destination and this tunnel is restricted ({}); a system administrator can lift the restriction on tunnels owned by a system administrator",
+                tunnel.target,
+                reason.as_str()
+            ),
+        );
     }
     Ok(())
 }
@@ -396,6 +456,8 @@ pub(super) fn desired(conn: &Connection, node: &str) -> Result<Desired> {
                 token,
                 target: tunnel.target.clone(),
                 protocol: tunnel.protocol,
+                // As the last real write decided it; never judged again here.
+                restricted_destinations: effective(conn, tunnel)?,
             });
         }
     }
@@ -461,6 +523,7 @@ fn view(
             .unwrap_or((0, 0)),
         None => (0, 0),
     };
+    let (restricted, restriction_reason) = restriction(conn, tunnel)?;
     let now = now_ms();
     let online = |s: &Seen| {
         s.last_seen
@@ -582,6 +645,8 @@ fn view(
         rule_id: rule.map(|r| r.id),
         upload_bytes: upload,
         download_bytes: download,
+        restricted,
+        restriction_reason,
     })
 }
 
@@ -697,6 +762,13 @@ impl Store {
             .collect()
     }
     pub fn create_reverse_tunnel(&self, actor: &Actor, input: TunnelInput) -> Result<TunnelView> {
+        // Whoever asks: a new tunnel is judged as it is written.
+        if input.lift_restriction {
+            return reject(
+                400,
+                "lift_restriction applies only when updating an existing tunnel",
+            );
+        }
         writer(actor)?;
         input.validate()?;
         let mut conn = self.0.lock().unwrap();
@@ -716,9 +788,11 @@ impl Store {
             None,
         )?;
         let now = now_ms();
+        let owner_id = pick_owner(&tx, actor, &tenant)?;
+        let restricted = judge(&tx, actor, &owner_id)?;
         let tunnel = ReverseTunnel {
             id: Uuid::new_v4().to_string(),
-            owner_id: pick_owner(&tx, actor, &tenant)?,
+            owner_id,
             tenant_id: tenant,
             name: input.name.trim().to_owned(),
             public_node_id: input.public_node_id,
@@ -731,7 +805,9 @@ impl Store {
             enabled: input.enabled.unwrap_or(true),
             created_at_ms: now,
             updated_at_ms: now,
+            restricted: Some(restricted),
         };
+        refuse_reserved(&tx, &tunnel)?;
         set(&tx, &key(&tunnel.id), &serde_json::to_string(&tunnel)?)?;
         set(&tx, &token_key(&tunnel.id), &secret())?;
         let published = publish_public(
@@ -779,6 +855,22 @@ impl Store {
                 }
             }
         }
+        // Lifting the restriction is checked before anything is written: a
+        // caller who may not gets the reason and nothing changes.
+        if input.lift_restriction {
+            if !is_enabled_system_admin(&tx, &actor.id)? {
+                return reject(
+                    403,
+                    "lifting a reverse tunnel's destination restriction requires an enabled system administrator account",
+                );
+            }
+            if !owner_is_system_admin(&tx, &old.owner_id)? {
+                return reject(
+                    409,
+                    "this tunnel's owner is not a system administrator, so its destination restriction cannot be lifted",
+                );
+            }
+        }
         let tenant = servers(&tx, actor, &input)?;
         if tenant != old.tenant_id {
             return reject(400, "a tunnel stays in its tenant");
@@ -793,6 +885,16 @@ impl Store {
             tunnel_port,
             Some(id),
         )?;
+        // Judged again only when this actor chose the target; any other
+        // edit (including another private server) can only restrict it.
+        let before = effective(&tx, &old)?;
+        let restricted = if input.lift_restriction {
+            false
+        } else if input.target != old.target {
+            judge(&tx, actor, &old.owner_id)?
+        } else {
+            before || judge(&tx, actor, &old.owner_id)?
+        };
         let tunnel = ReverseTunnel {
             name: input.name.trim().to_owned(),
             public_node_id: input.public_node_id,
@@ -804,10 +906,12 @@ impl Store {
             tunnel_port,
             enabled: input.enabled.unwrap_or(old.enabled),
             updated_at_ms: now_ms(),
+            restricted: Some(restricted),
             ..old.clone()
         };
         // What the private server dials changes: its agent must hold it to
-        // the server's outbound set. Other edits keep a tunnel running.
+        // the server's outbound set, and a restricted one must not name a
+        // reserved target. Other edits keep a tunnel running.
         if tunnel.enabled
             && (!old.enabled
                 || tunnel.private_node_id != old.private_node_id
@@ -815,6 +919,7 @@ impl Store {
                 || tunnel.protocol != old.protocol)
         {
             super::firewall_sets::require_tunnel(&tx, &tunnel.private_node_id)?;
+            refuse_reserved(&tx, &tunnel)?;
         }
         set(&tx, &key(id), &serde_json::to_string(&tunnel)?)?;
         // Another server at either end must not keep a working token.
@@ -857,6 +962,15 @@ impl Store {
             id,
             &detail(&tunnel),
         )?;
+        if input.lift_restriction {
+            audit(
+                &tx,
+                &actor.id,
+                "reverse_tunnel.lift_restriction",
+                id,
+                &serde_json::json!({"before": before, "after": false}).to_string(),
+            )?;
+        }
         tx.commit()?;
         if published {
             self.2.config.notify_waiters();

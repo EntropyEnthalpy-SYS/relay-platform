@@ -689,6 +689,25 @@ fn plan_builds_every_layer_towards_every_server_of_the_next_layer() {
 }
 
 #[test]
+fn tenant_chain_checks_the_final_destination_before_publishing_any_hop() {
+    let (f, chain, _, _) = asymmetric();
+    let ops = f
+        .store
+        .create_user(&f.admin, "default", "ops", PASSWORD, Role::TenantAdmin)
+        .unwrap();
+    let before = f.revisions();
+    let mut input = f.input(0);
+    input.target = "127.0.0.1:18090".into();
+    assert!(f.store.apply_chain(&ops, &chain.id, input).is_err());
+    assert_eq!(f.revisions(), before);
+    let applied = f.store.apply_chain(&ops, &chain.id, f.input(0)).unwrap();
+    for config in applied.published.configs {
+        let rule = config.rules.iter().find(|r| r.owner_id == ops.id).unwrap();
+        assert!(rule.deny_destinations.contains(&"127.0.0.0/8".into()));
+    }
+}
+
+#[test]
 fn apply_publishes_every_server_in_one_batch_and_records_the_use() {
     let (f, chain, _, _) = asymmetric();
     let before = f.revisions();

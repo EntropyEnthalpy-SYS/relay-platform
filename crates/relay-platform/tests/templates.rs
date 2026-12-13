@@ -69,6 +69,37 @@ fn templates_are_scoped_and_apply_a_fresh_rule_identity() {
     assert_eq!(applied.rules[0].owner_id, admin.id);
     assert_eq!(applied.rules[0].tenant_id, "default");
     assert_eq!(template.rule.listen, source.listen);
+    let ops = store
+        .create_user(&admin, "default", "ops", PASSWORD, Role::TenantAdmin)
+        .unwrap();
+    let apply = |id: &str| {
+        store.apply_template(
+            &ops,
+            &node.id,
+            id,
+            applied.revision,
+            "Tenant",
+            "127.0.0.1:19091".parse().unwrap(),
+        )
+    };
+    assert!(
+        apply(&template.id)
+            .unwrap_err()
+            .to_string()
+            .contains("127.0.0.1:9000")
+    );
+    let mut named = source.clone();
+    named.targets[0].address = "localhost:9000".into();
+    let preset = store
+        .create_template(&ops, input(Some("default"), named))
+        .unwrap();
+    let next = apply(&preset.id).unwrap();
+    assert!(next.rules.contains(&applied.rules[0]));
+    assert!(
+        next.rules
+            .iter()
+            .any(|r| r.owner_id == ops.id && r.deny_destinations.len() == 23)
+    );
     assert_eq!(
         rejection(
             store

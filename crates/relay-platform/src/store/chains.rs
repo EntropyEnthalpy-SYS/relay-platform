@@ -16,6 +16,7 @@ use crate::chain::{
 use crate::node::{EndpointHop, EndpointRequest};
 use crate::shared_rule::{LineError, LineErrors};
 use crate::topology::{ConfigBatch, ConfigUpdate};
+pub(super) use refresh::Restore;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, HashSet};
 use std::net::SocketAddr;

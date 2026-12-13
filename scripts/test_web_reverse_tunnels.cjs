@@ -12,6 +12,7 @@ const between = (start, end) => {
 };
 const line = pattern => { const found = source.match(pattern); assert.ok(found, `${pattern} not found`); return found[0] + '\n'; };
 const code = line(/^function bytes\(.*$/m) + line(/^const listenPort = .*$/m)
+  + between('async function annotateTunnelBlocks(', 'function blockDetail(')
   + between('// Speed limits: the combined', 'function websocketEditor(')
   + between('// Reverse tunnels (NAT traversal).', '// Endpoint groups and saved chains.');
 
@@ -81,7 +82,7 @@ const context = {
   table: (headers, rows) => { const n = new Element('table'); n.append(...headers.map(h => new Element('th', h))); for (const row of rows) { const tr = new Element('tr'); tr.append(...row.map(cell => cell instanceof Element ? cell : new Element('td', String(cell)))); n.append(tr); } return n; },
   panel: (title, description, action) => { const n = new Element('section', title); n.append(new Element('p', description)); if (action) n.append(action); return n; },
   submit: (value, _label, callback) => { form = value; handler = callback; }, modal: (_title, body) => { dialog = body; }, notify(message) { notified = message; }, refresh: async () => {},
-  $: () => ({ close() {} }), confirmAction: async () => confirmed,
+  $: () => ({ close() {} }), confirmAction: async text => { dialog = text; return confirmed; },
 };
 vm.createContext(context);
 vm.runInContext(code + '\nObject.assign(this, { reverseTunnelsPanel, openReverseTunnel, switchReverseTunnel, deleteReverseTunnel, limitReverseTunnel, forwardingRootsWithoutTunnels });', context);
@@ -93,6 +94,28 @@ const rows = shown => shown.all().filter(n => n.tag === 'tr');
 const exactly = key => new RegExp(translate(key).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 
 (async () => {
+  const restricted = view('restricted', { restricted: true, restriction_reason: 'changed_by_non_system_admin' });
+  const lift = translate('解除限制'), reason = translate('曾由非系统管理员修改');
+  assert.equal(buttons(context.reverseTunnelsPanel([restricted]), lift).length, 0);
+  context.state.actor.role = 'system_admin';
+  const panel = context.reverseTunnelsPanel([restricted, view('tenant', { restricted: true, restriction_reason: 'owner_not_system_admin' }), ...tunnels]);
+  assert.equal(buttons(panel, lift).length, 1);
+  const action = buttons(panel, lift)[0];
+  confirmed = false;
+  await press(action);
+  assert.ok(dialog.includes(reason) && dialog.includes(translate('受限')));
+  assert.equal(calls.length, 0);
+  confirmed = true;
+  await press(action);
+  assert.equal(last('/reverse-tunnels/restricted').body.lift_restriction, true);
+  context.state.actor.role = 'tenant_admin';
+  tunnels.push(restricted);
+  const reserved = { rule_id: 'rt-restricted', reason: 'firewall', detail: "reverse tunnel private server: reserved destination 127.0.0.1:8080: the panel restricts this tunnel's destinations" };
+  const blocks = [reserved, { ...reserved, rule_id: 'ordinary' }, { ...reserved, detail: 'reverse tunnel private server: outbound rule set default-deny' }];
+  await context.annotateTunnelBlocks(blocks, [{ id: 'rt-restricted', reverse_tunnel: 'restricted' }, { id: 'ordinary' }]);
+  assert.deepEqual(blocks.map(b => b.tunnelReason), [reason, undefined, undefined]);
+  tunnels.pop();
+  calls = [];
   // The list: each tunnel's servers, ports, state with its reason in the panel's language (other
   // reasons as the agent sent them), the entry with Copy, traffic and actions.
   const shown = context.reverseTunnelsPanel(tunnels);

@@ -469,6 +469,54 @@ async fn tcp_and_udp_sessions_show_their_client_target_and_bytes_and_go_away() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tenant_target_is_checked_after_resolution_without_breaking_admin_sessions() {
+    let panel = Panel::new().await;
+    let (node, _agents) = panel.server("edge").await;
+    let ops = panel
+        .store
+        .create_user(
+            &panel.admin,
+            "default",
+            "ops",
+            PASSWORD,
+            relay_platform::store::Role::TenantAdmin,
+        )
+        .unwrap();
+    let echo = tcp_echo().await;
+    let admin = forward("admin", echo.address, Protocol::Tcp);
+    panel.api.apply(&node, &[&admin]).await;
+    let mut held = TcpStream::connect(admin.listen).await.unwrap();
+    echo_round(&mut held, 3).await;
+    let mut named = forward("tenant", echo.address, Protocol::Both);
+    named.owner_id = ops.id.clone();
+    named.targets[0].address = format!("localhost:{}", echo.address.port());
+    let cfg = panel
+        .store
+        .set_config(&ops, &node, 1, vec![admin, named.clone()])
+        .unwrap();
+    panel
+        .api
+        .until("tenant revision", || async {
+            panel.api.node(&node).await["applied_revision"] == cfg.revision
+        })
+        .await;
+    refused(named.listen).await;
+    // The record key includes the source, not the transport.
+    let udp = UdpSocket::bind("127.0.0.2:0").await.unwrap();
+    udp.send_to(b"test", named.listen).await.unwrap();
+    panel
+        .api
+        .blocks(&node, "tenant", |b| {
+            ["tcp", "udp"].iter().all(|protocol| {
+                b.iter()
+                    .any(|r| r["protocol"] == *protocol && r["reason"] == "destination_denied")
+            })
+        })
+        .await;
+    echo_round(&mut held, 7).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn refusals_become_aggregated_records_that_are_sent_once() {
     let panel = Panel::new().await;
     let (node, _agents) = panel.server("osaka").await;

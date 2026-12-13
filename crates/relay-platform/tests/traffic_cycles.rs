@@ -93,7 +93,7 @@ impl Fixture {
         let mut runs = vec![];
         let mut ledgers = vec![];
         for (n, node) in nodes.iter().enumerate() {
-            let mut r = rule("127.0.0.1:8888".parse().unwrap(), Protocol::Both);
+            let mut r = rule("192.0.2.1:8888".parse().unwrap(), Protocol::Both);
             r.id = format!("rule-{n}");
             r.owner_id = buyer.id.clone();
             let config = control.set_config(&admin, node, 0, vec![r]).unwrap();

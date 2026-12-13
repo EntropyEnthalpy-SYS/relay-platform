@@ -3266,8 +3266,18 @@ fn bind_peer_allowed(
 }
 
 /// Why a target was not connected: the kind counted per hop, the text,
-/// and whether the server's outbound firewall rule set refused it.
-type TargetFailure = (SetupFailure, String, bool);
+/// and the block to record only if all alternatives fail.
+type TargetFailure = (SetupFailure, String, Option<Reason>);
+
+fn target_block(error: &anyhow::Error) -> Option<Reason> {
+    if error.is::<FirewallDenied>() {
+        Some(Reason::Firewall)
+    } else if error.is::<DestinationDenied>() {
+        Some(Reason::DestinationDenied)
+    } else {
+        None
+    }
+}
 /// Dials one target: a pre-warmed connection first, then a fresh one.
 async fn try_target(
     rule: &RuntimeRule,
@@ -3278,7 +3288,14 @@ async fn try_target(
     deadline: Instant,
     tasks: &TaskTracker,
 ) -> Result<(BoxStream, LoopGuard, Option<SocketAddr>), TargetFailure> {
-    if let (Some(tunnel), Some(server)) = (&rule.spec.reverse_tunnel, &rule.reverse) {
+    if let Some(tunnel) = &rule.spec.reverse_tunnel {
+        let Some(server) = &rule.reverse else {
+            return Err((
+                SetupFailure::Other,
+                "reverse tunnel server unavailable".into(),
+                None,
+            ));
+        };
         let idle = Duration::from_secs(rule.spec.idle_timeout_secs);
         return match timeout_at(deadline, server.open_stream(tunnel, idle)).await {
             Ok(Ok(stream)) => Ok((Box::new(stream), LoopGuard::none(), None)),
@@ -3286,12 +3303,16 @@ async fn try_target(
             // firewall block of this client, recorded here.
             Ok(Err(error)) => {
                 let refused = error.is::<crate::reverse_mux::managed::Refused>();
-                Err((SetupFailure::Other, error.to_string(), refused))
+                Err((
+                    SetupFailure::Other,
+                    error.to_string(),
+                    refused.then_some(Reason::Firewall),
+                ))
             }
             Err(_) => Err((
                 SetupFailure::Timeout,
                 "reverse tunnel connection timed out".into(),
-                false,
+                None,
             )),
         };
     }
@@ -3299,28 +3320,30 @@ async fn try_target(
     let target = rule
         .spec
         .target_address(index, inlet.address.port())
-        .map_err(|error| (SetupFailure::Other, error.to_string(), false))?;
+        .map_err(|error| (SetupFailure::Other, error.to_string(), None))?;
     let addresses = match timeout_at(deadline, rule.resolver.resolve(&target)).await {
         Ok(Ok(addresses)) => addresses,
         // Every DNS server of the rule refused by the outbound set (B.2): a
         // DNS failure, recorded as the set's block.
         Ok(Err(error)) => {
-            let firewall = error.is::<FirewallDenied>();
-            return Err((SetupFailure::Dns, error.to_string(), firewall));
+            return Err((SetupFailure::Dns, error.to_string(), target_block(&error)));
         }
         Err(_) => {
             return Err((
                 SetupFailure::Timeout,
                 "target resolution timed out".into(),
-                false,
+                None,
             ));
         }
     };
     let addresses = match rule.permitted(&target, addresses) {
         Ok(addresses) => addresses,
         Err(error) => {
-            let firewall = error.is::<FirewallDenied>();
-            return Err((SetupFailure::Other, format!("{error:#}"), firewall));
+            return Err((
+                SetupFailure::Other,
+                format!("{error:#}"),
+                target_block(&error),
+            ));
         }
     };
     if let Some(dialed) = rule
@@ -3334,7 +3357,7 @@ async fn try_target(
             last = Some((
                 SetupFailure::Other,
                 "pre-warmed destination denied by rule policy".into(),
-                false,
+                None,
             ));
         } else {
             let remote = dialed.address;
@@ -3348,12 +3371,12 @@ async fn try_target(
                     stats.prewarmed_connections.fetch_add(1, Ordering::Relaxed);
                     return Ok((stream, route, Some(remote)));
                 }
-                Ok(Err(error)) => last = Some((SetupFailure::of(&error), error.to_string(), false)),
+                Ok(Err(error)) => last = Some((SetupFailure::of(&error), error.to_string(), None)),
                 Err(_) => {
                     last = Some((
                         SetupFailure::Timeout,
                         "pre-warmed connection timed out".into(),
-                        false,
+                        None,
                     ))
                 }
             }
@@ -3367,17 +3390,17 @@ async fn try_target(
         .await
         {
             Ok(Ok((stream, route))) => return Ok((stream, route, Some(address))),
-            Ok(Err(error)) => last = Some((SetupFailure::of(&error), error.to_string(), false)),
+            Ok(Err(error)) => last = Some((SetupFailure::of(&error), error.to_string(), None)),
             Err(_) => {
                 return Err((
                     SetupFailure::Timeout,
                     "target connection timed out".into(),
-                    false,
+                    None,
                 ));
             }
         }
     }
-    Err(last.unwrap_or((SetupFailure::Other, String::new(), false)))
+    Err(last.unwrap_or((SetupFailure::Other, String::new(), None)))
 }
 
 /// Dials targets in order. A target that has not connected within its hedge
@@ -3402,8 +3425,7 @@ async fn connect_tcp(
     let mut in_flight = vec![];
     let mut next_at = Some(Instant::now());
     let mut last = None;
-    // A target the server's outbound set refused; recorded once if no
-    // target connects.
+    // Keep the first policy refusal only if no target connects.
     let mut refused = None;
     loop {
         if next_at.is_some_and(|at| Instant::now() >= at) {
@@ -3454,9 +3476,9 @@ async fn connect_tcp(
                         }
                         return Ok((stream, guard, route));
                     }
-                    Err((_, error, firewall)) => {
-                        if firewall {
-                            refused.get_or_insert_with(|| error.clone());
+                    Err((_, error, block)) => {
+                        if let Some(reason) = block {
+                            refused.get_or_insert_with(|| (reason, error.clone()));
                         }
                         last = Some(error);
                         rule.cool(index);
@@ -3467,12 +3489,12 @@ async fn connect_tcp(
             _ = hedge => {}
         }
     }
-    if let Some(detail) = refused {
+    if let Some((reason, detail)) = refused {
         stats.blocks.record(
             &rule.key,
             session.protocol(),
             session.client().ip(),
-            Reason::Firewall,
+            reason,
             || detail,
         );
     }
@@ -3694,7 +3716,14 @@ async fn open_egress<'a>(
             } else {
                 addresses
             };
+            let restricted = crate::restricted::carries_all(&rule.spec.deny_destinations);
             for address in addresses {
+                if restricted && crate::restricted::reserved(address.ip()) {
+                    last = Some(anyhow::Error::from(FirewallDenied(format!(
+                        "egress proxy {server}: reserved destination {address}"
+                    ))));
+                    continue;
+                }
                 let route = rule.routes.reserve(inlet, address)?;
                 match network::connect_tcp(
                     rule.spec.outbound_bind.as_ref(),
@@ -5021,7 +5050,11 @@ async fn udp_target(
     session: &Live,
 ) -> Result<UdpTarget> {
     let deadline = Instant::now() + Duration::from_millis(rule.spec.connect_timeout_ms);
-    if let (Some(tunnel), Some(server)) = (&rule.spec.reverse_tunnel, &rule.reverse) {
+    if let Some(tunnel) = &rule.spec.reverse_tunnel {
+        let server = rule
+            .reverse
+            .as_ref()
+            .context("reverse tunnel server unavailable")?;
         let guard = rule
             .target_guard(0)
             .context("the tunnel's target has no free session")?;
@@ -5040,8 +5073,7 @@ async fn udp_target(
         });
     }
     let mut last = None;
-    // A target the server's outbound set refused; recorded once if no
-    // target is reached.
+    // Keep the first policy refusal only if no target is reached.
     let mut refused = None;
     let order = rule.order(info.source, inlet);
     if order.is_empty() {
@@ -5055,8 +5087,8 @@ async fn udp_target(
         let addresses = match timeout_at(deadline, resolve_destination(rule, &target)).await {
             Ok(Ok(a)) => a,
             Ok(Err(error)) => {
-                if let Some(denied) = error.downcast_ref::<FirewallDenied>() {
-                    refused.get_or_insert_with(|| denied.0.clone());
+                if let Some(reason) = target_block(&error) {
+                    refused.get_or_insert_with(|| (reason, error.to_string()));
                 }
                 last = Some(error.to_string());
                 continue;
@@ -5102,12 +5134,12 @@ async fn udp_target(
             }
         }
     }
-    if let Some(detail) = refused {
+    if let Some((reason, detail)) = refused {
         stats.blocks.record(
             &rule.key,
             session.protocol(),
             session.client().ip(),
-            Reason::Firewall,
+            reason,
             || detail,
         );
     }
@@ -5344,6 +5376,68 @@ mod tests {
                 .unwrap()
                 .local_addr()
                 .unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_missing_reverse_server_never_falls_back_to_direct_tcp_or_udp() {
+            let temp = tempfile::tempdir().unwrap();
+            let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+            let trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let spec: Rule = serde_json::from_value(json!({"id":"rt-test","tenant_id":"t","owner_id":"o",
+                "name":"test","listen":free(),"protocol":"both","targets":[{"address":trap.local_addr().unwrap()}],
+                "meter_epoch":"e","max_connections":16,"udp_max_sessions":16,"idle_timeout_secs":60})).unwrap();
+            let tls = PreparedTls::load(&spec, None).unwrap();
+            let mut rule = RuntimeRule::new(
+                spec,
+                None,
+                tls,
+                Arc::new(TargetResolver::new(None, engine.firewall.clone()).unwrap()),
+                engine.routes.clone(),
+                RuleResources {
+                    reverse: engine.reverse.clone(),
+                    gateway_auth: None,
+                    gateway_upstream: None,
+                    mptcp: engine.stats.mptcp.clone(),
+                    node_rate: engine.node_rate.clone(),
+                    user_limit: None,
+                    salts: None,
+                    firewall: engine.firewall.clone(),
+                    gate: engine.gate,
+                    ssh: None,
+                },
+            );
+            rule.spec.reverse_tunnel = Some("missing".into());
+            let info = ConnectionInfo {
+                source: free(),
+                destination: rule.spec.listen,
+            };
+            let mut inlet = ListenerKey {
+                address: rule.spec.listen,
+                tcp: true,
+            };
+            let err = try_target(
+                &rule,
+                0,
+                info,
+                inlet,
+                &engine.stats,
+                Instant::now() + Duration::from_secs(1),
+                &engine.tasks,
+            )
+            .await
+            .err()
+            .unwrap();
+            assert_eq!(err.1, "reverse tunnel server unavailable");
+            inlet.tcp = false;
+            let live = engine
+                .stats
+                .sessions
+                .track(&rule.key, "udp", true, info.source, false);
+            let err = udp_target(&rule, info, inlet, &engine.stats, &live)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(err.to_string(), "reverse tunnel server unavailable");
         }
 
         /// Q6 guard (a): every known production construction path gets the

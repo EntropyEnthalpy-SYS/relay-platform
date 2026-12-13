@@ -270,7 +270,10 @@ struct Upstream {
 }
 impl Upstream {
     async fn start(target: SocketAddr) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::at(target, "127.0.0.1:0").await
+    }
+    async fn at(target: SocketAddr, bind: &str) -> Self {
+        let listener = TcpListener::bind(bind).await.unwrap();
         let address = listener.local_addr().unwrap();
         let asked = Arc::new(Mutex::new(vec![]));
         let rejected_logins = Arc::new(AtomicUsize::new(0));
@@ -944,14 +947,73 @@ async fn destination_rules_refuse_before_the_upstream_is_used() {
     assert!(from_upstream(&target.peers()));
 }
 
-/// Q6 behind an upstream proxy (§8.4, the second place the gate applies):
-/// the production agent, a SOCKS5 rule allowed private destinations, its
-/// upstream on loopback. A loopback address, written plainly or
-/// IPv4-mapped, is refused before the upstream is asked, and the refusals
-/// are recorded as `destination_denied`; the loopback upstream still works.
-/// Names are not part of this: with private destinations allowed and no list
-/// deciding otherwise, a name goes to the upstream unresolved (as since
-/// 0.149.0), so Q6 never sees its addresses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tenant_upstream_is_checked_after_resolution() {
+    let panel = Panel::new().await;
+    let (node, _agents) = panel.server("edge").await;
+    let ops = panel
+        .store
+        .create_user(
+            &panel.admin,
+            "default",
+            "ops",
+            PASSWORD,
+            relay_platform::store::Role::TenantAdmin,
+        )
+        .unwrap();
+    let upstream = Upstream::start(free_address()).await;
+    let mut proxy = socks_rule("tenant", &[upstream.address]);
+    proxy.owner_id = ops.id;
+    proxy.egress_proxy.as_mut().unwrap().servers =
+        vec![format!("localhost:{}", upstream.address.port())];
+    panel.api.apply(&node, &[&proxy]).await;
+    let (_, status) =
+        socks5_connect(proxy.listen, Ask::Address("192.0.2.1:443".parse().unwrap())).await;
+    assert_ne!(status, 0);
+    panel
+        .api
+        .until("proxy refusal", || async {
+            let records = panel
+                .api
+                .get(&format!("/nodes/{node}/blocks?rule_id=tenant"))
+                .await;
+            records["blocks"][0]["detail"]
+                .as_str()
+                .is_some_and(|d| d.contains("reserved destination"))
+        })
+        .await;
+    assert!(upstream.asked().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires isolated 10.255.77.1 and 10.255.77.2 loopback aliases"]
+async fn tenant_destination_ports_do_not_apply_to_the_proxy() {
+    let panel = Panel::new().await;
+    let (node, _agents) = panel.server("edge").await;
+    let ops = panel
+        .store
+        .create_user(
+            &panel.admin,
+            "default",
+            "ops",
+            PASSWORD,
+            relay_platform::store::Role::TenantAdmin,
+        )
+        .unwrap();
+    let target = TcpListener::bind("10.255.77.2:443").await.unwrap();
+    let destination = target.local_addr().unwrap();
+    let upstream = Upstream::at(destination, "10.255.77.1:1080").await;
+    let mut proxy = socks_rule("tenant", &[upstream.address]);
+    proxy.owner_id = ops.id;
+    proxy.allow_destination_ports = vec!["80".into(), "443".into()];
+    panel.api.apply(&node, &[&proxy]).await;
+    let (_client, status) = socks5_connect(proxy.listen, Ask::Address(destination)).await;
+    assert_eq!(status, 0);
+    assert_eq!(upstream.asked()[0].1, Asked::Address(destination));
+}
+
+/// An administrator can still use a local upstream. Without a destination
+/// list, the upstream resolves names when private destinations are allowed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn q6_refuses_loopback_before_the_upstream_is_asked() {
     upstream_gate(Panel::new().await, false).await;

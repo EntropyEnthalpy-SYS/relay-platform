@@ -888,7 +888,7 @@ python3 scripts/relay_deploy.py start --role controller
 The new password is written to `/var/lib/relay-platform/controller/admin-password.secret` and is never printed. The command refuses to run while the panel is running, and it signs that user out everywhere and revokes their API tokens.
 
 **Sign-in says "too many login attempts".**
-Wait five minutes. The limit is 30 attempts per 5 minutes per visitor. Behind Caddy or nginx on the same server, the panel tells visitors apart by the `X-Forwarded-For` header the web server adds.
+Wait five minutes. The limit is 30 attempts per 5 minutes per visitor. Behind Caddy or nginx the panel uses the last visitor address in `X-Forwarded-For` only from a [trusted proxy](DEPLOYMENT_GUIDE_EN.md). Otherwise all visitors behind that proxy share the limit.
 
 **Can I move a server's identity to a new machine?**
 Use **Node identity** to revoke the old identity and issue a replacement token, then start a new agent with the same node ID in an empty state directory. Never run two copies of the same identity at once.

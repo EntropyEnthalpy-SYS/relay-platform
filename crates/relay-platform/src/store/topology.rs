@@ -203,7 +203,7 @@ pub(super) fn prepare(
     actor: &Actor,
     batch: ConfigBatch,
 ) -> Result<BatchResult> {
-    prepare_with(conn, clocks, actor, batch, &Restorable::new())
+    prepare_with(conn, clocks, actor, batch, &Restorable::new(), None)
 }
 /// [`prepare`], letting the rules of `restorable` be enabled again without
 /// the stop barrier's idle check (see [`retirement_barrier`]).
@@ -213,6 +213,7 @@ pub(super) fn prepare_with(
     actor: &Actor,
     batch: ConfigBatch,
     restorable: &Restorable,
+    restore: Option<chains::Restore>,
 ) -> Result<BatchResult> {
     if !actor.may_write() {
         return reject(403, "read-only role cannot publish configuration");
@@ -224,6 +225,7 @@ pub(super) fn prepare_with(
     let mut seen = BTreeSet::new();
     let mut configs = Vec::new();
     let mut changes = Vec::new();
+    let mut notices = Vec::new();
     for update in batch.updates {
         if !seen.insert(update.node_id.clone()) {
             return reject(400, "duplicate node in configuration batch");
@@ -253,6 +255,15 @@ pub(super) fn prepare_with(
         federation::merge(conn, &config.node_id, &tenant, &mut config.rules)?;
         reverse_tunnels::merge(conn, &config.node_id, &mut config.rules)?;
         ssh_inbounds::merge(conn, &mut config, &tenant)?;
+        // Only skip public tunnel rules after reverse_tunnels::merge has
+        // rejected forged references and verified the rendered rules.
+        notices.extend(restricted_destinations::merge(
+            conn,
+            actor,
+            old,
+            &mut config.rules,
+            restore.as_ref(),
+        )?);
         config.validate().map_err(bad_input)?;
         // The agent would refuse it and keep running the old configuration.
         if let Some((name, address)) = kind_change(conn, old, &config)? {
@@ -339,7 +350,11 @@ pub(super) fn prepare_with(
         configs.push(config);
     }
     topology::validate(&current.into_values().collect::<Vec<_>>()).map_err(bad_input)?;
-    Ok(BatchResult { configs, changes })
+    Ok(BatchResult {
+        configs,
+        changes,
+        notices,
+    })
 }
 /// Publishes `batch` inside `tx`; the caller commits and wakes agent watches.
 pub(super) fn publish_in(
@@ -348,7 +363,7 @@ pub(super) fn publish_in(
     actor: &Actor,
     batch: ConfigBatch,
 ) -> Result<BatchResult> {
-    publish_in_with(tx, clocks, actor, batch, &Restorable::new())
+    publish_in_with(tx, clocks, actor, batch, &Restorable::new(), None)
 }
 /// [`publish_in`] with the exemption of [`prepare_with`].
 pub(super) fn publish_in_with(
@@ -357,8 +372,9 @@ pub(super) fn publish_in_with(
     actor: &Actor,
     batch: ConfigBatch,
     restorable: &Restorable,
+    restore: Option<chains::Restore>,
 ) -> Result<BatchResult> {
-    let result = prepare_with(tx, clocks, actor, batch, restorable)?;
+    let result = prepare_with(tx, clocks, actor, batch, restorable, restore)?;
     for config in &result.configs {
         ssh_inbounds::ensure_keys(tx, config)?;
         for rule in &config.rules {
@@ -447,6 +463,7 @@ impl Store {
             return Ok(BatchResult {
                 configs: vec![],
                 changes: vec![],
+                notices: vec![],
             });
         }
         // Publishing rechecks each expected revision under its own lock.
@@ -468,8 +485,10 @@ impl Store {
             .map(|node| all[node["id"].as_str().unwrap()].clone())
             .collect();
         let graph = topology::validate(&configs)?;
+        let panel_destinations =
+            restricted_destinations::panel_destinations(&conn, actor, &configs)?;
         Ok(
-            serde_json::json!({"nodes":nodes,"configs":configs,"graph":graph,"activation":"asynchronous-per-node"}),
+            serde_json::json!({"nodes":nodes,"configs":configs,"graph":graph,"panel_destinations":panel_destinations,"activation":"asynchronous-per-node"}),
         )
     }
     pub fn set_config(
@@ -694,7 +713,7 @@ mod restore_exemption_tests {
                     rate_limits: None,
                 }],
             };
-            match prepare_with(&conn, &mut clocks, actor, batch, restorable) {
+            match prepare_with(&conn, &mut clocks, actor, batch, restorable, None) {
                 Ok(_) => Ok(()),
                 Err(error) => {
                     let rejection = error.downcast_ref::<Rejection>().unwrap();

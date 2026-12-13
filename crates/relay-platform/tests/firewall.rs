@@ -1503,7 +1503,7 @@ async fn tenants_never_see_or_use_another_tenants_sets() {
     assert_eq!(code, 403);
     // Beta's rule cannot use Alpha's set: it does not exist for Beta.
     let owner = beta.get("/session").await;
-    let mut rule = forward("beta-rule", "127.0.0.1:9".parse().unwrap());
+    let mut rule = forward("beta-rule", "192.0.2.1:9".parse().unwrap());
     rule.tenant_id = tenants[1].clone();
     rule.owner_id = owner["id"].as_str().unwrap().to_owned();
     rule.firewall_inbound_set = Some(alpha_set.clone());

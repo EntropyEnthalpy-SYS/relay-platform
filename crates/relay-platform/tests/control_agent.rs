@@ -678,6 +678,7 @@ async fn rejected_config_keeps_the_running_user_share_on_a_managed_agent() {
     let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     r.id = "replacement".into();
     r.owner_id = other.id;
+    r.targets[0].address = "192.0.2.1:80".into();
     r.listen = blocker.local_addr().unwrap();
     control.set_config(&admin, &node.id, 1, vec![r]).unwrap();
     let until = Instant::now() + Duration::from_secs(5);
@@ -2274,10 +2275,20 @@ async fn http_two_factor_login_and_scoped_api_tokens() {
 
 #[tokio::test]
 async fn login_limit_counts_each_visitor_behind_a_local_proxy() {
+    for trusted in [false, true] {
+        check_login_limit(trusted).await;
+    }
+}
+
+async fn check_login_limit(trusted: bool) {
     let temp = tempfile::tempdir().unwrap();
     let db = Store::open(&temp.path().join("control.db")).unwrap();
     db.bootstrap(PASSWORD).unwrap();
-    let s = server(db, "127.0.0.1:0".parse().unwrap()).await;
+    let mut state = AppState::new(db);
+    if trusted {
+        state = state.with_trusted_proxies(vec!["127.0.0.1".parse().unwrap()]);
+    }
+    let s = server_with_router(api::router(state), "127.0.0.1:0".parse().unwrap()).await;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let url = format!("http://{}/api/v1/auth/login", s.address);
     // A reverse proxy on this host appends the visitor's address to X-Forwarded-For.
@@ -2294,8 +2305,11 @@ async fn login_limit_counts_each_visitor_behind_a_local_proxy() {
     assert_eq!(attempt("198.51.100.7", PASSWORD).await, 429);
     // Entries before the proxy's own are the client's claims and change nothing.
     assert_eq!(attempt("198.51.100.8, 198.51.100.7", PASSWORD).await, 429);
-    // Another visitor behind the same proxy is not locked out.
-    assert_eq!(attempt("198.51.100.8", PASSWORD).await, 200);
+    // Only a trusted proxy can identify a different visitor.
+    assert_eq!(
+        attempt("198.51.100.8", PASSWORD).await,
+        if trusted { 200 } else { 429 }
+    );
     stop_server(s).await;
 }
 

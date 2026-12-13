@@ -12,7 +12,7 @@ struct Host {
     generation: u64,
 }
 
-fn key(node: &str, rule: &str) -> String {
+pub(super) fn key(node: &str, rule: &str) -> String {
     format!("ssh_host_key:{node}:{rule}")
 }
 

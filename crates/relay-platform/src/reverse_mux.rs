@@ -1709,12 +1709,13 @@ async fn client_read_loop_with(
         match frame {
             Ok(Some((OPEN, id, payload))) => {
                 // The command-line client compares the whole payload, as before.
-                let (udp, flow_control, target, udp_mode) = match &targets {
+                let (udp, flow_control, target, udp_mode, restricted) = match &targets {
                     ClientTargets::Fixed { tcp, udp } => (
                         payload == UDP_FEATURE,
                         payload == FLOW_CONTROL_V1,
                         tcp.clone(),
                         udp.clone(),
+                        false,
                     ),
                     ClientTargets::Managed { routes, .. } => match managed::route(routes, &payload)
                     {
@@ -1751,7 +1752,7 @@ async fn client_read_loop_with(
                         inbox,
                         writer.clone(),
                         udp_sessions.clone(),
-                        firewall.clone(),
+                        firewall.clone().map(|f| (f, restricted)),
                     ));
                     continue;
                 }
@@ -1776,7 +1777,7 @@ async fn client_read_loop_with(
                 tokio::spawn(async move {
                     let connect = async {
                         match &firewall {
-                            Some(firewall) => managed::connect(firewall, &target).await,
+                            Some(firewall) => managed::connect(firewall, &target, restricted).await,
                             None => TcpStream::connect(&target)
                                 .await
                                 .map_err(managed::Unreached::Failed),
@@ -1889,12 +1890,12 @@ async fn client_udp_worker(
     inbox: UdpInbox,
     writer: Writer,
     sessions: UdpSessions,
-    firewall: Option<Arc<crate::firewall::Runtime>>,
+    firewall: Option<(Arc<crate::firewall::Runtime>, bool)>,
 ) {
     let result = tokio::select! {
         biased;
         _ = inbox.cancel.cancelled() => Ok(()),
-        result = client_udp_session(id, mode, receiver, &writer, firewall.as_deref()) => result,
+        result = client_udp_session(id, mode, receiver, &writer, firewall) => result,
     };
     if let Err(error) = result {
         tracing::debug!(%error, id, "reverse mux UDP association failed");
@@ -1923,7 +1924,7 @@ async fn client_udp_session(
     mode: Option<UdpMode>,
     receiver: mpsc::Receiver<Vec<u8>>,
     writer: &Writer,
-    firewall: Option<&crate::firewall::Runtime>,
+    firewall: Option<(Arc<crate::firewall::Runtime>, bool)>,
 ) -> Result<()> {
     let mode = mode.context("UDP mode is not enabled on this client")?;
     let socket = tokio::time::timeout(CONNECT_TIMEOUT, async {
@@ -1932,13 +1933,15 @@ async fn client_udp_session(
             // an IPv6 socket. A managed tunnel's target is held to this
             // server's outbound firewall set first.
             let addresses: Vec<SocketAddr> = match firewall {
-                Some(firewall) => match managed::permitted(firewall, target).await {
-                    Ok(addresses) => addresses,
-                    Err(managed::Unreached::Refused(detail)) => {
-                        return Ok(Err(managed::Refused(detail)));
+                Some((firewall, restricted)) => {
+                    match managed::permitted(&firewall, target, restricted).await {
+                        Ok(addresses) => addresses,
+                        Err(managed::Unreached::Refused(detail)) => {
+                            return Ok(Err(managed::Refused(detail)));
+                        }
+                        Err(managed::Unreached::Failed(error)) => return Err(error),
                     }
-                    Err(managed::Unreached::Failed(error)) => return Err(error),
-                },
+                }
                 None => tokio::net::lookup_host(target.as_str()).await?.collect(),
             };
             let address = addresses

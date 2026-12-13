@@ -349,6 +349,7 @@ fn managed_keys_are_stable_private_and_only_delivered_to_capable_agents() {
         private
     );
     let conn = rusqlite::Connection::open(temp.path().join("agent.db")).unwrap();
+    assert!(db.rule_notices(&user, id).unwrap().is_empty());
     assert_eq!(
         conn.execute("DELETE FROM metadata WHERE key=?1", [&key])
             .unwrap(),
@@ -362,6 +363,10 @@ fn managed_keys_are_stable_private_and_only_delivered_to_capable_agents() {
             .contains("ssh_host_key_missing")
     };
     assert!(missing());
+    assert_eq!(
+        serde_json::to_value(db.rule_notices(&user, id).unwrap()).unwrap(),
+        serde_json::json!([{"rule_id":"ssh","kind":"ssh_host_key_missing","facts":{}}])
+    );
     let err = db
         .reconcile(
             id,
@@ -377,6 +382,7 @@ fn managed_keys_are_stable_private_and_only_delivered_to_capable_agents() {
     assert!(sync(false).is_none());
     publish(4, rule).unwrap();
     assert!(!missing());
+    assert!(db.rule_notices(&user, id).unwrap().is_empty());
     assert_ne!(
         rotated["fingerprint"],
         db.ssh_host(&admin, id, "ssh", false).unwrap()["fingerprint"]
