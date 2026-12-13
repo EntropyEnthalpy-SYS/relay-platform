@@ -7,6 +7,39 @@ use std::net::Ipv6Addr;
 pub struct KeyRequest {
     pub generation: String,
     pub prepare: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<Grant>,
+}
+
+pub const LEASE_SECONDS: u64 = 60;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    pub revision: u64,
+    pub config_revision: u64,
+    pub firewall_hash: String,
+    pub settings: Settings,
+    pub peers: Vec<Peer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Peer {
+    pub public_key: String,
+    pub ipv4: Ipv4Addr,
+    pub ipv6: Ipv6Addr,
+    pub rule: crate::model::Rule,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UdpStatus {
+    pub applied: Option<u64>,
+    pub refused: u64,
+    pub memory_refused: u64,
+    #[serde(default)]
+    pub queue_drops: u64,
+    pub reserved_bytes: u64,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,12 +47,19 @@ pub struct KeyReport {
     pub generation: String,
     pub public_key: String,
     pub prepared: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp: Option<UdpStatus>,
 }
 
 impl KeyReport {
     pub(super) fn within_limits(&self) -> bool {
         self.generation.len() <= 64
             && self.public_key.len() <= 44
+            && self
+                .udp
+                .as_ref()
+                .and_then(|s| s.error.as_ref())
+                .is_none_or(|e| e.len() <= 256)
             && self
                 .prepared
                 .as_ref()
@@ -38,7 +78,7 @@ pub(crate) fn valid_public(text: &str) -> bool {
     bytes.iter().rev().lt(prime.iter().rev()) && x25519_dalek::x25519([42; 32], bytes) != [0; 32]
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub endpoint: IpAddr,
@@ -81,6 +121,10 @@ pub struct Device {
 pub struct Exit {
     pub node_id: String,
     pub revision: u64,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub draining_until_ms: i64,
     pub settings: Settings,
     pub keys: KeyRequest,
     pub public_key: Option<String>,
@@ -91,6 +135,7 @@ pub struct Exit {
 pub struct Status {
     pub exit: Exit,
     pub key_confirmed: bool,
+    pub udp: Option<UdpStatus>,
     pub prepared_public_key: Option<String>,
     pub enabled: bool,
 }

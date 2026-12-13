@@ -35,6 +35,20 @@ unshare -Urn python3 tools/hardening/wireguard-egress.py
 
 The script requires an empty network namespace. It places the kernel client and echo target in two additional namespaces. The target addresses exist only on this isolated link. It checks source addresses and payloads for TCP and UDP over both IP families, resets the kernel peer ten times, then drops all outer traffic for 30 seconds and tests recovery without touching the peers. The private key goes to `wg` over stdin. The fixture does not test a production listener or measure throughput.
 
+## Managed WireGuard exit
+
+Use the same prerequisites as the prototype, plus `ss` and `taskset`. Set `OLD155` to the original 0.155.0 executable. The release tests start a controller and an enrolled agent in the isolated namespace. The client uses kernel WireGuard. No test listener replaces the production exit.
+
+```sh
+cargo build --locked --release --bin relay
+export OLD155
+for mode in policy quota budget rate rekey restart rollback outage memory up1 down1 up8 down8; do
+  unshare -Urn python3 tools/hardening/wireguard-managed.py target/release/relay "$mode" || exit 1
+done
+```
+
+`policy` checks both IP families, the ledger, forbidden destinations with live receivers, server firewall changes and revocation. `rollback` generates pending traffic before restarting the controller on the old version. `outage` drops traffic for 30 seconds, then suspends only the controller past lease expiry. Neither it nor `restart` resets the client peer. `memory` needs a file descriptor limit above 2,500. Benchmarks pin the agent to CPUs 4–7 and use a shared 1 Gbit/s netem queue with 7 ms one-way delay. After 5 seconds of warmup, measure received payload for 60 seconds. `MEASURE_SECONDS` overrides the sample length for diagnostics. Client retransmits measure only the client TCP sender, not the exit's inner download stream.
+
 ## SSH throughput
 
 Use a release binary. The following compares plain TCP and OpenSSH `-L` with each allowed cipher. The second and third runs add 7 ms in each direction on the client leg only. The last run shares one SSH connection across four independent transfers. Keep the `tc` commands inside `unshare` so they cannot affect the host.

@@ -43,8 +43,7 @@ pub(crate) use paths::Identity as PathIdentity;
 mod rate;
 mod ssh;
 mod uot;
-#[cfg(test)]
-mod wireguard_egress;
+pub(crate) mod wireguard_egress;
 use rate::{Limiter, Limits, Pace};
 
 const BUFFER_SIZE: usize = 64 * 1024;

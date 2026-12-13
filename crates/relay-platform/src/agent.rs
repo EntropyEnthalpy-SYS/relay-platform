@@ -528,6 +528,7 @@ async fn run_agent(
     )?;
     // Reported only to a controller that sent a desired state.
     let mut overlay_report: Option<crate::wireguard::Report> = None;
+    let mut exit = crate::engine::wireguard_egress::Exit::new(engine.clone())?;
     let mut tunnels = reverse_tunnel::Tunnels::new(
         &store,
         engine.reverse_tunnels().clone(),
@@ -748,6 +749,15 @@ async fn run_agent(
                     stats.mptcp_paths = mptcp_report.clone();
                     stats.authoritative_dns = dns_reporting.then(|| dns.report());
                     stats.wireguard = overlay_report.clone();
+                    if let Some(report) =
+                        stats.wireguard.as_mut().and_then(|w| w.egress_v1.as_mut())
+                    {
+                        let mut current = exit.status();
+                        if current.error.is_none() {
+                            current.error = report.udp.take().and_then(|s| s.error);
+                        }
+                        report.udp = Some(current);
+                    }
                     stats.reverse_tunnel = tunnel_reporting.then(|| tunnels.report());
                     stats.rate_limits = rate_reporting.then(|| engine.rate_limit_report());
                     stats.speed_test = speed_reporting.then(|| speed_tests.report());
@@ -817,6 +827,7 @@ async fn run_agent(
                         );
                     }
                     refused_reports = controller_instance.clone().map(|run| (run, again));
+                    exit.stop().await?;
                     engine.set_paths(&path_identity, &[]).await?;
                     reports_off = true;
                 }
@@ -839,6 +850,21 @@ async fn run_agent(
                 Ok(response) if response.status().is_success() => {
                     match bounded_json::<SyncResponse>(response).await {
                         Ok(synced) => {
+                            let exit_request =
+                                synced.wireguard.as_ref().and_then(|w| w.egress_v1.as_ref());
+                            let grant = exit_request.and_then(|r| r.grant.as_ref());
+                            if synced.config.is_some()
+                                || synced.firewall.is_none()
+                                || synced.user_rates.is_none()
+                                || synced.budget.is_none()
+                            {
+                                exit.stop().await?;
+                            } else {
+                                exit.retire_changed(grant).await?;
+                            }
+                            let dependencies = synced.user_rates.is_some()
+                                && synced.budget.is_some()
+                                && synced.firewall.is_some();
                             // Taken with this sync, or another run: start over.
                             if optional
                                 || refused_reports
@@ -1023,6 +1049,38 @@ async fn run_agent(
                                     "share update deferred: configuration activation is pending"
                                 );
                             }
+                            if let Some(report) =
+                                overlay_report.as_mut().and_then(|w| w.egress_v1.as_mut())
+                            {
+                                let previous = exit.status().applied;
+                                let mut error = None;
+                                if let Some(request) = exit_request.filter(|r| r.grant.is_some())
+                                    && dependencies
+                                    && active
+                                    && apply_error.is_none()
+                                    && firewall_error.is_none()
+                                    && !resume_pending
+                                {
+                                    if let Err(cause) =
+                                        overlay.apply_exit(&store, &mut exit, request, sent).await
+                                    {
+                                        exit.stop().await?;
+                                        tracing::warn!(%cause,"WireGuard exit not applied");
+                                        error = Some(
+                                            "exit unavailable: check endpoint, port and policy"
+                                                .to_string(),
+                                        );
+                                    }
+                                } else {
+                                    exit.stop().await?;
+                                }
+                                let mut status = exit.status();
+                                status.error = error;
+                                receipt_due |= previous != status.applied;
+                                report.udp = Some(status);
+                            } else {
+                                exit.stop().await?;
+                            }
                             // Saved as they would be restored, so the steady
                             // movement of shares above the fallback writes nothing.
                             let restored: Vec<UserShare> = engine
@@ -1071,6 +1129,7 @@ async fn run_agent(
                             connection_failed = false;
                         }
                         Err(error) => {
+                            exit.stop().await?;
                             if !connection_failed {
                                 tracing::warn!(%error, "incomplete or invalid controller response; retaining local configuration");
                             }
@@ -1152,6 +1211,7 @@ async fn run_agent(
         result=forwarding=>result,
         _=watcher=>unreachable!("configuration watch never returns"),
     };
+    exit.stop().await?;
     engine.shutdown().await?;
     if resume_pending {
         tracing::warn!(

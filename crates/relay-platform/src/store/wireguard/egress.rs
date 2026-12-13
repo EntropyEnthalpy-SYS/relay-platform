@@ -20,7 +20,8 @@ fn authorize(conn: &Connection, actor: &Actor) -> Result<()> {
 pub(crate) fn desired(
     tx: &Transaction<'_>,
     node: &str,
-    report: Option<&KeyReport>,
+    stats: &EngineStats,
+    ready: Option<(u64, &str)>,
 ) -> Result<Option<KeyRequest>> {
     if !features::enabled(tx, SWITCH)? {
         return Ok(None);
@@ -28,6 +29,7 @@ pub(crate) fn desired(
     let Some(mut exit) = read::<Exit>(tx, "egress", node)? else {
         return Ok(None);
     };
+    let report = stats.wireguard.as_ref().and_then(|w| w.egress_v1.as_ref());
     // Pin the first authenticated report. A replacement agent must not silently
     // change the key clients use, even if it inherited the node identity.
     if exit.public_key.is_none()
@@ -42,7 +44,126 @@ pub(crate) fn desired(
         exit.public_key = Some(report.public_key.clone());
         write(tx, "egress", node, &exit)?;
     }
+    // A stale or incompatible policy stops only the exit, never ordinary sync.
+    exit.keys.grant = None;
+    if exit.enabled
+        && let Some((revision, hash)) = ready
+        && let Some(r) = report
+        && r.udp.is_some()
+        && r.generation == exit.keys.generation
+        && Some(&r.public_key) == exit.public_key.as_ref()
+        && stats.rate_limits.is_some()
+        && stats
+            .firewall
+            .as_ref()
+            .is_some_and(|f| f.error.is_none() && f.applied_hash.as_deref() == Some(hash))
+        && let Ok(grant) = grant(tx, &exit, revision, hash)
+        && !grant.peers.is_empty()
+    {
+        exit.keys.grant = Some(grant);
+    }
     Ok(Some(exit.keys))
+}
+
+pub(crate) fn configured(conn: &Connection, node: &str) -> Result<Option<Exit>> {
+    read(conn, "egress", node)
+}
+
+pub(crate) fn disable_all(tx: &Transaction<'_>) -> Result<()> {
+    for mut exit in all::<Exit>(tx, "egress")?.into_iter().filter(|e| e.enabled) {
+        exit.enabled = false;
+        exit.revision += 1;
+        exit.draining_until_ms = now_ms() + LEASE_SECONDS as i64 * 1000;
+        write(tx, "egress", &exit.node_id, &exit)?;
+    }
+    Ok(())
+}
+
+fn grant(conn: &Connection, exit: &Exit, config_revision: u64, hash: &str) -> Result<Grant> {
+    let node = &exit.node_id;
+    settings(conn, node, &exit.settings)?;
+    ensure!(
+        node_profiles::read(conn, node)?
+            .settings
+            .lifecycle(now_ms())
+            == crate::node::NodeLifecycle::Active,
+        "inactive exit node"
+    );
+    let policy = firewall_sets::policy(conn, node)?;
+    if let Some(id) = &policy.server_outbound {
+        let set = policy
+            .sets
+            .iter()
+            .find(|s| &s.id == id)
+            .context("missing outbound firewall")?;
+        ensure!(
+            set.rules
+                .iter()
+                .flat_map(|r| &r.matches.destinations)
+                .all(|d| d.parse::<IpAddr>().is_ok() || d.parse::<ipnet::IpNet>().is_ok()),
+            "exit requires IP-only firewall destinations"
+        );
+    }
+    let mut denied: Vec<String> = restricted::RESTRICTED
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    denied.push(exit.settings.endpoint.to_string());
+    if let Some(config) = reverse_tunnels::current_config(conn, node)? {
+        for ip in config
+            .rules
+            .iter()
+            .flat_map(restricted_destinations::listening_ips)
+        {
+            let ip = ip.to_string();
+            if !denied.contains(&ip) {
+                denied.push(ip);
+            }
+        }
+    }
+    let mut peers = vec![];
+    for d in exit.devices.iter().filter(|d| d.enabled) {
+        let tenant: Option<String> = conn.query_row(
+            "SELECT b.tenant_id FROM rule_bindings b JOIN rule_epochs e ON e.rule_id=b.rule_id JOIN users u ON u.id=b.owner_id AND u.tenant_id=b.tenant_id JOIN nodes n ON n.id=b.node_id AND n.tenant_id=b.tenant_id WHERE b.node_id=?1 AND b.rule_id=?2 AND b.owner_id=?3 AND e.meter_epoch=?4 AND u.disabled=0",
+            params![node,d.id,d.owner_id,d.meter_epoch], |r| r.get(0)).optional()?;
+        let Some(tenant) = tenant else { continue };
+        let p = &d.policy;
+        if p.expires_at_ms.is_some_and(|t| t <= now_ms()) {
+            continue;
+        }
+        validate_policy(conn, &tenant, p)?;
+        let mut deny = p.deny_destinations.clone();
+        deny.extend_from_slice(&denied);
+        ensure!(deny.len() <= 256, "exit deny list exceeds capacity");
+        // This rule is a metering and policy identity only, never a NodeConfig listener.
+        let mut rule: Rule = serde_json::from_value(serde_json::json!({
+            "id":d.id,"owner_id":d.owner_id,"tenant_id":tenant,"meter_epoch":d.meter_epoch,
+            "name":"WireGuard","protocol":"both","targets":[],
+            "listen":std::net::SocketAddr::new(exit.settings.endpoint,exit.settings.udp_port),
+            "deny_destinations":deny,"allow_destinations":p.allow_destinations,
+            "allow_destination_ports":p.allow_destination_ports,"deny_destination_ports":p.deny_destination_ports,
+            "allow_sources":p.allow_sources,"deny_sources":p.deny_sources,
+            "firewall_inbound_set":p.firewall_inbound_set,"quota_bytes":p.quota_bytes,
+            "expires_at_ms":p.expires_at_ms,"rate_bytes_per_sec":p.rate_bytes_per_sec,"rate_limits":p.rate_limits
+        }))?;
+        if let Some(max) = p.max_connections {
+            rule.max_connections = max;
+        }
+        rule.budget_ids = budgets::bindings(conn, node, &rule)?;
+        peers.push(Peer {
+            public_key: d.public_key.clone(),
+            ipv4: d.ipv4,
+            ipv6: d.ipv6,
+            rule,
+        });
+    }
+    Ok(Grant {
+        revision: exit.revision,
+        config_revision,
+        firewall_hash: hash.into(),
+        settings: exit.settings.clone(),
+        peers,
+    })
 }
 
 fn settings(conn: &Connection, node: &str, s: &Settings) -> Result<()> {
@@ -155,15 +276,17 @@ impl Store {
                     && Some(&r.public_key) == exit.public_key.as_ref()
             });
         let key_confirmed = report.is_some();
+        let udp = report.as_ref().and_then(|r| r.udp.clone());
         let prepared_public_key = report
             .and_then(|r| r.prepared)
             .filter(|(id, k)| Some(id) == exit.keys.prepare.as_ref() && check_key(&exit, k).is_ok())
             .map(|(_, key)| key);
         Ok(Status {
+            enabled: exit.enabled,
             exit,
             key_confirmed,
             prepared_public_key,
-            enabled: false,
+            udp,
         })
     }
 
@@ -199,10 +322,13 @@ impl Store {
         let exit = Exit {
             node_id: node.clone(),
             revision: 1,
+            enabled: false,
+            draining_until_ms: 0,
             settings: input.settings,
             keys: KeyRequest {
                 generation: Uuid::new_v4().to_string(),
                 prepare: None,
+                grant: None,
             },
             public_key: None,
             devices: vec![],
@@ -232,9 +358,20 @@ impl Store {
         if exit.revision != revision {
             return reject(409, "exit changed; reload before editing");
         }
+        let was_enabled = exit.enabled;
         change(&tx, &tenant, &mut exit)?;
+        if was_enabled {
+            exit.draining_until_ms = now_ms() + LEASE_SECONDS as i64 * 1000;
+        }
         exit.revision += 1;
         write(&tx, "egress", node, &exit)?;
+        if exit.enabled {
+            let policy = firewall_sets::policy(&tx, node)?;
+            firewall_sets::check_size(&tx, node, &policy)?;
+            if grant(&tx, &exit, 0, &policy.hash()).is_err() {
+                return reject(409, "exit settings, owner or IP-only policy not ready");
+            }
+        }
         audit(&tx, &actor.id, action, node, "{}")?;
         let status = self.exit_status(&tx, exit)?;
         tx.commit()?;
@@ -253,10 +390,15 @@ impl Store {
             input.expected_revision,
             "wireguard.egress.update",
             |tx, _, exit| {
-                // This agent generation only prepares keys. Never infer data-plane
-                // support from an overlay report or even a confirmed exit key.
-                if input.enabled == Some(true) {
+                if input.enabled == Some(true)
+                    && (self.exit_status(tx, exit.clone())?.udp.is_none()
+                        || !firewall_sets::supported(tx, node)?
+                        || !rate_limits::supported(tx, node)?)
+                {
                     return reject(409, "agent has no managed UDP exit capability");
+                }
+                if let Some(enabled) = input.enabled {
+                    exit.enabled = enabled;
                 }
                 if let Some(s) = input.settings {
                     settings(tx, node, &s)?;
@@ -400,6 +542,7 @@ impl Store {
                     exit.keys = KeyRequest {
                         generation: id,
                         prepare: None,
+                        grant: None,
                     };
                     exit.public_key = Some(key);
                 } else {

@@ -44,6 +44,23 @@ impl Applier {
         })
     }
 
+    pub async fn apply_exit(
+        &self,
+        store: &Store,
+        exit: &mut crate::engine::wireguard_egress::Exit,
+        request: &wg::egress::KeyRequest,
+        sent: Instant,
+    ) -> Result<()> {
+        let grant = request.grant.as_ref().context("exit lease missing")?;
+        exit.apply(
+            grant,
+            egress::current(store, request)?,
+            sent,
+            &self.controller,
+        )
+        .await
+    }
+
     pub async fn reconcile(&mut self, store: &Store, desired: &Desired) -> Report {
         let due = self
             .last

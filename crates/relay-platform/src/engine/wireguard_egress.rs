@@ -1,5 +1,4 @@
-//! Test-only exit for tools/hardening/wireguard-egress.py. No production listener
-//! until the control plane, accounting and firewall are connected.
+//! IP validation and the in-memory link shared with the isolated kernel fixture.
 use crate::{
     destination_acl::DestinationPolicy, restricted, routing::local_ips, shadowsocks::DestGate,
 };
@@ -14,15 +13,23 @@ use smoltcp::{
 };
 use std::{
     collections::HashSet,
-    io::{ErrorKind, Read, Write},
-    net::{IpAddr, SocketAddr, TcpStream, UdpSocket},
+    net::{IpAddr, SocketAddr},
     time::Duration,
+};
+#[cfg(test)]
+use std::{
+    io::{ErrorKind, Read, Write},
+    net::{TcpStream, UdpSocket},
 };
 use x25519_dalek::{PublicKey, StaticSecret};
 
+mod runtime;
+pub(crate) use runtime::Exit;
+#[cfg(test)]
 mod window_tests;
 mod windows;
 
+#[cfg(test)]
 const MTU: usize = 1380;
 
 struct Peer {
@@ -45,8 +52,8 @@ impl Peer {
     }
 
     // Never feed unapproved packets to the stack, even if it has a matching socket.
-    fn inspect(&self, packet: &[u8]) -> Option<(IpProtocol, SocketAddr)> {
-        if packet.len() > MTU {
+    fn inspect(&self, packet: &[u8], mtu: usize) -> Option<(bool, SocketAddr, SocketAddr, bool)> {
+        if packet.len() > mtu {
             return None;
         }
         let (source, ip, protocol, payload): (IpAddr, IpAddr, _, _) = match packet.first()? >> 4 {
@@ -81,13 +88,17 @@ impl Peer {
             }
             _ => return None,
         };
-        let port = match protocol {
+        let (source_port, port, opens) = match protocol {
             IpProtocol::Tcp => {
                 let t = TcpPacket::new_checked(payload).ok()?;
                 if t.src_port() == 0 || !t.verify_checksum(&source.into(), &ip.into()) {
                     return None;
                 }
-                t.dst_port()
+                (
+                    t.src_port(),
+                    t.dst_port(),
+                    t.syn() && !t.ack() && !t.rst() && !t.fin(),
+                )
             }
             IpProtocol::Udp => {
                 let u = UdpPacket::new_checked(payload).ok()?;
@@ -98,12 +109,17 @@ impl Peer {
                 {
                     return None;
                 }
-                u.dst_port()
+                (u.src_port(), u.dst_port(), true)
             }
             _ => return None,
         };
         let target = SocketAddr::new(ip, port);
-        self.permits(source, target).then_some((protocol, target))
+        self.permits(source, target).then_some((
+            protocol == IpProtocol::Tcp,
+            SocketAddr::new(source, source_port),
+            target,
+            opens,
+        ))
     }
 }
 
@@ -146,6 +162,7 @@ fn peer_source_and_public_destination_are_both_required() {
 // Borrow one decrypted packet per poll. Return traffic must go to WireGuard,
 // never back into the receive queue as on a smoltcp loopback device.
 struct Link<'a> {
+    mtu: usize,
     input: Option<&'a [u8]>,
     output: Vec<Vec<u8>>,
 }
@@ -176,14 +193,15 @@ impl Device for Link<'_> {
     fn capabilities(&self) -> DeviceCapabilities {
         let mut caps = DeviceCapabilities::default();
         caps.medium = Medium::Ip;
-        caps.max_transmission_unit = MTU;
+        caps.max_transmission_unit = self.mtu;
         caps
     }
     fn receive(&mut self, _: Instant) -> Option<(Rx<'_>, Tx<'_>)> {
         Some((Rx(self.input.take()?), Tx(&mut self.output)))
     }
     fn transmit(&mut self, _: Instant) -> Option<Tx<'_>> {
-        Some(Tx(&mut self.output))
+        // Bound a single poll even if the peer advertises a multi-MiB window.
+        (self.output.len() < 16).then_some(Tx(&mut self.output))
     }
 }
 
@@ -220,6 +238,7 @@ fn kernel_peer() {
     let mut iface = Interface::new(
         config,
         &mut Link {
+            mtu: MTU,
             input: None,
             output: vec![],
         },
@@ -274,7 +293,7 @@ fn kernel_peer() {
                         }
                         TunnResult::WriteToTunnelV4(bytes, _)
                         | TunnResult::WriteToTunnelV6(bytes, _) => {
-                            if peer.inspect(bytes).is_some() {
+                            if peer.inspect(bytes, MTU).is_some() {
                                 endpoint = Some(addr);
                                 length = Some(bytes.len());
                             }
@@ -289,6 +308,7 @@ fn kernel_peer() {
         }
         let Some(addr) = endpoint else { continue };
         let mut link = Link {
+            mtu: MTU,
             input: length.map(|n| &plain[..n]),
             output: vec![],
         };

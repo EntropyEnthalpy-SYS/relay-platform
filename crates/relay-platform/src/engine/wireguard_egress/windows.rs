@@ -74,6 +74,7 @@ impl Windows {
     }
 }
 
+#[cfg(test)]
 #[test]
 fn replacement_peak_and_partial_admission_are_bounded() {
     let pool = Arc::new(Semaphore::new(4 * INITIAL));

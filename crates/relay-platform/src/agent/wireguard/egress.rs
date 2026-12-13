@@ -11,6 +11,12 @@ struct Keys {
     next: Option<(String, String)>,
 }
 
+pub(super) fn current(store: &Store, request: &KeyRequest) -> Result<x25519_dalek::StaticSecret> {
+    let keys: Keys = serde_json::from_str(&store.metadata(KEYS)?.context("missing exit key")?)?;
+    ensure!(keys.current.0 == request.generation, "exit key changed");
+    Ok(wg::decode_key(&keys.current.1)?.into())
+}
+
 pub(super) fn reconcile(store: &Store, request: &KeyRequest) -> Result<KeyReport> {
     let valid = |id: &str| uuid::Uuid::parse_str(id).is_ok();
     ensure!(
@@ -44,6 +50,7 @@ pub(super) fn reconcile(store: &Store, request: &KeyRequest) -> Result<KeyReport
     let report = KeyReport {
         generation: keys.current.0.clone(),
         public_key: wg::public_key(&keys.current.1)?,
+        udp: None,
         prepared: match &keys.next {
             Some((id, key)) if Some(id) == request.prepare.as_ref() => {
                 Some((id.clone(), wg::public_key(key)?))
@@ -66,6 +73,7 @@ fn prepared_key_survives_restart_and_only_activates_on_confirmation() {
     let mut request = KeyRequest {
         generation: uuid::Uuid::new_v4().to_string(),
         prepare: None,
+        grant: None,
     };
     let first = reconcile(&store, &request).unwrap();
     assert!(store.metadata(KEY).unwrap().is_none());
@@ -84,6 +92,7 @@ fn prepared_key_survives_restart_and_only_activates_on_confirmation() {
         &KeyRequest {
             generation,
             prepare: None,
+            grant: None,
         },
     )
     .unwrap();

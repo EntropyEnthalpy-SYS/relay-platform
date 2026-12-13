@@ -385,7 +385,7 @@ pub fn private_key() -> String {
     key[31] = (key[31] & 127) | 64;
     STANDARD.encode(key)
 }
-fn decode_key(text: &str) -> Result<[u8; 32]> {
+pub(crate) fn decode_key(text: &str) -> Result<[u8; 32]> {
     STANDARD
         .decode(text)
         .ok()

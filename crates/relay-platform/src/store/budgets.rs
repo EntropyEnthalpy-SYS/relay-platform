@@ -130,6 +130,17 @@ fn require_quiescent(conn: &Connection, scope: &BudgetScope, id: &str) -> Result
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (node, desired, applied, error) in nodes {
+        if let Some(exit) = wireguard::egress::configured(conn, &node)?
+            && exit.devices.iter().any(|d| {
+                (exit.enabled && d.enabled || exit.draining_until_ms > now_ms())
+                    && (!matches!(scope, BudgetScope::User) || d.owner_id == id)
+            })
+        {
+            return reject(
+                409,
+                "pause affected WireGuard devices and wait for their leases to expire",
+            );
+        }
         if desired != applied || error.is_some() {
             return reject(
                 409,
@@ -155,11 +166,12 @@ fn require_quiescent(conn: &Connection, scope: &BudgetScope, id: &str) -> Result
     Ok(())
 }
 pub(super) fn bindings(conn: &Connection, node: &str, rule: &Rule) -> Result<Vec<String>> {
+    owner_bindings(conn, node, &rule.tenant_id, &rule.owner_id)
+}
+fn owner_bindings(conn: &Connection, node: &str, tenant: &str, owner: &str) -> Result<Vec<String>> {
     let mut q=conn.prepare("SELECT id FROM budgets WHERE tenant_id=?1 AND ((scope='user' AND scope_id=?2) OR (scope='tenant' AND scope_id=?1) OR (scope='node' AND scope_id=?3)) ORDER BY id")?;
-    Ok(
-        q.query_map(params![rule.tenant_id, rule.owner_id, node], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?,
-    )
+    Ok(q.query_map(params![tenant, owner, node], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 impl Store {
     pub fn budgets(&self, actor: &Actor) -> Result<BudgetOverview> {
@@ -529,15 +541,20 @@ pub(super) fn exchange(
         });
     }
     let config:NodeConfig=serde_json::from_str(&tx.query_row("SELECT c.config_json FROM config_history c JOIN nodes n ON c.node_id=n.id AND c.revision=n.desired_revision WHERE n.id=?1",[node],|r|r.get::<_,String>(0))?)?;
-    let active: HashSet<_> = config
+    let mut active: HashSet<_> = config
         .rules
         .iter()
         .filter(|r| r.enabled)
-        .flat_map(|r| r.budget_ids.iter())
+        .flat_map(|r| r.budget_ids.iter().cloned())
         .collect();
     let tenant: String = tx.query_row("SELECT tenant_id FROM nodes WHERE id=?1", [node], |r| {
         r.get(0)
     })?;
+    if let Some(exit) = wireguard::egress::configured(tx, node)?.filter(|e| e.enabled) {
+        for device in exit.devices.iter().filter(|d| d.enabled) {
+            active.extend(owner_bindings(tx, node, &tenant, &device.owner_id)?);
+        }
+    }
     let mut seen = HashSet::new();
     for request in exchange.requests {
         if request.minimum_bytes > 65536

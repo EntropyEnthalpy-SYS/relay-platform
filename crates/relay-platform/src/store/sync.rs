@@ -346,11 +346,9 @@ fn apply_sync(
     wireguard.egress_v1 = super::wireguard::egress::desired(
         tx,
         node,
-        request
-            .stats
-            .wireguard
-            .as_ref()
-            .and_then(|report| report.egress_v1.as_ref()),
+        &request.stats,
+        (budget.is_some() && request.apply_error.is_none() && request.applied_revision == desired)
+            .then_some((desired, &firewall.hash)),
     )?;
     let mptcp_paths = if super::features::enabled(tx, "mptcp-paths")? {
         super::node_profiles::read(tx, node)?

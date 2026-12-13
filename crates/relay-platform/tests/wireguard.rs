@@ -128,6 +128,7 @@ fn exit_keys_are_independent_of_overlay_support_and_rotation_requires_a_fresh_re
             generation,
             public_key: public_key.clone(),
             prepared: None,
+            udp: None,
         }),
         ..Default::default()
     };
@@ -172,6 +173,7 @@ fn exit_keys_are_independent_of_overlay_support_and_rotation_requires_a_fresh_re
         generation: id,
         public_key: next,
         prepared: None,
+        udp: None,
     });
     sync(&db, &node, &ledger, Some(agent.clone()));
     assert!(db.wireguard_exit(&admin, &node).unwrap().key_confirmed);

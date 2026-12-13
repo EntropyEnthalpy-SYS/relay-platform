@@ -45,6 +45,7 @@ fn segment(offset: i32, ack: Option<TcpSeqNumber>, data: &[u8]) -> Vec<u8> {
 #[test]
 fn resize_keeps_wrapped_and_out_of_order_data_and_rejects_invalid_segments() {
     let mut link = Link {
+        mtu: MTU,
         input: None,
         output: vec![],
     };
@@ -64,6 +65,7 @@ fn resize_keeps_wrapped_and_out_of_order_data_and_rejects_invalid_segments() {
     let handle = sockets.add(socket);
     let mut poll = |sockets: &mut SocketSet<'_>, input: &[u8]| {
         let mut link = Link {
+            mtu: MTU,
             input: Some(input),
             output: vec![],
         };

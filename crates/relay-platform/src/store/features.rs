@@ -144,6 +144,9 @@ impl Store {
                 );
             }
         }
+        if !on && id == "wireguard-egress" {
+            wireguard::egress::disable_all(&tx)?;
+        }
         tx.execute(
             "INSERT INTO metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![key(id), if on { "on" } else { "off" }],
