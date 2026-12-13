@@ -43,6 +43,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### smoltcp 0.14.0 and managed 0.8.0 (0BSD)
 
+Relay modifies smoltcp's TCP socket and ring buffer for live resizing. See `third_party/smoltcp/window.patch` and the original `LICENSE-0BSD.txt`. The managed library is unchanged.
+
 ```text
 Copyright (C) smoltcp contributors
 Copyright (C) 2017 whitequark@whitequark.org

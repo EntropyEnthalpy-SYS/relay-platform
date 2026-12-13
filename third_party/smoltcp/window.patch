@@ -1,0 +1,95 @@
+--- a/src/storage/ring_buffer.rs
++++ b/src/storage/ring_buffer.rs
+@@ -45,6 +45,23 @@
+         }
+     }
+ 
++    // Relay: preserve the entire receive window, including out-of-order bytes
++    // the assembler has not yet committed to `length`.
++    #[cfg(feature = "alloc")]
++    pub(crate) fn resize(&mut self, mut storage: alloc::vec::Vec<T>)
++    where
++        T: Copy,
++    {
++        let len = self.capacity().min(storage.len());
++        debug_assert!(self.length <= len);
++        let (head, tail) = self.storage.split_at(self.read_at);
++        let first = tail.len().min(len);
++        storage[..first].copy_from_slice(&tail[..first]);
++        storage[first..len].copy_from_slice(&head[..len - first]);
++        self.storage = storage.into();
++        self.read_at = 0;
++    }
++
+     /// Clear the ring buffer.
+     pub fn clear(&mut self) {
+         self.read_at = 0;
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -1217,6 +1217,54 @@
+         !self.tx_buffer.is_full()
+     }
+ 
++    /// Relay: negotiate scaling for future growth before receiving the SYN.
++    /// Returns false if already connected or the requested scale is unusable.
++    #[cfg(feature = "alloc")]
++    #[must_use]
++    pub fn set_receive_ceiling(&mut self, bytes: usize) -> bool {
++        if self.state != State::Listen || bytes < self.recv_capacity() || bytes > 1 << 30 {
++            return false;
++        }
++        let shift = (usize::BITS - bytes.leading_zeros()).saturating_sub(16).min(14) as u8;
++        if self.recv_capacity() >> shift == 0 {
++            return false;
++        }
++        self.remote_win_shift = shift;
++        true
++    }
++
++    /// Relay: never discard holes or retract credit already given to the sender.
++    /// Returns false without changing the socket if a shrink must wait.
++    #[cfg(feature = "alloc")]
++    #[must_use]
++    pub fn resize_recv_buffer(&mut self, storage: alloc::vec::Vec<u8>) -> bool {
++        let len = storage.len();
++        if len > 1 << 30 || len >> self.remote_win_shift == 0 || len < self.rx_buffer.len() {
++            return false;
++        }
++        if len < self.recv_capacity() {
++            let credit = (self.remote_last_win as usize) << self.remote_win_shift;
++            if !self.assembler.is_empty()
++                || self.remote_last_ack.is_some_and(|ack| ack + credit > self.remote_seq_no + len)
++            {
++                return false;
++            }
++        }
++        self.rx_buffer.resize(storage);
++        true
++    }
++
++    /// Relay: retain unsent and unacknowledged bytes across storage changes.
++    #[cfg(feature = "alloc")]
++    #[must_use]
++    pub fn resize_send_buffer(&mut self, storage: alloc::vec::Vec<u8>) -> bool {
++        if storage.is_empty() || storage.len() < self.tx_buffer.len() || storage.len() > 1 << 30 {
++            return false;
++        }
++        self.tx_buffer.resize(storage);
++        true
++    }
++
+     /// Return the maximum number of bytes inside the recv buffer.
+     #[inline]
+     pub fn recv_capacity(&self) -> usize {
+@@ -1705,7 +1753,10 @@
+ 
+         let window_start = self.remote_seq_no + self.rx_buffer.len();
+         let window_end = if let Some(last_ack) = self.remote_last_ack {
+-            last_ack + ((self.remote_last_win as usize) << self.remote_win_shift)
++            // Relay: the SYN window is unscaled, even if we negotiated a large
++            // shift for later growth. Never reassemble beyond actual storage.
++            (last_ack + ((self.remote_last_win as usize) << self.remote_win_shift))
++                .min(self.remote_seq_no + self.rx_buffer.capacity())
+         } else {
+             window_start
+         };

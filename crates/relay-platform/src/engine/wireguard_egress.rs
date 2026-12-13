@@ -20,6 +20,9 @@ use std::{
 };
 use x25519_dalek::{PublicKey, StaticSecret};
 
+mod window_tests;
+mod windows;
+
 const MTU: usize = 1380;
 
 struct Peer {
@@ -228,20 +231,21 @@ fn kernel_peer() {
         }
     });
     let mut sockets = SocketSet::new(vec![]);
+    let pool = std::sync::Arc::new(tokio::sync::Semaphore::new(16 << 20));
     let mut flows = targets.map(|ip| {
         let target = SocketAddr::new(ip, 17421);
         let buffer =
             || udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 4], vec![0; MTU * 4]);
         let mut datagrams = udp::Socket::new(buffer(), buffer());
         datagrams.bind(target).unwrap();
-        let buffer = || tcp::SocketBuffer::new(vec![0; 65536]);
-        let stream = tcp::Socket::new(buffer(), buffer());
+        let (stream, windows) = windows::Windows::open(&pool).unwrap();
         (
             target,
             sockets.add(datagrams),
             sockets.add(stream),
             None::<TcpStream>,
             false,
+            windows,
         )
     });
     println!(
@@ -262,6 +266,9 @@ fn kernel_peer() {
                 loop {
                     match tunnel.decapsulate(Some(addr.ip()), input, &mut plain) {
                         TunnResult::WriteToNetwork(bytes) => {
+                            if bytes.starts_with(&3_u32.to_le_bytes()) {
+                                eprintln!("WireGuard cookie challenge at {:?}", start.elapsed());
+                            }
                             outer.send_to(bytes, addr).unwrap();
                             input = &[];
                         }
@@ -285,16 +292,18 @@ fn kernel_peer() {
             input: length.map(|n| &plain[..n]),
             output: vec![],
         };
-        for (target, _, handle, upstream, write_closed) in &mut flows {
+        for (target, _, handle, upstream, write_closed, windows) in &mut flows {
             let tcp = sockets.get_mut::<tcp::Socket>(*handle);
             if !tcp.is_open() {
                 *upstream = None;
                 *write_closed = false;
+                windows.idle(tcp);
                 tcp.listen(*target).unwrap();
+                assert!(tcp.set_receive_ceiling(windows::MAX));
             }
         }
         iface.poll(Instant::now(), &mut link, &mut sockets);
-        for (target, datagrams, handle, upstream, write_closed) in &mut flows {
+        for (target, datagrams, handle, upstream, write_closed, windows) in &mut flows {
             let udp = sockets.get_mut::<udp::Socket>(*datagrams);
             if let Ok((bytes, meta)) = udp.recv() {
                 let out = UdpSocket::bind(if target.is_ipv4() {
@@ -317,17 +326,17 @@ fn kernel_peer() {
                     stream.set_nonblocking(true).unwrap();
                     stream
                 });
-                tcp.recv(|data| {
-                    (
-                        match out.write(data) {
+                let received = tcp
+                    .recv(|data| {
+                        let n = match out.write(data) {
                             Ok(n) => n,
                             Err(e) if e.kind() == ErrorKind::WouldBlock => 0,
                             Err(e) => panic!("{e}"),
-                        },
-                        (),
-                    )
-                })
-                .unwrap();
+                        };
+                        (n, n)
+                    })
+                    .unwrap();
+                windows.received(tcp, received);
             }
             if !tcp.may_recv()
                 && tcp.may_send()
@@ -340,15 +349,17 @@ fn kernel_peer() {
             if let Some(out) = upstream
                 && tcp.can_send()
             {
-                let eof = tcp
+                let sent = tcp
                     .send(|buf| match out.read(buf) {
-                        Ok(n) => (n, n == 0),
-                        Err(e) if e.kind() == ErrorKind::WouldBlock => (0, false),
+                        Ok(n) => (n, Some(n)),
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => (0, None),
                         Err(e) => panic!("{e}"),
                     })
                     .unwrap();
-                if eof {
-                    tcp.close();
+                match sent {
+                    Some(0) => tcp.close(),
+                    Some(n) => windows.sent(tcp, n),
+                    None => (),
                 }
             }
         }

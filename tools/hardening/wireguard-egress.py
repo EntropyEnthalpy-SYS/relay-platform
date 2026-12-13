@@ -42,10 +42,14 @@ def echo(listener, expected):
         return count
 
 
-def exchange(pool, listener, expected):
+def exchange(pool, listener, expected, *, handshake=False):
+    # On handshake bursts BoringTun sends a cookie challenge. Linux waits
+    # about five seconds to retry. Keep the data-only deadline unchanged.
+    timeout = 8 if handshake else 4
+    listener.settimeout(timeout + 1)
     result = pool.submit(echo, listener, expected)
     with socket.socket(listener.family, listener.type) as client:
-        client.settimeout(4)
+        client.settimeout(timeout)
         client.connect(listener.getsockname())
         if listener.type == socket.SOCK_DGRAM:
             data = os.urandom(1231)
@@ -94,7 +98,6 @@ def main(stack):
                                  (socket.AF_INET6, '2600:1234::2', '2600:1234::1')]:
         for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
             sock = stack.enter_context(socket.socket(family, kind))
-            sock.settimeout(5)
             sock.bind((dest, 17421))
             if kind == socket.SOCK_STREAM:
                 sock.listen()
@@ -113,8 +116,8 @@ def main(stack):
             assert not run('wg show wg0 peers')
         start = monotonic()
         run(f'wg set wg0 peer {node} endpoint {endpoint} allowed-ips 0.0.0.0/0,::/0')
-        for listener, source in listeners:
-            exchange(pool, listener, source)
+        for index, (listener, source) in enumerate(listeners):
+            exchange(pool, listener, source, handshake=index == 0)
         assert int(run('wg show wg0 latest-handshakes').split()[1]) > 0
         print(f'round={attempt} IPv4+IPv6 TCP+UDP ok elapsed_ms={(monotonic()-start)*1000:.1f}')
 

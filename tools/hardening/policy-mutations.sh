@@ -7,7 +7,7 @@ mutate() {
     name=$1 suite=$2 filter=$3 file=$4 edit=$5
     dir=$base/$name
     mkdir -p "$dir/third_party"
-    cp -r third_party/russh "$dir/third_party/"
+    cp -r third_party/russh third_party/smoltcp "$dir/third_party/"
     cp -r Cargo.toml Cargo.lock crates web clippy.toml "$dir/"
     src=$dir/crates/relay-platform/src
     sed -i "$edit" "$src/$file.rs"

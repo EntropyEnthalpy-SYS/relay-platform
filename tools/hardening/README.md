@@ -24,6 +24,8 @@ unshare -Urn sh -ec 'ip link set lo up; python3 tools/hardening/inc1a-probe.py -
 
 ## WireGuard exit prototype
 
+`scripts/verify.sh` also runs `sh tools/hardening/check-smoltcp.sh` to reconstruct the [local smoltcp source](../../third_party/smoltcp/README.md) from the pinned crate and compare every file. The `wireguard_egress` tests cover TCP reassembly across resizing and the peak allocation budget, including the temporary overlap of both buffers.
+
 Linux only, with kernel WireGuard, `wg`, `ip`, `tc` (netem), util-linux and Python 3.12 or newer. Build once before going offline. Run from the repository root:
 
 ```sh
