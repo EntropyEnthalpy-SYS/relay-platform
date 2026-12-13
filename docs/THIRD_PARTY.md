@@ -29,7 +29,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | base64 | 0.23.1 | MIT OR Apache-2.0 | [Source](https://github.com/marshallpierce/rust-base64) |
 | base64ct | 1.8.3 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | bcrypt-pbkdf | 0.11.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/password-hashes) |
-| bindgen | 0.72.1 | BSD-3-Clause | [Source](https://github.com/rust-lang/rust-bindgen) |
+| bindgen | 0.73.2 | BSD-3-Clause | [Source](https://github.com/rust-lang/rust-bindgen) |
 | bitflags | 1.3.2 | MIT/Apache-2.0 | [Source](https://github.com/bitflags/bitflags) |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | [Source](https://github.com/bitflags/bitflags) |
 | blake2 | 0.10.6 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/hashes) |
@@ -82,7 +82,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | ctr | 0.10.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/block-modes) |
 | ctutils | 0.4.8 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/utils) |
 | curve25519-dalek | 4.1.3 | BSD-3-Clause | [Source](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) |
-| curve25519-dalek | 5.0.0 | BSD-3-Clause | [Source](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) |
+| curve25519-dalek | 5.1.0 | BSD-3-Clause | [Source](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) |
 | curve25519-dalek-derive | 0.1.1 | MIT/Apache-2.0 | [Source](https://github.com/dalek-cryptography/curve25519-dalek) |
 | data-encoding | 2.11.1 | MIT | [Source](https://github.com/ia0/data-encoding) |
 | defmt | 1.2.0 | MIT OR Apache-2.0 | [Source](https://github.com/knurling-rs/defmt) |
@@ -94,12 +94,12 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | digest | 0.10.7 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
 | digest | 0.11.3 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
 | displaydoc | 0.2.7 | MIT OR Apache-2.0 | [Source](https://github.com/yaahc/displaydoc) |
-| ecdsa | 0.17.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/signatures) |
+| ecdsa | 0.17.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/signatures) |
 | ed25519 | 3.0.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/signatures) |
 | ed25519-dalek | 3.0.0 | BSD-3-Clause | [Source](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek) |
 | either | 1.19.0 | MIT OR Apache-2.0 | [Source](https://github.com/rayon-rs/either) |
 | elliptic-curve | 0.14.3 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/traits) |
-| email-encoding | 0.4.2 | MIT OR Apache-2.0 | [Source](https://github.com/lettre/email-encoding) |
+| email-encoding | 0.4.4 | MIT OR Apache-2.0 | [Source](https://github.com/lettre/email-encoding) |
 | email_address | 0.2.9 | MIT | [Source](https://github.com/johnstonskj/rust-email_address.git) |
 | enum_dispatch | 0.3.13 | MIT OR Apache-2.0 | [Source](https://gitlab.com/antonok/enum_dispatch) |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT | [Source](https://github.com/indexmap-rs/equivalent) |
@@ -113,7 +113,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | find-msvc-tools | 0.1.15 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/cc-rs) |
 | fnv | 1.0.7 | Apache-2.0 / MIT | [Source](https://github.com/servo/rust-fnv) |
 | foldhash | 0.2.0 | Zlib | [Source](https://github.com/orlp/foldhash) |
-| form_urlencoded | 1.2.2 | MIT OR Apache-2.0 | [Source](https://github.com/servo/rust-url) |
+| form_urlencoded | 1.2.3 | MIT OR Apache-2.0 | [Source](https://github.com/servo/rust-url) |
 | futures | 0.3.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/futures-rs) |
 | futures-channel | 0.3.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/futures-rs) |
 | futures-core | 0.3.34 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/futures-rs) |
@@ -175,7 +175,6 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | ipconfig | 0.3.4 | MIT/Apache-2.0 | [Source](https://github.com/liranringel/ipconfig) |
 | ipnet | 2.12.2 | MIT OR Apache-2.0 | [Source](https://github.com/krisprice/ipnet) |
 | is_terminal_polyfill | 1.70.2 | MIT OR Apache-2.0 | [Source](https://github.com/polyfill-rs/is_terminal_polyfill) |
-| itertools | 0.13.0 | MIT OR Apache-2.0 | [Source](https://github.com/rust-itertools/itertools) |
 | itoa | 1.0.18 | MIT OR Apache-2.0 | [Source](https://github.com/dtolnay/itoa) |
 | jni | 0.22.4 | MIT OR Apache-2.0 | [Source](https://github.com/jni-rs/jni-rs) |
 | jni-macros | 0.22.4 | MIT OR Apache-2.0 | [Source](https://github.com/jni-rs/jni-rs) |
@@ -185,10 +184,10 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | keccak | 0.2.2 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/sponges) |
 | kem | 0.3.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/traits) |
 | lazy_static | 1.5.1 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang-nursery/lazy-static.rs) |
-| lettre | 0.11.23 | MIT | [Source](https://github.com/lettre/lettre) |
+| lettre | 0.11.26 | MIT | [Source](https://github.com/lettre/lettre) |
 | libc | 0.2.191 | MIT OR Apache-2.0 | [Source](https://github.com/rust-lang/libc) |
 | libloading | 0.8.9 | ISC | [Source](https://github.com/nagisa/rust_libloading/) |
-| libsqlite3-sys | 0.38.2 | MIT | [Source](https://github.com/rusqlite/rusqlite) |
+| libsqlite3-sys | 0.39.1 | MIT | [Source](https://github.com/rusqlite/rusqlite) |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Source](https://github.com/sunfishcode/linux-raw-sys) |
 | litemap | 0.8.3 | Unicode-3.0 | [Source](https://github.com/unicode-org/icu4x) |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 | [Source](https://github.com/Amanieu/parking_lot) |
@@ -220,7 +219,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | opaque-debug | 0.3.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/utils) |
 | p256 | 0.14.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/elliptic-curves) |
 | p384 | 0.14.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/elliptic-curves) |
-| p521 | 0.14.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/elliptic-curves) |
+| p521 | 0.14.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/elliptic-curves) |
 | pageant | 0.2.5 | Apache-2.0 | [Source](https://github.com/warp-tech/russh) |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 | [Source](https://github.com/Amanieu/parking_lot) |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | [Source](https://github.com/Amanieu/parking_lot) |
@@ -230,7 +229,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | pem-rfc7468 | 1.0.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | [Source](https://github.com/servo/rust-url/) |
 | phc | 0.6.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
-| pin-project-lite | 0.2.17 | Apache-2.0 OR MIT | [Source](https://github.com/taiki-e/pin-project-lite) |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | [Source](https://github.com/taiki-e/pin-project-lite) |
 | pkcs1 | 0.8.0-rc.4 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | pkcs5 | 0.8.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | pkcs8 | 0.11.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
@@ -268,13 +267,13 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | ring | 0.17.14 | Apache-2.0 AND ISC | [Source](https://github.com/briansmith/ring) |
 | rsa | 0.10.0-rc.18 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/RSA) |
 | rsqlite-vfs | 0.1.1 | MIT | [Source](https://crates.io/crates/rsqlite-vfs/0.1.1) |
-| rusqlite | 0.40.2 | MIT | [Source](https://github.com/rusqlite/rusqlite) |
+| rusqlite | 0.41.1 | MIT | [Source](https://github.com/rusqlite/rusqlite) |
 | russh | 0.65.1 | Apache-2.0 | [Source](https://github.com/warp-tech/russh) |
 | russh-cryptovec | 0.62.0 | Apache-2.0 | [Source](https://github.com/warp-tech/russh) |
 | russh-util | 0.52.0 | Apache-2.0 | [Source](https://github.com/warp-tech/russh) |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT | [Source](https://github.com/rust-lang/rustc-hash) |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | [Source](https://github.com/djc/rustc-version-rs) |
-| rustix | 1.1.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Source](https://github.com/bytecodealliance/rustix) |
+| rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Source](https://github.com/bytecodealliance/rustix) |
 | rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT | [Source](https://github.com/rustls/rustls) |
 | rustls-pki-types | 1.15.1 | MIT OR Apache-2.0 | [Source](https://github.com/rustls/pki-types) |
 | rustls-webpki | 0.103.16 | ISC | [Source](https://github.com/rustls/webpki) |
@@ -286,10 +285,10 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | scrypt | 0.12.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/password-hashes) |
 | sec1 | 0.8.1 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/formats) |
 | semver | 1.0.28 | MIT OR Apache-2.0 | [Source](https://github.com/dtolnay/semver) |
-| serde | 1.0.229 | MIT OR Apache-2.0 | [Source](https://github.com/serde-rs/serde) |
-| serde_core | 1.0.229 | MIT OR Apache-2.0 | [Source](https://github.com/serde-rs/serde) |
-| serde_derive | 1.0.229 | MIT OR Apache-2.0 | [Source](https://github.com/serde-rs/serde) |
-| serde_json | 1.0.154 | MIT OR Apache-2.0 | [Source](https://github.com/serde-rs/json) |
+| serde | 1.0.230 | MIT OR Apache-2.0 | [Source](https://github.com/serde-rs/serde) |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 | [Source](https://github.com/serde-rs/serde) |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 | [Source](https://github.com/serde-rs/serde) |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 | [Source](https://github.com/serde-rs/json) |
 | serde_path_to_error | 0.1.20 | MIT OR Apache-2.0 | [Source](https://github.com/dtolnay/path-to-error) |
 | serde_urlencoded | 0.7.1 | MIT/Apache-2.0 | [Source](https://github.com/nox/serde_urlencoded) |
 | serde_yaml | 0.9.34+deprecated | MIT OR Apache-2.0 | [Source](https://github.com/dtolnay/serde-yaml) |
@@ -300,7 +299,6 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | sha3 | 0.12.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/hashes) |
 | shake | 0.1.0 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/XOFs) |
 | sharded-slab | 0.1.7 | MIT | [Source](https://github.com/hawkw/sharded-slab) |
-| shlex | 1.3.0 | MIT OR Apache-2.0 | [Source](https://github.com/comex/rust-shlex) |
 | shlex | 2.0.1 | MIT OR Apache-2.0 | [Source](https://github.com/comex/rust-shlex) |
 | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 | [Source](https://github.com/vorner/signal-hook) |
 | signature | 3.0.0 | Apache-2.0 OR MIT | [Source](https://github.com/RustCrypto/traits) |
@@ -354,7 +352,7 @@ Generated from the locked Cargo resolution by `scripts/generate_sbom.py`. Includ
 | universal-hash | 0.6.1 | MIT OR Apache-2.0 | [Source](https://github.com/RustCrypto/traits) |
 | unsafe-libyaml | 0.2.11 | MIT | [Source](https://github.com/dtolnay/unsafe-libyaml) |
 | untrusted | 0.9.0 | ISC | [Source](https://github.com/briansmith/untrusted) |
-| url | 2.5.8 | MIT OR Apache-2.0 | [Source](https://github.com/servo/rust-url) |
+| url | 2.5.9 | MIT OR Apache-2.0 | [Source](https://github.com/servo/rust-url) |
 | utf8_iter | 1.0.4 | Apache-2.0 OR MIT | [Source](https://github.com/hsivonen/utf8_iter) |
 | utf8parse | 0.2.2 | Apache-2.0 OR MIT | [Source](https://github.com/alacritty/vte) |
 | uuid | 1.29.0 | Apache-2.0 OR MIT | [Source](https://github.com/uuid-rs/uuid) |

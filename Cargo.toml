@@ -8,7 +8,7 @@ russh = { path = "third_party/russh/russh-0.65.1" }
 smoltcp = { path = "third_party/smoltcp/smoltcp-0.14.0" }
 
 [workspace.package]
-version = "0.155.0"
+version = "0.156.0"
 edition = "2024"
 rust-version = "1.91"
 publish = false
