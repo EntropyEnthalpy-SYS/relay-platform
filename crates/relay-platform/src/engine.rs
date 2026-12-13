@@ -1903,6 +1903,7 @@ pub struct Engine {
     gateway_metrics: crate::gateway::Metrics,
     health_runtimes: StdMutex<Vec<Arc<RuntimeRule>>>,
     probe_slots: Arc<Semaphore>,
+    path_idle: Arc<Semaphore>,
     store: Store,
     tls_directory: Option<PathBuf>,
     meter: Meter,
@@ -1980,6 +1981,7 @@ impl Engine {
             gateway_metrics: Arc::new(StdMutex::new(Default::default())),
             health_runtimes: StdMutex::new(vec![]),
             probe_slots: Arc::new(Semaphore::new(health::MAX_CONCURRENT)),
+            path_idle: Arc::new(Semaphore::new(512)),
             tls_directory,
             meter: Meter::new(store.clone()),
             store,
@@ -4259,15 +4261,19 @@ async fn tcp_session(
     }
     let routing = rule.paths.lock().unwrap().clone();
     if let Some(routing) = routing {
-        let pair = timeout_at(
-            handshake_deadline,
-            routing.connect(&rule, client, session, &tasks),
-        )
-        .await??;
-        let Some((client, target)) = pair else {
-            return Ok(());
+        let forward = async {
+            let Some((client, target)) = routing.connect(&rule, client, session, &tasks).await?
+            else {
+                return Ok(());
+            };
+            settled.store(true, Ordering::Relaxed);
+            relay_tcp(client, target, rule, meter, stats, session).await
         };
-        return relay_tcp(client, target, rule, meter, stats, session).await;
+        return tokio::select! {
+            biased;
+            _ = routing.stop.cancelled() => Ok(()),
+            result = forward => result,
+        };
     }
     let client = if let Some(spec) = &rule.spec.inbound_websocket {
         // A connection that joins a multipath session hands its stream to

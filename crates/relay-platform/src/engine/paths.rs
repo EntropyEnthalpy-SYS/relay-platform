@@ -4,8 +4,19 @@ use super::*;
 use crate::chain::paths::{MAX_PATHS, Plan, Report, Sample, Segment, Status};
 use crate::health::paths::Selector;
 use tokio_rustls::rustls::pki_types::ServerName;
+mod pool;
+#[cfg(test)]
+mod tests;
+use pool::Pool;
 mod tls;
 pub(crate) use tls::Identity;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    Business,
+    Probe,
+    NewlySelected,
+}
 
 pub(super) struct Routing {
     plan: Plan,
@@ -13,7 +24,8 @@ pub(super) struct Routing {
     server: Option<tokio_rustls::TlsAcceptor>,
     selector: Arc<StdMutex<Selector>>,
     status: Arc<StdMutex<Status>>,
-    stop: CancellationToken,
+    pub(super) stop: CancellationToken,
+    pools: HashMap<usize, Arc<Pool>>,
 }
 
 pub(super) fn clear(rule: &RuntimeRule) {
@@ -46,7 +58,10 @@ impl Engine {
                 continue;
             };
             let previous = rule.paths.lock().unwrap().clone();
-            if previous.as_ref().is_some_and(|r| r.plan == *plan) {
+            if previous
+                .as_ref()
+                .is_some_and(|r| r.plan == *plan && r.identity.public() == identity.public())
+            {
                 continue;
             }
             clear(rule);
@@ -90,7 +105,30 @@ impl Engine {
                     .map(|s| &s.path)
                     .eq(plan.segments.iter().map(|s| &s.path))
             });
+            let mut pools = HashMap::new();
+            for segment in &plan.segments {
+                if let Some(peer) = &segment.successor
+                    && !peer.is_empty()
+                {
+                    ensure!(
+                        plan.segments
+                            .iter()
+                            .filter(|s| s.target == segment.target)
+                            .all(|s| s.successor == segment.successor),
+                        "inconsistent path peer"
+                    );
+                    pools.entry(segment.target).or_insert_with(|| {
+                        Arc::new(Pool::new(
+                            plan.segments
+                                .iter()
+                                .filter(|s| s.target == segment.target)
+                                .count(),
+                        ))
+                    });
+                }
+            }
             let routing = Arc::new(Routing {
+                pools,
                 plan: plan.clone(),
                 identity: identity.clone(),
                 server: if entry {
@@ -113,6 +151,14 @@ impl Engine {
                 stop: rule.cancel.child_token(),
             });
             *rule.paths.lock().unwrap() = Some(routing.clone());
+            for &index in routing.pools.keys() {
+                self.tasks.spawn(routing.clone().fill(
+                    rule.clone(),
+                    index,
+                    self.path_idle.clone(),
+                    self.tasks.clone(),
+                ));
+            }
             if entry {
                 self.tasks.spawn(routing.probe(
                     rule.clone(),
@@ -138,6 +184,7 @@ impl Routing {
             + Duration::from_millis(
                 (self.status.lock().unwrap().sampled_ms + 1000 - now_ms()).clamp(0, 1000) as u64,
             );
+        let mut newly_selected = None;
         loop {
             tokio::select! {biased; _=self.stop.cancelled()=>return, _=sleep_until(next)=>{}}
             let start = Instant::now();
@@ -149,7 +196,12 @@ impl Routing {
                     stats.active_probes.fetch_add(1, Ordering::Relaxed);
                     let _guard = ProbeGuard(stats.clone());
                     let began = Instant::now();
-                    let (_, hops_us) = self.dial(&rule, s, true, None, &tasks).await?;
+                    let purpose = if newly_selected.as_ref() == Some(&s.path) {
+                        Purpose::NewlySelected
+                    } else {
+                        Purpose::Probe
+                    };
+                    let (_, hops_us, _) = self.dial(&rule, s, purpose, None, &tasks).await?;
                     Ok::<_, anyhow::Error>(Sample {
                         total_us: began.elapsed().as_micros() as u64,
                         hops_us,
@@ -171,6 +223,11 @@ impl Routing {
                 .selected(start)
                 .map(|i| self.plan.segments[i].path.clone());
             let mut status = self.status.lock().unwrap();
+            newly_selected = if status.active != active {
+                active.clone()
+            } else {
+                None
+            };
             status.sampled_ms = now_ms();
             status.samples = self
                 .plan
@@ -200,17 +257,29 @@ impl Routing {
         session: &Live,
         tasks: &TaskTracker,
     ) -> Result<Option<(BoxStream, BoxStream)>> {
-        let (mut client, segment, probe) = if let Some(server) = &self.server {
-            let mut stream = server.accept(client).await?;
+        let setup = Duration::from_millis(rule.spec.connect_timeout_ms);
+        let (mut client, segment, purpose) = if let Some(server) = &self.server {
+            let mut stream = tokio::time::timeout(setup, server.accept(client)).await??;
             let mut header = [0u8; 68];
-            stream.read_exact(&mut header).await?;
+            if tokio::time::timeout(pool::IDLE + setup, stream.read(&mut header[..1])).await?? == 0
+            {
+                return Ok(None);
+            }
+            tokio::time::timeout(setup, stream.read_exact(&mut header[1..])).await??;
+            ensure!(rule.accepts(session.client()), "path admission expired");
             let peer = stream
                 .get_ref()
                 .1
                 .peer_certificates()
                 .and_then(|c| c.first())
                 .context("missing path identity")?;
-            ensure!(header[0] == 1 && header[1] <= 1, "unknown path protocol");
+            ensure!(header[0] == 2, "unknown path protocol");
+            let purpose = match header[1] {
+                0 => Purpose::Business,
+                1 => Purpose::Probe,
+                2 => Purpose::NewlySelected,
+                _ => bail!("unknown path purpose"),
+            };
             let segment = self
                 .plan
                 .segments
@@ -222,7 +291,7 @@ impl Routing {
                         && s.predecessor.as_deref() == Some(peer.as_ref())
                 })
                 .context("unapproved path")?;
-            (Box::new(stream) as BoxStream, segment, header[1] == 1)
+            (Box::new(stream) as BoxStream, segment, purpose)
         } else {
             let index = self
                 .selector
@@ -230,31 +299,41 @@ impl Routing {
                 .unwrap()
                 .selected(Instant::now())
                 .context("no healthy path")?;
-            (client, &self.plan.segments[index], false)
+            (client, &self.plan.segments[index], Purpose::Business)
         };
-        let (target, hops) = self
-            .dial(rule, segment, probe, Some(session), tasks)
-            .await?;
+        let deadline = Instant::now() + setup;
+        let (target, hops, warm) = timeout_at(
+            deadline,
+            self.dial(rule, segment, purpose, Some(session), tasks),
+        )
+        .await??;
         if self.server.is_some() {
-            let mut reply = Vec::with_capacity(hops.len() * 8);
+            let mut reply = Vec::with_capacity(1 + hops.len() * 8);
+            reply.push(u8::from(warm));
             for elapsed in hops {
                 reply.extend(elapsed.to_be_bytes());
             }
-            client.write_all(&reply).await?;
-            client.flush().await?;
+            timeout_at(deadline, client.write_all(&reply)).await??;
+            timeout_at(deadline, client.flush()).await??;
+        } else {
+            tracing::debug!(warm, "whole path connected");
         }
-        Ok((!probe).then_some((client, target)))
+        Ok((purpose == Purpose::Business).then_some((client, target)))
     }
 
     async fn dial(
         &self,
         rule: &RuntimeRule,
         s: &Segment,
-        probe: bool,
+        purpose: Purpose,
         session: Option<&Live>,
         tasks: &TaskTracker,
-    ) -> Result<(BoxStream, Vec<u64>)> {
+    ) -> Result<(BoxStream, Vec<u64>, bool)> {
         let began = Instant::now();
+        ensure!(
+            !self.stop.is_cancelled() && rule.spec.expires_at_ms.is_none_or(|t| t > now_ms()),
+            "path authorization expired"
+        );
         let guard = rule.target_guard(s.target).context("path at capacity")?;
         let target = &rule.spec.targets[s.target];
         if s.successor.as_ref().is_some_and(Vec::is_empty) {
@@ -273,36 +352,73 @@ impl Routing {
             address: rule.spec.listen,
             tcp: true,
         };
-        let mut opened = None;
+        let idle = self.pools.get(&s.target).and_then(|p| {
+            if purpose == Purpose::NewlySelected {
+                p.selected();
+            }
+            p.take(purpose != Purpose::Business, &addresses)
+        });
+        let warm = idle.is_some();
+        let (stream, address) = match idle {
+            Some((stream, address)) => (
+                transport::hold(stream, rule.routes.reserve(inlet, address)?),
+                address,
+            ),
+            None => self.open(rule, s, addresses, inlet, tasks).await?,
+        };
+        if let Some(session) = session {
+            session.set_target(s.target, target, Some(address));
+        }
+        let mut stream = transport::hold(stream, guard);
+        if s.remaining == 0 {
+            return Ok((stream, vec![began.elapsed().as_micros() as u64], true));
+        }
+        let mut hops = vec![0];
+        let mut header = [0u8; 68];
+        header[..4].copy_from_slice(&[2, purpose as u8, s.position + 1, s.remaining - 1]);
+        header[4..].copy_from_slice(s.path.as_bytes());
+        stream.write_all(&header).await?;
+        stream.flush().await?;
+        let downstream_warm = stream.read_u8().await? == 1;
+        for _ in 0..s.remaining {
+            hops.push(stream.read_u64().await?);
+        }
+        // A warm checkout takes microseconds. Attribute the round trip of
+        // the receipt to this edge, excluding time spent further downstream.
+        hops[0] = hops
+            .iter()
+            .skip(1)
+            .fold(began.elapsed().as_micros() as u64, |t, hop| {
+                t.saturating_sub(*hop)
+            });
+        Ok((stream, hops, warm && downstream_warm))
+    }
+
+    async fn open(
+        &self,
+        rule: &RuntimeRule,
+        s: &Segment,
+        addresses: Vec<SocketAddr>,
+        inlet: ListenerKey,
+        tasks: &TaskTracker,
+    ) -> Result<(BoxStream, SocketAddr)> {
         for address in addresses {
             if let Ok((stream, route)) =
                 open_tcp_target(rule, s.target, address, inlet, None, tasks).await
             {
-                if let Some(session) = session {
-                    session.set_target(s.target, target, Some(address));
-                }
-                opened = Some(transport::hold(stream, (guard, route)));
-                break;
+                let stream = transport::hold(stream, route);
+                let stream: BoxStream = match &s.successor {
+                    Some(peer) => Box::new(
+                        self.identity
+                            .client(peer.clone())?
+                            .connect(ServerName::try_from("relay.invalid")?, stream)
+                            .await?,
+                    ),
+                    None => stream,
+                };
+                return Ok((stream, address));
             }
         }
-        let stream = opened.context("path destination unavailable")?;
-        let Some(peer) = &s.successor else {
-            return Ok((stream, vec![began.elapsed().as_micros() as u64]));
-        };
-        let mut stream = self
-            .identity
-            .client(peer.clone())?
-            .connect(ServerName::try_from("relay.invalid")?, stream)
-            .await?;
-        let mut hops = vec![began.elapsed().as_micros() as u64];
-        let mut header = [0u8; 68];
-        header[..4].copy_from_slice(&[1, u8::from(probe), s.position + 1, s.remaining - 1]);
-        header[4..].copy_from_slice(s.path.as_bytes());
-        stream.write_all(&header).await?;
-        stream.flush().await?;
-        for _ in 0..s.remaining {
-            hops.push(stream.read_u64().await?);
-        }
-        Ok((Box::new(stream), hops))
+        bail!("path destination unavailable")
     }
 }
