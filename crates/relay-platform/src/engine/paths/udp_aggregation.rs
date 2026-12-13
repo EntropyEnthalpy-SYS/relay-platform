@@ -181,11 +181,7 @@ impl Running {
             .limits
             .iter()
             .map(|l| {
-                schedule::Lane::new(
-                    std::time::Instant::now(),
-                    if entry { l.up } else { l.down },
-                    NonZeroU64::new(12_500_000).unwrap(),
-                )
+                schedule::Lane::new(std::time::Instant::now(), if entry { l.up } else { l.down })
             })
             .collect();
         let (senders, receivers): (Vec<_>, Vec<_>) = self

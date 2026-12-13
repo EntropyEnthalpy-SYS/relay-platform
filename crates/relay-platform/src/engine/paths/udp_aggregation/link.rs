@@ -5,10 +5,34 @@ use super::*;
 use packets::{Frame, Kind, decode};
 use quinn::{RecvStream, SendStream};
 
+const REFRESH: u32 = 1;
+const SEND_BUFFER: usize = 64 * 1024;
+
+#[derive(Default)]
+struct Drift {
+    minimum: Option<Duration>,
+    consecutive: u8,
+}
+
+impl Drift {
+    fn observe(&mut self, rtt: Duration, idle: bool) -> bool {
+        let minimum = self.minimum.get_or_insert(rtt);
+        *minimum = (*minimum).min(rtt);
+        if idle && rtt >= (*minimum * 2).max(*minimum + Duration::from_millis(20)) {
+            self.consecutive = self.consecutive.saturating_add(1);
+        } else {
+            self.consecutive = 0;
+        }
+        self.consecutive >= 4
+    }
+}
+
 fn transport() -> Arc<TransportConfig> {
     let mut t = TransportConfig::default();
     t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()))
-        .datagram_send_buffer_size(64 * 1024)
+        // Submit packets individually, as the ordinary UDP forwarder does.
+        .enable_segmentation_offload(false)
+        .datagram_send_buffer_size(SEND_BUFFER)
         .datagram_receive_buffer_size(Some(256 * 1024))
         .max_concurrent_uni_streams(0u8.into())
         .max_concurrent_bidi_streams(64u8.into())
@@ -66,16 +90,25 @@ impl Hub {
 
     pub(super) async fn dial(self: Arc<Self>, index: usize) -> Result<()> {
         let s = &self.run.plan.route.segments[index];
+        let mut allowed = Instant::now();
+        let mut cooldown = Duration::from_secs(60);
         loop {
             if let Ok(Ok((conn, _route))) = timeout(Duration::from_secs(5), self.connect(s)).await {
-                let result = self.path(index, None, Some(conn.clone())).await;
+                let result = self.path(index, None, Some(conn.clone()), allowed).await;
+                if result.is_ok() {
+                    conn.close(REFRESH.into(), b"idle refresh");
+                    allowed = Instant::now() + cooldown;
+                    cooldown = (cooldown * 2).min(Duration::from_secs(900));
+                    tracing::debug!(index, "refreshing idle UDP path");
+                    continue;
+                }
                 self.links.lock().unwrap()[index] = None;
-                self.sample(index, None, None, 0);
                 conn.close(0u8.into(), b"retired");
                 if let Err(error) = result {
                     tracing::debug!(%error,"UDP route unavailable");
                 }
             }
+            self.sample(index, None, None, 0);
             sleep(Duration::from_millis(500)).await;
         }
     }
@@ -116,12 +149,24 @@ impl Hub {
                 let _slot = slot;
                 let (i, prev, next, _route) =
                     timeout(Duration::from_secs(5), hub.bind(incoming)).await??;
-                let result = hub.path(i, Some(prev.clone()), next).await;
+                let result = hub.path(i, Some(prev.clone()), next.clone(), Instant::now()).await;
+                let refreshing = matches!(prev.close_reason(), Some(quinn::ConnectionError::ApplicationClosed(ref c)) if c.error_code == quinn::VarInt::from(REFRESH));
+                if refreshing {
+                    if let Some(down) = next {
+                        down.close(REFRESH.into(), b"idle refresh");
+                    }
+                    // Preserve the last sample during reauthentication only.
+                    drop(_route);
+                    sleep(Duration::from_secs(5)).await;
+                }
                 prev.close(0u8.into(), b"retired");
                 let mut links = hub.links.lock().unwrap();
                 if links[i].as_ref().map(request) == Some(request(&prev)) {
                     links[i] = None;
                     hub.sample(i, None, None, 0);
+                }
+                if refreshing {
+                    return Ok(());
                 }
                 result
             });
@@ -172,14 +217,19 @@ impl Hub {
         let mut lanes = self.lanes.lock().unwrap();
         let rtt = lanes[i].probe(rtt);
         let mut samples = self.run.samples.lock().unwrap();
-        if let Some(c) = conn
-            && samples[i].sent > 0
-        {
-            let path = c.stats().path;
+        if let Some(c) = conn {
+            let stats = c.stats();
+            let path = stats.path;
             let rate =
                 path.cwnd.saturating_mul(1_000_000) / (path.rtt.as_micros() as u64).max(1000);
             if let Some(rate) = NonZeroU64::new(rate) {
-                lanes[i].delivery(samples[i].sent, rate);
+                lanes[i].delivery(
+                    std::time::Instant::now(),
+                    samples[i].sent,
+                    stats.udp_tx.bytes,
+                    rate,
+                    c.datagram_send_buffer_space() < SEND_BUFFER / 2,
+                );
             }
         }
         samples[i].max_frame = mtu;
@@ -202,8 +252,10 @@ impl Hub {
         i: usize,
         prev: Option<Connection>,
         next: Option<Connection>,
+        allowed: Instant,
     ) -> Result<()> {
         let entry = prev.is_none();
+        let mut drift = Drift::default();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut pending = None;
@@ -224,9 +276,10 @@ impl Hub {
                         let s=&self.run.plan.route.segments[i];
                         ensure!(timeout(Duration::from_millis(900),self.destination(s)).await??==down.remote_address(),"destination changed");
                         if entry {
+                            if pending.is_some() { drift.consecutive = 0; }
                             let id=rand::random();
                             pending=Some((id,Instant::now()));
-                            probe(down,Kind::Probe,id,65507)?;
+                            probe(down,Kind::Probe,id,65507,false)?;
                         }
                     }
                     probes=0;
@@ -244,14 +297,15 @@ impl Hub {
                     match f.kind {
                         Kind::Probe=>{
                             probes+=1;ensure!(probes<=3,"probe flood");
-                            if let Some(down)=&next{probe(down,Kind::Probe,f.seq,f.len)?;}else{
-                                probe(up,Kind::Echo,f.seq,f.len)?;
+                            let busy = f.offset != 0 || !transit.is_empty() || !self.sessions.lock().unwrap().is_empty();
+                            if let Some(down)=&next{probe(down,Kind::Probe,f.seq,f.len,busy)?;}else{
+                                probe(up,Kind::Echo,f.seq,f.len,busy)?;
                                 pending=Some((f.seq,Instant::now()));
                             }
                         }
                         Kind::Echo=>{
                             if let Some(down) = &next {
-                                probe(down, Kind::Echo, f.seq, f.len)?;
+                                probe(down, Kind::Echo, f.seq, f.len, f.offset != 0)?;
                             } else if let Some((id, when)) = pending
                                 && id == f.seq && when.elapsed() <= Duration::from_millis(900) {
                                 pending = None;
@@ -272,13 +326,21 @@ impl Hub {
                     let down=next.as_ref().unwrap();
                     match f.kind {
                         Kind::Echo=>{
-                            if let Some(up)=&prev {probe(up,Kind::Echo,f.seq,f.len)?;}
+                            if let Some(up)=&prev {probe(up,Kind::Echo,f.seq,f.len,f.offset != 0)?;}
                             else if let Some((id,when))=pending && id==f.seq && when.elapsed()<=Duration::from_millis(900) {
                                 pending = None;
                                 silence.as_mut().reset(Instant::now() + grace);
-                                self.sample(i,Some(when.elapsed()),Some(down),f.len);
-                                self.links.lock().unwrap()[i]=Some(down.clone());
+                                let rtt = when.elapsed();
+                                let busy = f.offset != 0;
+                                self.sample(i,Some(rtt),Some(down),f.len);
                                 down.send_datagram(data)?;
+                                // Serialize retirement with insertion of a new client.
+                                let sessions = self.sessions.lock().unwrap();
+                                if drift.observe(rtt, sessions.is_empty() && !busy) && Instant::now() >= allowed {
+                                    self.links.lock().unwrap()[i] = None;
+                                    return Ok(());
+                                }
+                                self.links.lock().unwrap()[i]=Some(down.clone());
                             }
                         }
                         Kind::Data=>{
@@ -322,7 +384,7 @@ impl Hub {
     }
 }
 
-fn probe(conn: &Connection, kind: Kind, seq: u64, max: usize) -> Result<()> {
+fn probe(conn: &Connection, kind: Kind, seq: u64, max: usize, busy: bool) -> Result<()> {
     let len = max.min(conn.max_datagram_size().context("no datagrams")?);
     conn.send_datagram(
         Frame {
@@ -330,11 +392,27 @@ fn probe(conn: &Connection, kind: Kind, seq: u64, max: usize) -> Result<()> {
             session: 0,
             seq,
             len,
-            offset: 0,
+            offset: usize::from(busy),
             payload: &[],
         }
         .encode()
         .into(),
     )?;
     Ok(())
+}
+
+#[test]
+fn drift_requires_sustained_idle_increase() {
+    let mut drift = Drift::default();
+    let ms = Duration::from_millis;
+    assert!(!drift.observe(ms(10), true));
+    for _ in 0..5 {
+        assert!(!drift.observe(ms(29), true));
+        assert!(!drift.observe(ms(100), true));
+        assert!(!drift.observe(ms(100), false));
+    }
+    for _ in 0..3 {
+        assert!(!drift.observe(ms(30), true));
+    }
+    assert!(drift.observe(ms(30), true));
 }

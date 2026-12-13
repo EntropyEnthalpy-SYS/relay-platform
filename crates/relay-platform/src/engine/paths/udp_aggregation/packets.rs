@@ -49,7 +49,8 @@ pub(super) fn decode(buf: &[u8]) -> Option<Frame<'_>> {
     }
     // Control frames have no payload. Their length field carries the
     // smallest DATAGRAM capacity observed along the path so far.
-    let control = session == 0 && offset == 0 && payload.is_empty() && len > HEADER;
+    // Control frames have no fragments; bit zero vetoes idle maintenance.
+    let control = session == 0 && offset <= 1 && payload.is_empty() && len > HEADER;
     let kind = match buf[1] {
         1 if control => Kind::Probe,
         2 if control => Kind::Echo,

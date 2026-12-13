@@ -54,6 +54,9 @@ def competing_tcp(host, source='E', sink='A'):
                 yield lambda: total
             finally:
                 sender.shutdown(socket.SHUT_RDWR)
+                # A deep queue can keep the FIN behind unacknowledged data
+                # longer than the join timeout. Wake the local reader too.
+                reader.shutdown(socket.SHUT_RD)
                 for worker in workers:
                     worker.join(2)
 
@@ -166,9 +169,59 @@ def measure(api, nodes, ids, agents, destination, condition, wait, downgrade):
         for node, delay, loss, rate in zip('ABC', delays, losses, rates):
             for a,b in [('E',node),(node,'E')]:
                 condition(a,b,f'limit 512 delay {delay}ms loss {loss}% rate {rate}mbit')
-    impair([5,8,11],[0,.01,.02],[100]*3)
+    # A long-lived QUIC connection keeps its minimum RTT. Handshake at the
+    # actual test delay, not the 10 ms default of the striping benchmark.
+    delay = int(os.getenv('RELAY_UDP_FAIR', '5'))
+    impair([delay,8,11],[0,.01,.02],[100]*3)
     plain,_ = build('ordinary','A')
     pair,pair_status = build('pair','AB',8)
+    if os.getenv('RELAY_UDP_CASE') == 'refresh':
+        # Each dial has its own socket. Count inode replacements rather than
+        # assuming that the kernel will allocate a different port every time.
+        def sockets():
+            lines = Path(f'/proc/{agents["E"].pid}/net/udp').read_text().splitlines()
+            return {line.split()[9] for line in lines[1:]}
+        def ready():
+            status = pair_status()
+            assert len(status) == 2 and all(s['rtt_us'] is not None for s in status), status
+            return status
+        initial = sockets()
+        impair([50,8],[0,0],[100,100])
+        start = monotonic_ns()
+        def refreshed():
+            status = ready()
+            assert not any(s['sent'] or s['received'] for s in status)
+            return len(sockets() - initial) == 1 and max(s['rtt_us'] for s in status) > 90000
+        wait(refreshed, 15)
+        print('idle reauthenticated ms', (monotonic_ns()-start)/1e6)
+        sleep(2)
+        renewed = sockets()
+        assert len(initial - renewed) == len(renewed - initial) == 1
+        # Another sustained increase during cooldown must not rotate A.
+        impair([120],[0],[100])
+        sleep(7)
+        ready()
+        assert sockets() == renewed
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.connect(pair)
+            target.settimeout(2)
+            client.settimeout(2)
+            peers = set()
+            for i in range(10):
+                if i == 1:
+                    impair([120,50],[0,0],[100,100])
+                data = os.urandom(32)
+                client.send(data)
+                packet, peer = target.recvfrom(65536)
+                peers.add(peer)
+                assert packet == data and len(peers) == 1
+                target.sendto(packet, peer)
+                assert client.recv(65536) == data
+                ready()
+                assert sockets() == renewed
+                sleep(.8)
+        print('cooldown and active session preserved; no missing path samples')
+        return
     if os.getenv('RELAY_UDP_CASE') == 'limits':
         def stats():
             return {n['name']:n['stats'] for n in api('nodes')}
@@ -198,9 +251,6 @@ def measure(api, nodes, ids, agents, destination, condition, wait, downgrade):
     if os.getenv('RELAY_UDP_FAIR'):
         condition('E','B','loss 100%')
         wait(lambda: sum(s['rtt_us'] is not None for s in pair_status()) == 1)
-        delay = int(os.getenv('RELAY_UDP_FAIR'))
-        for node,peer in [('E','A'),('A','E')]:
-            condition(node,peer,f'limit 512 delay {delay}ms rate 100mbit')
         sleep(4)
         if os.getenv('RELAY_UDP_SWEEP'):
             for label, addr in [('bare',plain), ('single',pair)]:
@@ -236,13 +286,21 @@ def measure(api, nodes, ids, agents, destination, condition, wait, downgrade):
             target.settimeout(.1)
             client.settimeout(.1)
             peers = set()
+            pending = {}
             def exchange():
                 payload = os.urandom(32)
+                pending[payload] = monotonic_ns()
                 client.send(payload)
                 try:
-                    data, source = target.recvfrom(65536)
-                    peers.add(source)
-                    assert data == payload and len(peers) == 1
+                    while True:
+                        data, source = target.recvfrom(65536)
+                        peers.add(source)
+                        assert len(peers) == 1, 'exit socket changed'
+                        assert data in pending, 'duplicate or unknown payload'
+                        sent = pending.pop(data)
+                        if data == payload:
+                            break
+                        print('late request ms', (monotonic_ns()-sent)/1e6)
                     target.sendto(data, source)
                     return client.recv(65536) == payload
                 except TimeoutError:

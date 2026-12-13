@@ -33,7 +33,12 @@ def compare(nodes, condition, plain, pair, target, delay, tcp, flood):
     # interface, outside the shared byte FIFO. Reverse traffic is ACKs.
     run('ip netns exec E tc qdisc replace dev eth0 parent 1:2 handle 90: '
         f'tbf rate 100mbit burst 16kb limit {limit}')
-    run(f'tc qdisc add dev vA root netem delay {delay}ms limit 10000')
+    # Also filtering by source matters: the exit's return packets reach A
+    # through this bridge port too, but never cross the E->A bottleneck.
+    run('tc qdisc add dev vA root handle 2: prio bands 2 priomap ' + '0 ' * 16)
+    run(f'tc filter add dev vA parent 2: protocol ip u32 match ip src {nodes["E"]}/32 '
+        f'match ip dst {nodes["A"]}/32 flowid 2:2')
+    run(f'tc qdisc add dev vA parent 2:2 netem delay {delay}ms limit 10000')
     condition('A', 'E', f'delay {delay}ms rate 100mbit limit 10000')
     seconds, warm = 60, 10
     candidate = 'control' if os.getenv('RELAY_UDP_CONTROL') == '1' else 'aggregate'

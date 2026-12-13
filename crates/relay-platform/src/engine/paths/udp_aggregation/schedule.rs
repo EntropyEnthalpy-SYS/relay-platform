@@ -3,30 +3,34 @@
 use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
+const START: NonZeroU64 = NonZeroU64::new(12_500_000).unwrap();
+
 pub(super) struct Lane {
     cap: Option<NonZeroU64>,
     estimate: NonZeroU64,
     next: Instant,
     rtt: Option<Duration>,
     recovery: u8,
-    last_sent: u64,
+    last: Option<(Instant, u64, u64)>,
 }
 
 impl Lane {
-    pub(super) fn new(now: Instant, cap: Option<NonZeroU64>, estimate: NonZeroU64) -> Self {
+    pub(super) fn new(now: Instant, cap: Option<NonZeroU64>) -> Self {
         Self {
             cap,
-            estimate,
+            estimate: START,
             next: now,
             rtt: None,
             recovery: 0,
-            last_sent: 0,
+            last: None,
         }
     }
 
     pub(super) fn probe(&mut self, sample: Option<Duration>) -> Option<Duration> {
         if sample.is_none() {
             self.recovery = 3;
+            self.last = None;
+            self.estimate = START;
         } else {
             self.recovery = self.recovery.saturating_sub(1);
         }
@@ -41,13 +45,36 @@ impl Lane {
         self.rtt
     }
 
-    pub(super) fn delivery(&mut self, sent: u64, rate: NonZeroU64) {
-        let packets = sent.saturating_sub(self.last_sent);
-        self.last_sent = sent;
-        if packets < 32 {
+    pub(super) fn delivery(
+        &mut self,
+        now: Instant,
+        sent: u64,
+        bytes: u64,
+        rate: NonZeroU64,
+        queued: bool,
+    ) {
+        let Some((at, previous, total)) = self.last.replace((now, sent, bytes)) else {
+            return;
+        };
+        if sent.saturating_sub(previous) < 32 || bytes <= total {
             return;
         }
-        let avg = (self.estimate.get() as u128 * 7 + rate.get() as u128 * 3) / 10;
+        // A congestion window is not a delivery measurement. Allow growth
+        // above the starting rate only as the transport actually sends more.
+        let actual = (bytes - total) as u128 * 1_000_000_000 / (now - at).as_nanos().max(1);
+        if queued {
+            // Leave headroom to drain pending datagrams, including their
+            // headers. Don't let one short stall more than halve the pace.
+            let drain = (actual * 4 / 5)
+                .clamp(self.estimate.get() as u128 / 2, self.estimate.get() as u128);
+            self.estimate = NonZeroU64::new(drain as u64).unwrap_or(NonZeroU64::MIN);
+            return;
+        }
+        let ceiling = (actual * 5 / 4).max(START.get() as u128);
+        let measured = (rate.get() as u128)
+            .min(ceiling)
+            .min(self.estimate.get() as u128 * 5 / 4);
+        let avg = (self.estimate.get() as u128 * 7 + measured * 3) / 10;
         self.estimate = NonZeroU64::new(avg as u64).unwrap();
     }
 
@@ -89,13 +116,46 @@ mod tests {
     use super::*;
 
     fn path(now: Instant, ms: u64, cap: Option<u64>) -> Lane {
-        let mut lane = Lane::new(
-            now,
-            cap.and_then(NonZeroU64::new),
-            NonZeroU64::new(12_500_000).unwrap(),
-        );
+        let mut lane = Lane::new(now, cap.and_then(NonZeroU64::new));
         lane.probe(Some(Duration::from_millis(ms)));
         lane
+    }
+
+    #[test]
+    fn an_inflated_window_cannot_skip_past_the_transmitted_rate() {
+        let start = Instant::now();
+        let mut lane = path(start, 100, None);
+        let inflated = NonZeroU64::new(200_000_000).unwrap();
+        lane.delivery(start, 0, 0, inflated, false);
+        // 8 MB in half a second allows a 20 MB/s probe. The first
+        // step is also limited to 125% of the previous estimate.
+        lane.delivery(
+            start + Duration::from_millis(500),
+            7000,
+            8_000_000,
+            inflated,
+            false,
+        );
+        assert_eq!(lane.estimate.get(), 13_437_500);
+        lane.delivery(
+            start + Duration::from_secs(1),
+            11000,
+            13_000_000,
+            inflated,
+            true,
+        );
+        assert_eq!(lane.estimate.get(), 8_000_000);
+        lane.delivery(
+            start + Duration::from_secs(2),
+            15000,
+            20_000_000,
+            inflated,
+            false,
+        );
+        assert_eq!(lane.estimate.get(), 8_600_000);
+        lane.probe(None);
+        lane.delivery(start + Duration::from_secs(3), 16000, 1000, inflated, true);
+        assert_eq!(lane.estimate, START);
     }
 
     #[test]
@@ -128,8 +188,16 @@ mod tests {
             path(start, 10, None),
             path(start, 60, None),
         ];
-        lanes[1].delivery(100, NonZeroU64::new(7_500_000).unwrap());
-        lanes[1].delivery(100, NonZeroU64::new(100).unwrap());
+        let rate = NonZeroU64::new(7_500_000).unwrap();
+        lanes[1].delivery(start, 0, 0, rate, false);
+        lanes[1].delivery(start + Duration::from_secs(1), 100, 100000, rate, false);
+        lanes[1].delivery(
+            start + Duration::from_secs(2),
+            100,
+            100100,
+            NonZeroU64::MIN,
+            false,
+        );
         let wait = Duration::from_millis(8);
         let mut counts = [0; 3];
         while let Some((i, _)) = reserve(&mut lanes, start, 1000, wait, 7) {
