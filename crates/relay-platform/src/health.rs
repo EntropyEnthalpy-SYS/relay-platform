@@ -15,6 +15,8 @@ use std::{
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+pub mod paths;
+
 pub const MAX_ENDPOINTS: usize = 256;
 pub(crate) const MAX_CONCURRENT: usize = 16;
 pub const MAX_PROBE_BYTES: usize = 1024;

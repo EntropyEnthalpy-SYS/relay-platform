@@ -25,6 +25,69 @@ use tokio::{
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+#[test]
+fn whole_path_failure_overrides_hold_and_recovery_requires_three_successes() {
+    let start = Instant::now();
+    let mut s = relay_platform::health::paths::Selector::new(2);
+    let a = Some(Duration::from_millis(80));
+    let b = Some(Duration::from_millis(25));
+    assert_eq!(s.selected(start), None);
+    for (second, (samples, expected)) in [
+        ([a, b], Some(1)),
+        ([a, None], Some(1)),
+        ([a, None], Some(0)),
+        ([None, None], Some(0)),
+        ([None, None], None),
+        ([a, b], None),
+        ([a, b], None),
+        ([a, b], Some(1)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = start + Duration::from_secs(second as u64);
+        s.observe(now, &samples);
+        assert_eq!(s.selected(now), expected, "second {second}");
+    }
+    assert_eq!(s.selected(start + Duration::from_secs(10)), None);
+}
+
+#[test]
+fn whole_path_improvement_needs_both_margins_and_hold_but_not_for_failures() {
+    for (old, new, after) in [(100, 81, 0), (50, 36, 0), (75, 60, 1)] {
+        let start = Instant::now();
+        let mut s = relay_platform::health::paths::Selector::new(2);
+        for second in 0..65 {
+            let now = start + Duration::from_secs(second);
+            s.observe(
+                now,
+                &[
+                    Some(Duration::from_millis(old)),
+                    (second > 0).then(|| Duration::from_millis(new)),
+                ],
+            );
+            assert_eq!(s.selected(now), Some(if second < 30 { 0 } else { after }));
+        }
+    }
+}
+
+#[test]
+fn whole_path_loss_outweighs_latency_only_after_three_wins() {
+    let start = Instant::now();
+    let mut s = relay_platform::health::paths::Selector::new(2);
+    for second in 0..=34 {
+        let now = start + Duration::from_secs(second);
+        s.observe(
+            now,
+            &[
+                (second != 32).then(|| Duration::from_millis(10)),
+                Some(Duration::from_millis(90)),
+            ],
+        );
+        assert_eq!(s.selected(now), Some(usize::from(second >= 34)));
+    }
+}
+
 fn total(db: &Store) -> u64 {
     db.agent_usage(false)
         .unwrap()
