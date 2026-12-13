@@ -1,0 +1,308 @@
+//! A plan only exists in memory. The plain, durable rule has no eligible
+//! targets, including on an agent that does not implement this protocol.
+use super::*;
+use crate::chain::paths::{MAX_PATHS, Plan, Report, Sample, Segment, Status};
+use crate::health::paths::Selector;
+use tokio_rustls::rustls::pki_types::ServerName;
+mod tls;
+pub(crate) use tls::Identity;
+
+pub(super) struct Routing {
+    plan: Plan,
+    identity: Identity,
+    server: Option<tokio_rustls::TlsAcceptor>,
+    selector: Arc<StdMutex<Selector>>,
+    status: Arc<StdMutex<Status>>,
+    stop: CancellationToken,
+}
+
+pub(super) fn clear(rule: &RuntimeRule) {
+    if let Some(old) = rule.paths.lock().unwrap().take() {
+        old.stop.cancel();
+    }
+}
+
+impl Engine {
+    pub(crate) async fn path_report(&self, identity: &Identity) -> Report {
+        let mut entries = std::collections::BTreeMap::new();
+        for (id, rule) in &self.inner.lock().await.rules {
+            if let Some(r) = rule.paths.lock().unwrap().as_ref()
+                && r.server.is_none()
+            {
+                entries.insert(id.clone(), r.status.lock().unwrap().clone());
+            }
+        }
+        Report {
+            public_key: identity.public(),
+            entries,
+        }
+    }
+
+    pub(crate) async fn set_paths(&self, identity: &Identity, plans: &[Plan]) -> Result<()> {
+        let inner = self.inner.lock().await;
+        for (id, rule) in &inner.rules {
+            let Some(plan) = plans.iter().find(|p| p.rule_id == *id) else {
+                clear(rule);
+                continue;
+            };
+            let previous = rule.paths.lock().unwrap().clone();
+            if previous.as_ref().is_some_and(|r| r.plan == *plan) {
+                continue;
+            }
+            clear(rule);
+            if crate::chain::paths::rule_hash(&rule.spec)? != plan.rule_hash {
+                tracing::warn!(rule=%id,"path authorization does not match running rule");
+                continue;
+            }
+            ensure!(
+                rule.spec.protocol == Protocol::Tcp
+                    && rule
+                        .spec
+                        .targets
+                        .iter()
+                        .all(|t| t.paused && t.paused_until_ms.is_none() && !t.draining)
+                    && (1..=MAX_PATHS).contains(&plan.segments.len()),
+                "invalid path rule"
+            );
+            let entry = plan.segments[0].position == 0;
+            for s in &plan.segments {
+                ensure!(
+                    s.path.len() == 64
+                        && (s.position == 0) == entry
+                        && (s.position == 0) == s.predecessor.is_none()
+                        && (s.remaining == 0) == s.successor.is_none()
+                        && usize::from(s.position) + usize::from(s.remaining)
+                            <= crate::chain::MAX_LAYERS
+                        && rule
+                            .spec
+                            .targets
+                            .get(s.target)
+                            .is_some_and(|t| t.via.is_some() == s.successor.is_some()),
+                    "invalid path segment"
+                );
+            }
+            // Re-keying a peer must not reset recovery or the cooldown on a
+            // healthy alternative. Path IDs bind the immutable route order.
+            let prior = previous.filter(|r| {
+                r.plan
+                    .segments
+                    .iter()
+                    .map(|s| &s.path)
+                    .eq(plan.segments.iter().map(|s| &s.path))
+            });
+            let routing = Arc::new(Routing {
+                plan: plan.clone(),
+                identity: identity.clone(),
+                server: if entry {
+                    None
+                } else {
+                    Some(
+                        identity.server(
+                            plan.segments
+                                .iter()
+                                .filter_map(|s| s.predecessor.clone())
+                                .collect(),
+                        )?,
+                    )
+                },
+                selector: prior
+                    .as_ref()
+                    .map(|p| p.selector.clone())
+                    .unwrap_or_else(|| Arc::new(StdMutex::new(Selector::new(plan.segments.len())))),
+                status: prior.as_ref().map(|p| p.status.clone()).unwrap_or_default(),
+                stop: rule.cancel.child_token(),
+            });
+            *rule.paths.lock().unwrap() = Some(routing.clone());
+            if entry {
+                self.tasks.spawn(routing.probe(
+                    rule.clone(),
+                    self.stats.clone(),
+                    self.probe_slots.clone(),
+                    self.tasks.clone(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Routing {
+    async fn probe(
+        self: Arc<Self>,
+        rule: Arc<RuntimeRule>,
+        stats: Arc<Counters>,
+        slots: Arc<Semaphore>,
+        tasks: TaskTracker,
+    ) {
+        let mut next = Instant::now()
+            + Duration::from_millis(
+                (self.status.lock().unwrap().sampled_ms + 1000 - now_ms()).clamp(0, 1000) as u64,
+            );
+        loop {
+            tokio::select! {biased; _=self.stop.cancelled()=>return, _=sleep_until(next)=>{}}
+            let start = Instant::now();
+            next = start + Duration::from_secs(1);
+            let deadline = start + Duration::from_millis(900);
+            let jobs = self.plan.segments.iter().map(|s| async {
+                let attempt = async {
+                    let _permit = slots.acquire().await?;
+                    stats.active_probes.fetch_add(1, Ordering::Relaxed);
+                    let _guard = ProbeGuard(stats.clone());
+                    let began = Instant::now();
+                    let (_, hops_us) = self.dial(&rule, s, true, None, &tasks).await?;
+                    Ok::<_, anyhow::Error>(Sample {
+                        total_us: began.elapsed().as_micros() as u64,
+                        hops_us,
+                    })
+                };
+                timeout_at(deadline, attempt)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            });
+            let results = tokio::select! {biased; _=self.stop.cancelled()=>return, samples=futures_util::future::join_all(jobs)=>samples};
+            let times: Vec<_> = results
+                .iter()
+                .map(|s| s.as_ref().map(|v| Duration::from_micros(v.total_us)))
+                .collect();
+            let mut selector = self.selector.lock().unwrap();
+            selector.observe(start, &times);
+            let active = selector
+                .selected(start)
+                .map(|i| self.plan.segments[i].path.clone());
+            let mut status = self.status.lock().unwrap();
+            status.sampled_ms = now_ms();
+            status.samples = self
+                .plan
+                .segments
+                .iter()
+                .map(|s| s.path.clone())
+                .zip(results)
+                .collect();
+            if status.active != active || status.changed_ms == 0 {
+                status.reason = match (&status.active, &active) {
+                    (_, None) => "unavailable",
+                    (None, Some(_)) => "healthy",
+                    (Some(old), Some(_)) if status.samples[old].is_none() => "failure",
+                    _ => "improvement",
+                }
+                .into();
+                status.changed_ms = status.sampled_ms;
+                status.active = active;
+            }
+        }
+    }
+
+    pub(super) async fn connect(
+        &self,
+        rule: &RuntimeRule,
+        client: BoxStream,
+        session: &Live,
+        tasks: &TaskTracker,
+    ) -> Result<Option<(BoxStream, BoxStream)>> {
+        let (mut client, segment, probe) = if let Some(server) = &self.server {
+            let mut stream = server.accept(client).await?;
+            let mut header = [0u8; 68];
+            stream.read_exact(&mut header).await?;
+            let peer = stream
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(|c| c.first())
+                .context("missing path identity")?;
+            ensure!(header[0] == 1 && header[1] <= 1, "unknown path protocol");
+            let segment = self
+                .plan
+                .segments
+                .iter()
+                .find(|s| {
+                    s.path.as_bytes() == &header[4..]
+                        && s.position == header[2]
+                        && s.remaining == header[3]
+                        && s.predecessor.as_deref() == Some(peer.as_ref())
+                })
+                .context("unapproved path")?;
+            (Box::new(stream) as BoxStream, segment, header[1] == 1)
+        } else {
+            let index = self
+                .selector
+                .lock()
+                .unwrap()
+                .selected(Instant::now())
+                .context("no healthy path")?;
+            (client, &self.plan.segments[index], false)
+        };
+        let (target, hops) = self
+            .dial(rule, segment, probe, Some(session), tasks)
+            .await?;
+        if self.server.is_some() {
+            let mut reply = Vec::with_capacity(hops.len() * 8);
+            for elapsed in hops {
+                reply.extend(elapsed.to_be_bytes());
+            }
+            client.write_all(&reply).await?;
+            client.flush().await?;
+        }
+        Ok((!probe).then_some((client, target)))
+    }
+
+    async fn dial(
+        &self,
+        rule: &RuntimeRule,
+        s: &Segment,
+        probe: bool,
+        session: Option<&Live>,
+        tasks: &TaskTracker,
+    ) -> Result<(BoxStream, Vec<u64>)> {
+        let began = Instant::now();
+        let guard = rule.target_guard(s.target).context("path at capacity")?;
+        let target = &rule.spec.targets[s.target];
+        if s.successor.as_ref().is_some_and(Vec::is_empty) {
+            bail!("no verified path successor")
+        }
+        let mut addresses = resolve_destination(rule, &target.address).await?;
+        if s.remaining == 0 {
+            for listener in &self.plan.listeners {
+                if listener.rsplit(':').next() == target.address.rsplit(':').next() {
+                    let blocked = rule.resolver.resolve(listener).await?;
+                    addresses.retain(|a| !blocked.contains(a));
+                }
+            }
+        }
+        let inlet = ListenerKey {
+            address: rule.spec.listen,
+            tcp: true,
+        };
+        let mut opened = None;
+        for address in addresses {
+            if let Ok((stream, route)) =
+                open_tcp_target(rule, s.target, address, inlet, None, tasks).await
+            {
+                if let Some(session) = session {
+                    session.set_target(s.target, target, Some(address));
+                }
+                opened = Some(transport::hold(stream, (guard, route)));
+                break;
+            }
+        }
+        let stream = opened.context("path destination unavailable")?;
+        let Some(peer) = &s.successor else {
+            return Ok((stream, vec![began.elapsed().as_micros() as u64]));
+        };
+        let mut stream = self
+            .identity
+            .client(peer.clone())?
+            .connect(ServerName::try_from("relay.invalid")?, stream)
+            .await?;
+        let mut hops = vec![began.elapsed().as_micros() as u64];
+        let mut header = [0u8; 68];
+        header[..4].copy_from_slice(&[1, u8::from(probe), s.position + 1, s.remaining - 1]);
+        header[4..].copy_from_slice(s.path.as_bytes());
+        stream.write_all(&header).await?;
+        stream.flush().await?;
+        for _ in 0..s.remaining {
+            hops.push(stream.read_u64().await?);
+        }
+        Ok((Box::new(stream), hops))
+    }
+}

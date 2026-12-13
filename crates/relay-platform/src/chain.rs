@@ -82,6 +82,8 @@ pub struct Hop {
 /// `chain_use:<entry rule id>`: the rules of each layer, in group order.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChainUse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_routing: Option<paths::Preview>,
     pub chain_id: String,
     pub entry_node_id: String,
     pub layers: Vec<Vec<Hop>>,
@@ -178,6 +180,8 @@ pub struct LayerChange {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct UseView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_routing: Option<paths::Preview>,
     pub entry_rule_id: String,
     pub entry_node_id: String,
     pub entry_node_name: Option<String>,

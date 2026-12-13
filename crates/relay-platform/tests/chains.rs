@@ -4961,6 +4961,153 @@ async fn cluster(names: &[&str], task: bool) -> Cluster {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_agents_pin_whole_paths_and_reject_plain_transit() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+        time::{Duration, sleep, timeout},
+    };
+    let echo = tcp_echo().await;
+    let Cluster {
+        _temp,
+        store,
+        admin,
+        nodes,
+        agents,
+        stop,
+        ..
+    } = cluster(&["entry", "transit", "exit"], false).await;
+    let id = |i: usize| nodes[i].0.id.clone();
+    let transit = store
+        .create_endpoint_group(&admin, group_input("Transit", vec![id(1)]))
+        .unwrap();
+    let exit = store
+        .create_endpoint_group(&admin, group_input("Exit", vec![id(2)]))
+        .unwrap();
+    let chain = store
+        .create_chain(
+            &admin,
+            chain_input(
+                "Paths",
+                true,
+                &[
+                    (&transit, Balance::LowestLatency),
+                    (&exit, Balance::default()),
+                ],
+            ),
+        )
+        .unwrap();
+    let mut input = BuildInput {
+        entry_node_id: id(0),
+        name: "Echo".into(),
+        protocol: Protocol::Tcp,
+        target: echo.address.to_string(),
+        entry_port: None,
+        owner_id: None,
+        expected_revisions: None,
+        path_routing: Some(
+            serde_json::from_value(json!({"optional_layers":[],"skip_edges":[]})).unwrap(),
+        ),
+    };
+    let plan = store.plan_chain(&admin, &chain.id, input.clone()).unwrap();
+    input.expected_revisions = Some(
+        plan.batch
+            .updates
+            .iter()
+            .map(|u| (u.node_id.clone(), u.expected_revision))
+            .collect(),
+    );
+    input.path_routing.as_mut().unwrap().confirmed_paths = plan
+        .path_routing
+        .unwrap()
+        .paths
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    let wait = Duration::from_secs(8);
+    timeout(wait, async {
+        while store
+            .nodes(&admin)
+            .unwrap()
+            .iter()
+            .any(|n| n.stats.path_routing_v1.is_none())
+        {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let applied = store.apply_chain(&admin, &chain.id, input).unwrap();
+    let entry = &applied.entry_rule_id;
+    let live = || store.path_status(&admin, &chain.id, entry).unwrap();
+    timeout(wait, async {
+        while live().is_none_or(|s| s.active.is_none()) {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no healthy path: {:?}", live()));
+    let sample = live().unwrap();
+    assert_eq!(
+        sample.samples[sample.active.as_ref().unwrap()]
+            .as_ref()
+            .unwrap()
+            .hops_us
+            .len(),
+        3
+    );
+    for hop in &applied.hops {
+        let mut config = store.config(&admin, &hop.node_id, None).unwrap();
+        let rule = &mut config.rules[0];
+        assert!(rule.health_check.is_none() && rule.targets.iter().all(|t| t.paused));
+        rule.targets[0].paused = false;
+        assert_eq!(
+            status(
+                store
+                    .set_config(&admin, &hop.node_id, config.revision, config.rules)
+                    .unwrap_err()
+            ),
+            409
+        );
+        let mut client = TcpStream::connect(&hop.advertise).await.unwrap();
+        client.write_all(b"not a route header").await.unwrap();
+        let mut reply = [0; 18];
+        let received = timeout(wait, client.read_exact(&mut reply)).await.unwrap();
+        if hop.layer == 0 {
+            received.unwrap();
+            assert_eq!(&reply, b"not a route header");
+        } else {
+            assert!(received.is_err());
+        }
+    }
+    assert_eq!(
+        status(
+            store
+                .set_chain_auto_sync(
+                    &admin,
+                    &chain.id,
+                    entry,
+                    AutoSyncInput {
+                        auto_sync: true,
+                        timeout_secs: None
+                    }
+                )
+                .unwrap_err()
+        ),
+        409
+    );
+    store.stop_paths(&admin, &chain.id, entry).unwrap();
+    for hop in &applied.hops {
+        assert!(!store.config(&admin, &hop.node_id, None).unwrap().rules[0].enabled);
+    }
+    for (halt, handle) in agents {
+        halt.cancel();
+        handle.await.unwrap().unwrap();
+    }
+    stop.cancel();
+}
+
 /// Controller, refresh task and three real agents on loopback: entry →
 /// relay → echo. Moving the layer from relay A to relay B pauses the entry
 /// while an open session goes on, and finishes once it closes.

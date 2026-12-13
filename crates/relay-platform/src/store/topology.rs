@@ -311,6 +311,7 @@ pub(super) fn prepare_with(
             }
             rule.budget_ids = budgets::bindings(conn, &config.node_id, rule)?;
         }
+        chains::paths::protect(conn, old, &config)?;
         retirement_barrier(conn, clocks, old, &config, restorable)?;
         let mut change = ConfigChange {
             node_id: config.node_id.clone(),

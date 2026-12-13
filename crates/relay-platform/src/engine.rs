@@ -38,6 +38,8 @@ use tokio::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 mod gateway_front;
+mod paths;
+pub(crate) use paths::Identity as PathIdentity;
 mod rate;
 mod ssh;
 mod uot;
@@ -200,6 +202,7 @@ impl Counters {
             live_connections: None,
             egress_proxy: None,
             ssh_inbound: None,
+            path_routing_v1: None,
             firewall: None,
             multipath: Some(self.multipath.snapshot()),
             meter: None,
@@ -1010,6 +1013,7 @@ struct RuleResources {
 }
 
 struct RuntimeRule {
+    paths: StdMutex<Option<Arc<paths::Routing>>>,
     /// Where a reverse tunnel's public end opens its paths.
     reverse: Option<Arc<crate::reverse_mux::managed::Server>>,
     mptcp: Arc<crate::mptcp::Tracker>,
@@ -1139,6 +1143,7 @@ impl RuntimeRule {
                 .as_ref()
                 .map(|s| Arc::new(Semaphore::new(usize::from(s.limits.max_sessions)))),
             health: HealthSet::new(&spec),
+            paths: StdMutex::default(),
             prewarm: PrewarmSet::new(&spec),
             target_cooldown: spec.targets.iter().map(|_| AtomicU64::new(0)).collect(),
             egress_cooldown: spec
@@ -2528,6 +2533,9 @@ impl Engine {
         }
         self.routes.install(topology);
         for (id, old) in &inner.rules {
+            if !rules.get(id).is_some_and(|new| Arc::ptr_eq(old, new)) {
+                paths::clear(old);
+            }
             if let Some(health) = &old.health
                 && !rules
                     .get(id)
@@ -4248,6 +4256,18 @@ async fn tcp_session(
         stats.rejected_connections.fetch_add(1, Ordering::Relaxed);
         rule.refuse(&stats, false, info.source, false);
         return Ok(());
+    }
+    let routing = rule.paths.lock().unwrap().clone();
+    if let Some(routing) = routing {
+        let pair = timeout_at(
+            handshake_deadline,
+            routing.connect(&rule, client, session, &tasks),
+        )
+        .await??;
+        let Some((client, target)) = pair else {
+            return Ok(());
+        };
+        return relay_tcp(client, target, rule, meter, stats, session).await;
     }
     let client = if let Some(spec) = &rule.spec.inbound_websocket {
         // A connection that joins a multipath session hands its stream to

@@ -4,6 +4,7 @@
 //! stay unchanged. Building a forwarding allocates endpoints and publishes
 //! every server in one configuration batch inside the transaction that
 //! records the use. [`refresh`] brings a built forwarding up to its groups.
+pub(super) mod paths;
 mod refresh;
 
 use super::shared_rules::node_name;
@@ -256,6 +257,7 @@ fn use_view(
         None => None,
     };
     Ok(UseView {
+        path_routing: record.path_routing.clone(),
         entry_rule_id: entry_rule_id.to_owned(),
         entry_node_id: record.entry_node_id.clone(),
         entry_node_name: node_name(conn, &record.entry_node_id)?,
@@ -316,7 +318,6 @@ fn view_of(conn: &Connection, live: &mut refresh::Live<'_>, chain: &Chain) -> Re
 
 /// A forwarding built from a chain, not yet published.
 struct Built {
-    path_routing: Option<crate::chain::paths::Preview>,
     entry_rule_id: String,
     hops: Vec<PlannedHop>,
     batch: ConfigBatch,
@@ -541,7 +542,20 @@ fn build(conn: &Connection, actor: &Actor, chain: &Chain, input: &BuildInput) ->
             "meter_epoch": Uuid::new_v4().to_string(),
             "quota_bytes": null, "expires_at_ms": null, "rate_bytes_per_sec": null,
         });
-        if balance == Balance::LowestLatency {
+        if let Some(request) = &input.path_routing {
+            rule["balance"] = serde_json::to_value(Balance::default())?;
+            let targets = rule["targets"].as_array_mut().unwrap();
+            for edge in request.skip_edges.iter().filter(|e| e.from == layer) {
+                targets.extend(next_hops(edge.to - 1));
+            }
+            // No version of the ordinary target selector can use these edges.
+            for target in targets {
+                target["paused"] = true.into();
+            }
+            if request.optional_layers.contains(&layer) {
+                paths::require_transit(conn, config)?;
+            }
+        } else if balance == Balance::LowestLatency {
             rule["health_check"] = serde_json::json!({"tcp": {"kind": "connect"}});
         }
         let rule: Rule = serde_json::from_value(rule)?;
@@ -600,16 +614,17 @@ fn build(conn: &Connection, actor: &Actor, chain: &Chain, input: &BuildInput) ->
             .context(LineErrors(stale)));
         }
     }
+    let path_routing = input
+        .path_routing
+        .as_ref()
+        .map(|request| request.preview(chain, input, &owner, &hops))
+        .transpose()?;
     Ok(Built {
-        path_routing: input
-            .path_routing
-            .as_ref()
-            .map(|request| request.preview(chain, input, &owner, &hops))
-            .transpose()?,
         entry_rule_id,
         hops,
         batch: ConfigBatch { updates },
         record: ChainUse {
+            path_routing,
             auto_sync: None,
             auto_sync_stopped: None,
             chain_id: chain.id.clone(),
@@ -871,6 +886,9 @@ impl Store {
         let tx = conn.transaction()?;
         let chain = visible_chain(&tx, actor, id)?;
         for (rule, record) in load::<ChainUse>(&tx, USE)? {
+            if record.chain_id == chain.id && record.path_routing.is_some() {
+                return reject(409, "stop whole paths before deleting this chain");
+            }
             if record.chain_id == chain.id && refresh::active(&tx, &rule)? {
                 return reject(
                     409,
@@ -917,7 +935,7 @@ impl Store {
             built.batch.clone(),
         )?;
         Ok(ChainPlan {
-            path_routing: built.path_routing,
+            path_routing: built.record.path_routing,
             entry_rule_id: built.entry_rule_id,
             hops: built.hops,
             batch: built.batch,
@@ -932,7 +950,7 @@ impl Store {
         let tx = conn.transaction()?;
         let chain = visible_chain(&tx, actor, id)?;
         let built = build(&tx, actor, &chain, &input)?;
-        if let (Some(request), Some(preview)) = (&input.path_routing, &built.path_routing) {
+        if let (Some(request), Some(preview)) = (&input.path_routing, &built.record.path_routing) {
             if input.expected_revisions.is_none()
                 || !preview
                     .paths
@@ -942,9 +960,19 @@ impl Store {
             {
                 return reject(409, "preview again and confirm every whole path in order");
             }
-            return reject(409, "whole-path routing requires path_routing_v1 agents");
+            paths::require_agents(&tx, &self.4, &built.hops)?;
         }
         let published = topology::publish_in(&tx, &mut self.3.lock().unwrap(), actor, built.batch)?;
+        if let Some(preview) = &built.record.path_routing {
+            paths::save(&tx, &built.hops, preview, &published.configs)?;
+            audit(
+                &tx,
+                &actor.id,
+                "forwarding_chain.authorize_paths",
+                &built.entry_rule_id,
+                &serde_json::to_string(preview)?,
+            )?;
+        }
         put(&tx, &format!("{USE}{}", built.entry_rule_id), &built.record)?;
         audit(
             &tx,

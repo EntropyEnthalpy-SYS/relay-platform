@@ -86,6 +86,12 @@ pub(super) fn insert_budget(
         );
     }
     require_quiescent(tx, &input.scope, &input.scope_id)?;
+    if input.scope.as_str() == "node" && chains::paths::optional_node(tx, &input.scope_id)? {
+        return reject(
+            409,
+            "remove skip edges before assigning a budget to an optional layer",
+        );
+    }
     let id = Uuid::new_v4().to_string();
     tx.execute("INSERT INTO budgets(id,tenant_id,scope,scope_id,name,limit_bytes,quantum_bytes) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,tenant,input.scope.as_str(),input.scope_id,input.name,input.limit_bytes,input.quantum_bytes])?;
     audit(

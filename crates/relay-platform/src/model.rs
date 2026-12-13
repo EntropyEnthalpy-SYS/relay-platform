@@ -1174,6 +1174,8 @@ pub struct EngineStats {
     /// in `nodes.stats_json`, which older controllers parse strictly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_inbound: Option<crate::ssh::Report>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_routing_v1: Option<crate::chain::paths::Report>,
     /// Sent only after the controller sent [`SyncResponse::firewall`]; that
     /// it is sent tells the controller this agent enforces firewall rule
     /// sets, and which policy is in force.
@@ -1508,6 +1510,8 @@ pub struct SyncResponse {
     /// controllers older than managed SSH inbounds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ssh_inbound: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_routing_v1: Option<Vec<crate::chain::paths::Plan>>,
     /// The node's firewall policy as a [`crate::firewall::Desired`]: its
     /// hash, and the policy unless the agent reported it applied that hash.
     /// Kept as JSON so a policy this agent cannot read does not stop the

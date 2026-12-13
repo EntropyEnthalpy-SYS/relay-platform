@@ -448,6 +448,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/chains/{id}/plan", post(plan_chain))
         .route("/api/v1/chains/{id}/apply", post(apply_chain))
         .route(
+            "/api/v1/chains/{id}/uses/{entry}/paths",
+            get(path_status).delete(stop_paths),
+        )
+        .route(
             "/api/v1/chains/{id}/uses/{entry}/refresh/plan",
             post(plan_chain_refresh),
         )
@@ -1710,6 +1714,24 @@ async fn apply_chain(
         database(state.store, move |db| db.apply_chain(&actor, &id, input)).await?,
     ))
 }
+async fn path_status(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Path((id, entry)): Path<(String, String)>,
+) -> ApiResult<Option<crate::chain::paths::Status>> {
+    Ok(Json(
+        database(state.store, move |db| db.path_status(&actor, &id, &entry)).await?,
+    ))
+}
+async fn stop_paths(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Path((id, entry)): Path<(String, String)>,
+) -> ApiResult<()> {
+    Ok(Json(
+        database(state.store, move |db| db.stop_paths(&actor, &id, &entry)).await?,
+    ))
+}
 async fn plan_chain_refresh(
     State(state): State<AppState>,
     axum::Extension(actor): axum::Extension<Actor>,
@@ -2357,6 +2379,14 @@ async fn sync(
     let token = bearer(&headers)?;
     let mut result = state.sync_queue.submit(token, input).await?;
     result.controller_instance = state.instance;
+    if headers
+        .get("x-relay-path-routing")
+        .is_some_and(|h| h == "1")
+    {
+        result.path_routing_v1.get_or_insert_with(Vec::new);
+    } else {
+        result.path_routing_v1 = None;
+    }
     Ok(Json(result))
 }
 #[derive(Deserialize)]

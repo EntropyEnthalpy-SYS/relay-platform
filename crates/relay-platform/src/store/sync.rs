@@ -31,6 +31,9 @@ impl Store {
             self.2.config.notify_waiters();
         }
         response.log_cursor = Some(report.record(&self.4, node, stored_seen));
+        if let Some(plans) = &mut response.path_routing_v1 {
+            *plans = chains::paths::plans(&conn, &self.4, node)?;
+        }
         response.authoritative_dns =
             Some(super::dns_authoritative::snapshot(&conn, &self.4, node)?);
         drop(conn);
@@ -107,6 +110,9 @@ impl Store {
             let cursor = report.record(&self.4, &node, stored_seen);
             if let Ok(response) = &mut responses[index] {
                 response.log_cursor = Some(cursor);
+                if let Some(plans) = &mut response.path_routing_v1 {
+                    *plans = chains::paths::plans(&conn, &self.4, &node)?;
+                }
                 response.authoritative_dns =
                     Some(super::dns_authoritative::snapshot(&conn, &self.4, &node)?);
                 answers.push((node, index, connections));
@@ -161,6 +167,17 @@ fn apply_sync(
     speed_tests: &std::sync::Mutex<super::speed_tests::Live>,
 ) -> Result<(SyncResponse, Option<i64>, bool)> {
     if request.usage.len() > 1024
+        || request.stats.path_routing_v1.as_ref().is_some_and(|r| {
+            r.public_key.len() != 44
+                || r.entries.len() > 1024
+                || r.entries.values().any(|s| {
+                    s.samples.len() > 8
+                        || s.reason.len() > 64
+                        || s.samples.iter().any(|(id, v)| {
+                            id.len() != 64 || v.as_ref().is_some_and(|s| s.hops_us.len() > 7)
+                        })
+                })
+        })
         || request.stats.user_rates.len() > 1024
         || request.apply_error.as_ref().is_some_and(|e| e.len() > 2048)
         || request
@@ -267,6 +284,7 @@ fn apply_sync(
     let now = now_ms();
     // Report::of retained this live capability. Older panels parse stats_json strictly.
     let ssh_supported = request.stats.ssh_inbound.take().is_some();
+    let path_supported = request.stats.path_routing_v1.take().is_some();
     let quiet = |stats: &EngineStats| stats.business_idle() && stats.active_probes == 0;
     let stored_seen = if stored_applied != request.applied_revision
         || stored_error != request.apply_error
@@ -341,6 +359,7 @@ fn apply_sync(
             block_cursor: None,
             egress_proxy: true,
             ssh_inbound: true,
+            path_routing_v1: path_supported.then(Vec::new),
             firewall: Some(serde_json::to_value(firewall)?),
             connection_termination: true,
             // Filled in after the commit, from memory.

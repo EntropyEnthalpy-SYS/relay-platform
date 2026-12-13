@@ -24,18 +24,64 @@ pub struct Request {
     pub confirmed_paths: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Path {
     pub id: String,
     pub nodes: Vec<String>,
     pub skipped_layers: Vec<usize>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Preview {
     pub paths: Vec<Path>,
     pub target: String,
     pub connections_per_minute: usize,
+}
+
+/// Public keys are per Agent process. Only adjacent pins travel to a node.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Segment {
+    pub path: String,
+    pub position: u8,
+    pub remaining: u8,
+    pub predecessor: Option<Vec<u8>>,
+    pub successor: Option<Vec<u8>>,
+    pub target: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Plan {
+    pub rule_id: String,
+    pub rule_hash: String,
+    pub segments: Vec<Segment>,
+    pub listeners: Vec<String>,
+}
+
+pub(crate) fn rule_hash(rule: &crate::model::Rule) -> Result<String> {
+    Ok(blake3::hash(&serde_json::to_vec(rule)?)
+        .to_hex()
+        .to_string())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct Status {
+    pub active: Option<String>,
+    pub changed_ms: i64,
+    pub reason: String,
+    pub sampled_ms: i64,
+    pub samples: std::collections::BTreeMap<String, Option<Sample>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Sample {
+    pub total_us: u64,
+    pub hops_us: Vec<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Report {
+    pub public_key: Vec<u8>,
+    pub entries: std::collections::BTreeMap<String, Status>,
 }
 
 impl Request {

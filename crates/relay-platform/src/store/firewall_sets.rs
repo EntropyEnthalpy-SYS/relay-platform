@@ -102,7 +102,7 @@ fn bad(error: anyhow::Error) -> anyhow::Error {
 }
 
 /// A server's own bindings.
-fn binding(conn: &Connection, node: &str) -> Result<ServerBinding> {
+pub(super) fn binding(conn: &Connection, node: &str) -> Result<ServerBinding> {
     Ok(get(conn, &binding_key(node))?
         .map(|value| serde_json::from_str(&value))
         .transpose()?
@@ -836,6 +836,12 @@ impl Store {
             && dials_tunnels(&tx, node)?
         {
             return reject(409, reverse_uncovered(&tx, node)?);
+        }
+        if input != ServerBinding::default() && chains::paths::optional_node(&tx, node)? {
+            return reject(
+                409,
+                "remove skip edges before binding firewall policy to an optional layer",
+            );
         }
         if input == ServerBinding::default() {
             tx.execute("DELETE FROM metadata WHERE key=?1", [binding_key(node)])?;

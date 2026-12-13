@@ -555,6 +555,8 @@ async fn run_agent(
     // takes the report, as older ones reject the unknown field.
     let mut egress_reporting = false;
     let mut ssh_reporting = false;
+    let path_identity = crate::engine::PathIdentity::new()?;
+    let mut path_reporting = false;
     let mut block_cursor = crate::connections::Cursor::default();
     let mut active = false;
     let mut apply_error = None;
@@ -726,6 +728,7 @@ async fn run_agent(
                 (firewall_reporting, dns_reporting, tunnel_reporting) = (false, false, false);
                 (rate_reporting, speed_reporting, egress_reporting) = (false, false, false);
                 ssh_reporting = false;
+                path_reporting = false;
                 (connections_reporting, termination_reporting) = (false, false);
                 (overlay_report, mptcp_report) = (None, None);
             }
@@ -757,6 +760,9 @@ async fn run_agent(
                     });
                     stats.egress_proxy = egress_reporting.then(Default::default);
                     stats.ssh_inbound = ssh_reporting.then(Default::default);
+                    if path_reporting {
+                        stats.path_routing_v1 = Some(engine.path_report(&path_identity).await);
+                    }
                     // Why the newest policy was not taken, else why sets of
                     // the policy in force refuse everything.
                     stats.firewall = firewall_reporting.then(|| crate::firewall::Report {
@@ -773,7 +779,7 @@ async fn run_agent(
             let response = tokio::select! {
                 biased;
                 _ = stop.cancelled() => break,
-                response = credential.send(client.post(base.join("api/v1/agent/sync")?).json(&request)) => response,
+                response = credential.send(client.post(base.join("api/v1/agent/sync")?).header("x-relay-path-routing", "1").json(&request)) => response,
             };
             // What this agent reports only because the controller asked.
             let optional = firewall_reporting
@@ -786,6 +792,7 @@ async fn run_agent(
                 || termination_reporting
                 || egress_reporting
                 || ssh_reporting
+                || path_reporting
                 || mptcp_report.is_some();
             match response {
                 // A controller replaced by an older release rejects fields it
@@ -810,6 +817,7 @@ async fn run_agent(
                         );
                     }
                     refused_reports = controller_instance.clone().map(|run| (run, again));
+                    engine.set_paths(&path_identity, &[]).await?;
                     reports_off = true;
                 }
                 Ok(response)
@@ -864,6 +872,7 @@ async fn run_agent(
                             connections_reporting = synced.live_connections;
                             egress_reporting = synced.egress_proxy;
                             ssh_reporting = synced.ssh_inbound;
+                            path_reporting = synced.path_routing_v1.is_some();
                             block_cursor = synced.block_cursor.unwrap_or_default();
                             if connections_reporting {
                                 connection_requests = synced.live_connection_requests;
@@ -992,6 +1001,12 @@ async fn run_agent(
                                 }
                             }
                             if apply_error.is_none() {
+                                engine
+                                    .set_paths(
+                                        &path_identity,
+                                        synced.path_routing_v1.as_deref().unwrap_or_default(),
+                                    )
+                                    .await?;
                                 engine
                                     .set_user_shares(&synced.user_rates.unwrap_or_default(), sent);
                             } else {
