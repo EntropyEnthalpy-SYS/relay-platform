@@ -261,9 +261,13 @@ impl Routing {
         let (mut client, segment, purpose) = if let Some(server) = &self.server {
             let mut stream = tokio::time::timeout(setup, server.accept(client)).await??;
             let mut header = [0u8; 68];
-            if tokio::time::timeout(pool::IDLE + setup, stream.read(&mut header[..1])).await?? == 0
-            {
-                return Ok(None);
+            // Expiring an unused TLS socket without close_notify is normal
+            // only before the first header byte. Never accept a partial frame.
+            match tokio::time::timeout(pool::IDLE + setup, stream.read(&mut header[..1])).await? {
+                Ok(0) => return Ok(None),
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+                Err(e) => return Err(e.into()),
+                Ok(_) => (),
             }
             tokio::time::timeout(setup, stream.read_exact(&mut header[1..])).await??;
             ensure!(rule.accepts(session.client()), "path admission expired");

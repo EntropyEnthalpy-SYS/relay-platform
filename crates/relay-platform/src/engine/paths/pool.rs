@@ -7,7 +7,7 @@ const MAX_DEPTH: usize = 64;
 struct Idle {
     stream: BoxStream,
     address: SocketAddr,
-    opened: Instant,
+    expires: Instant,
     _slot: tokio::sync::OwnedSemaphorePermit,
 }
 
@@ -90,7 +90,7 @@ impl Pool {
         self.taken.notify_one();
         while let Some(mut idle) = ready.pop_front() {
             // No application bytes are legal before we send the path header.
-            if idle.opened.elapsed() < IDLE
+            if Instant::now() < idle.expires
                 && addresses.contains(&idle.address)
                 && idle.stream.read(&mut [0]).now_or_never().is_none()
             {
@@ -126,7 +126,9 @@ impl Routing {
             Ok::<_, anyhow::Error>(Idle {
                 stream,
                 address,
-                opened: Instant::now(),
+                // Spread renewal of a newly selected path over four seconds.
+                expires: Instant::now() + IDLE
+                    - Duration::from_millis(rand::Rng::gen_range(&mut rand::thread_rng(), 0..4000)),
                 _slot: slot,
             })
         };
@@ -141,9 +143,10 @@ impl Routing {
             let depth = pool.demand.lock().unwrap().update(Instant::now(), false);
             let missing = |queue: &StdMutex<VecDeque<Idle>>, limit| {
                 let mut q = queue.lock().unwrap();
-                while q.front().is_some_and(|i| i.opened.elapsed() >= IDLE) || q.len() > limit {
-                    q.pop_front();
-                }
+                let now = Instant::now();
+                q.retain(|i| now < i.expires);
+                let excess = q.len().saturating_sub(limit);
+                q.drain(..excess);
                 limit - q.len()
             };
             let need = missing(&pool.probes, pool.reserve) + missing(&pool.business, depth);
