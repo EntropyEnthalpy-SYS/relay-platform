@@ -3,6 +3,7 @@
 
 Includes all resolved target/platform dependencies. This is an inventory, not
 an advisory scan or proof that a dependency is reachable in a particular build.
+Maintain non-Cargo notices in docs/THIRD_PARTY_NOTICES.md, not in the output.
 """
 import argparse
 import datetime
@@ -69,6 +70,7 @@ def generate(repo):
         next(d for d in bom['dependencies'] if d['ref']==ref[root_id])['dependsOn'].append(engine_ref)
         bom['dependencies'].append({'ref':engine_ref})
         report += f"\n## Optional protocol engine\n\nsing-box {engine['version']} runs as a separate process. Source archive SHA-256: `{engine['source']['sha256']}`. {engine['license_notice']} Source, dependency declarations/checksums and licenses are in `third_party/sing-box/`. Go transitive dependencies are not expanded in this Cargo inventory. See `docs/PROTOCOL_GATEWAYS.md` for build and staging instructions.\n"
+    report += '\n' + (repo / 'docs/THIRD_PARTY_NOTICES.md').read_text(encoding='utf-8')
     return bom, report
 
 
