@@ -150,6 +150,9 @@ enum UdpMode {
     Socks5 {
         allow_private: bool,
         allow: Vec<IpNet>,
+        /// Destination gate (Q6). Always `Strict` in production; only tests
+        /// construct this with a relaxed gate via the `*_gated` entry point.
+        gate: crate::shadowsocks::DestGate,
     },
 }
 
@@ -1469,6 +1472,7 @@ pub async fn client_mux_tls_udp_socks5_with_allowlist(
         Some(UdpMode::Socks5 {
             allow_private,
             allow,
+            gate: crate::shadowsocks::DestGate::default(),
         }),
     )
     .await
@@ -1561,6 +1565,29 @@ pub async fn client_mux_udp_socks5_with_allowlist(
     allow_private: bool,
     allow: Vec<IpNet>,
 ) -> Result<()> {
+    client_mux_udp_socks5_with_allowlist_gated(
+        server,
+        target,
+        token,
+        allow_private,
+        allow,
+        crate::shadowsocks::DestGate::default(),
+    )
+    .await
+}
+
+/// TEST-ONLY seam: the reverse-mux UDP SOCKS5 client with an injected
+/// destination gate, so integration tests can deliver to a loopback echo.
+/// Production CLI entry points default to the strict gate.
+#[doc(hidden)]
+pub async fn client_mux_udp_socks5_with_allowlist_gated(
+    server: SocketAddr,
+    target: String,
+    token: String,
+    allow_private: bool,
+    allow: Vec<IpNet>,
+    gate: crate::shadowsocks::DestGate,
+) -> Result<()> {
     client_mux_udp_mode(
         server,
         target,
@@ -1568,6 +1595,7 @@ pub async fn client_mux_udp_socks5_with_allowlist(
         Some(UdpMode::Socks5 {
             allow_private,
             allow,
+            gate,
         }),
     )
     .await
@@ -1829,19 +1857,27 @@ async fn udp_socks5_destination(
     destination: crate::shadowsocks::Destination,
     allow_private: bool,
     allow: &[IpNet],
+    gate: crate::shadowsocks::DestGate,
 ) -> Option<SocketAddr> {
     use crate::shadowsocks::Destination;
-    fn allowed(address: &SocketAddr, allow_private: bool, allow: &[IpNet]) -> bool {
-        (allow_private || crate::shadowsocks::public(address.ip()))
+    fn allowed(
+        address: &SocketAddr,
+        allow_private: bool,
+        allow: &[IpNet],
+        gate: crate::shadowsocks::DestGate,
+    ) -> bool {
+        gate.admits(address.ip(), allow_private)
             && (allow.is_empty() || allow.iter().any(|network| network.contains(&address.ip())))
     }
     match destination {
-        Destination::Ip(address) => allowed(&address, allow_private, allow).then_some(address),
+        Destination::Ip(address) => {
+            allowed(&address, allow_private, allow, gate).then_some(address)
+        }
         Destination::Domain(name, port) => {
             // Resolve once and send to that exact authorized endpoint. This also
             // records the actual source endpoint permitted to reply.
             let mut addresses = tokio::net::lookup_host((name.as_str(), port)).await.ok()?;
-            addresses.find(|address| allowed(address, allow_private, allow))
+            addresses.find(|address| allowed(address, allow_private, allow, gate))
         }
     }
 }
@@ -1949,11 +1985,13 @@ async fn client_udp_send(
             if let UdpMode::Socks5 {
                 allow_private,
                 allow,
+                gate,
             } = &mode
             {
                 let datagram = crate::socks5::parse_udp_datagram(&payload).ok()?;
                 let destination =
-                    udp_socks5_destination(datagram.destination, *allow_private, allow).await?;
+                    udp_socks5_destination(datagram.destination, *allow_private, allow, *gate)
+                        .await?;
                 // Admit before sending so an immediate target reply is accepted.
                 // The set is bounded and refreshed only by authorized requests.
                 if !peers
@@ -2229,7 +2267,14 @@ mod regression_tests {
                 target.to_string(),
                 Some(UdpMode::Socks5 {
                     allow_private: true,
-                    allow: vec![],
+                    // Only IPv4 loopback: stream 1's `localhost` then always
+                    // goes to the echo below, even where it resolves to ::1
+                    // first (getaddrinfo orders ::1 first where /etc/hosts
+                    // lists it, and this client's SOCKS5 socket is IPv4, so a
+                    // send to ::1 would fail unseen). The check after the DNS
+                    // release then sees any send RESET failed to cancel.
+                    allow: vec!["127.0.0.0/8".parse().unwrap()],
+                    gate: crate::shadowsocks::DestGate::allow_loopback_for_tests(),
                 }),
                 writer,
                 Arc::default(),
@@ -2242,6 +2287,17 @@ mod regression_tests {
                 let _ = held.recv_timeout(Duration::from_secs(10));
             });
             ready.await.unwrap();
+            // Q6 note: Q6 rejects loopback as a client-chosen destination, so
+            // this test injects a relaxed destination gate at the client
+            // (UdpMode::Socks5 { gate: allow_loopback_for_tests(), .. } above),
+            // which treats a literal loopback address as private. That restores
+            // the original real-delivery proof below unchanged: stream 2 reaches
+            // the loopback echo while stream 1 is stuck on a full queue + pending
+            // DNS. The isolation fix is the non-blocking try_send at the DATAGRAM
+            // dispatch; mutating it to a blocking send makes stream 2's neighbor
+            // datagram never arrive and fails at the `b"neighbor"` recv below.
+            // Removing RESET's cancellation of stream 1's pending send fails the
+            // check after the DNS release (see `allow` above).
             let before_drops = stats().udp_dropped;
             write_frame(&sender, OPEN, 1, UDP_FEATURE).await.unwrap();
             let packet = crate::socks5::encode_udp_datagram(

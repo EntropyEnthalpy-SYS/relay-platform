@@ -37,16 +37,25 @@ pub fn validate(config: &ServerConfig) -> Result<()> {
 }
 pub struct Server {
     config: ServerConfig,
+    pub(crate) gate: crate::shadowsocks::DestGate,
 }
 impl Server {
     pub fn new(config: &ServerConfig) -> Result<Self> {
         validate(config)?;
         Ok(Self {
             config: config.clone(),
+            gate: crate::shadowsocks::DestGate::default(),
         })
     }
+    /// Sets the destination gate (production default `Strict`; tests inject a
+    /// relaxed gate). Builder so production call sites stay `new(..)`.
+    #[doc(hidden)]
+    pub fn with_gate(mut self, gate: crate::shadowsocks::DestGate) -> Self {
+        self.gate = gate;
+        self
+    }
     pub fn permits(&self, ip: IpAddr) -> bool {
-        self.config.allow_private_destinations || crate::shadowsocks::public(ip)
+        self.gate.admits(ip, self.config.allow_private_destinations)
     }
     /// Reads a complete CONNECT request. Authentication and malformed requests
     /// receive a final HTTP error here; a valid request returns the authority

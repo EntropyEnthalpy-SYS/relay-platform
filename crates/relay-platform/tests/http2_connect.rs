@@ -10,6 +10,58 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
+/// TEST-ONLY: these tests deliver to a loopback echo, which Q6 refuses in
+/// production (`serve`/`serve_tls`); the relaxed gate admits a literal
+/// loopback address as private.
+fn loopback_gate() -> relay_platform::shadowsocks::DestGate {
+    relay_platform::shadowsocks::DestGate::allow_loopback_for_tests()
+}
+
+/// Q6 on the production command's entry point (`serve`, no injected gate):
+/// with private destinations allowed, a loopback target is still refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_production_h2c_proxy_refuses_a_loopback_target() {
+    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_addr = target.local_addr().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = listener.local_addr().unwrap();
+    let proxy = tokio::spawn(http2_connect::serve(
+        listener,
+        http_connect::ServerConfig {
+            username: None,
+            password: None,
+            allow_private_destinations: true,
+        },
+    ));
+    let tcp = TcpStream::connect(proxy_addr).await.unwrap();
+    let (mut sender, connection) = handshake(TokioExecutor::new(), TokioIo::new(tcp))
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    for uri in [
+        format!("http://{target_addr}"),
+        format!("http://[::ffff:127.0.0.1]:{}", target_addr.port()),
+    ] {
+        let request = Request::builder()
+            .method(hyper::Method::CONNECT)
+            .uri(&uri)
+            .body(Empty::<Bytes>::new())
+            .unwrap();
+        let response = timeout(Duration::from_secs(5), sender.send_request(request))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(response.status(), hyper::StatusCode::OK, "{uri}");
+    }
+    assert!(
+        timeout(Duration::from_millis(200), target.accept())
+            .await
+            .is_err(),
+        "nothing reaches the loopback target"
+    );
+    proxy.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn h2c_connect_tunnels_to_a_private_target() {
     let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -23,13 +75,14 @@ async fn h2c_connect_tunnels_to_a_private_target() {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = listener.local_addr().unwrap();
-    let proxy = tokio::spawn(http2_connect::serve(
+    let proxy = tokio::spawn(http2_connect::serve_with_gate(
         listener,
         http_connect::ServerConfig {
             username: None,
             password: None,
             allow_private_destinations: true,
         },
+        loopback_gate(),
     ));
     let tcp = TcpStream::connect(proxy_addr).await.unwrap();
     let (mut sender, connection) = handshake(TokioExecutor::new(), TokioIo::new(tcp))
@@ -76,13 +129,14 @@ async fn h2c_connect_enforces_basic_auth() {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = listener.local_addr().unwrap();
-    let proxy = tokio::spawn(http2_connect::serve(
+    let proxy = tokio::spawn(http2_connect::serve_with_gate(
         listener,
         http_connect::ServerConfig {
             username: Some("user".into()),
             password: Some("pass".into()),
             allow_private_destinations: true,
         },
+        loopback_gate(),
     ));
     let tcp = TcpStream::connect(proxy_addr).await.unwrap();
     let (mut sender, connection) = handshake(TokioExecutor::new(), TokioIo::new(tcp))
@@ -149,7 +203,7 @@ async fn h2_connect_over_tls_tunnels_to_a_private_target() {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = listener.local_addr().unwrap();
-    let proxy = tokio::spawn(http2_connect::serve_tls(
+    let proxy = tokio::spawn(http2_connect::serve_tls_with_gate(
         listener,
         http_connect::ServerConfig {
             username: None,
@@ -157,6 +211,7 @@ async fn h2_connect_over_tls_tunnels_to_a_private_target() {
             allow_private_destinations: true,
         },
         acceptor,
+        loopback_gate(),
     ));
     let tcp = TcpStream::connect(proxy_addr).await.unwrap();
     let tls = connector.connect(name, tcp).await.unwrap();
@@ -295,9 +350,18 @@ async fn multiplexed_h2_lifetime(tls_enabled: bool) {
             None,
         )
         .unwrap();
-        tokio::spawn(http2_connect::serve_tls(listener, config, acceptor))
+        tokio::spawn(http2_connect::serve_tls_with_gate(
+            listener,
+            config,
+            acceptor,
+            loopback_gate(),
+        ))
     } else {
-        tokio::spawn(http2_connect::serve(listener, config))
+        tokio::spawn(http2_connect::serve_with_gate(
+            listener,
+            config,
+            loopback_gate(),
+        ))
     };
     // A silent peer must still be closed by the handshake deadline.
     let mut silent = TcpStream::connect(addr).await.unwrap();
@@ -409,13 +473,14 @@ fn h2_connect_dns_deadline_does_not_close_a_neighbor_stream() {
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(http2_connect::serve(
+        let server = tokio::spawn(http2_connect::serve_with_gate(
             listener,
             http_connect::ServerConfig {
                 username: None,
                 password: None,
                 allow_private_destinations: true,
             },
+            loopback_gate(),
         ));
         let (mut sender, connection) = handshake(
             TokioExecutor::new(),

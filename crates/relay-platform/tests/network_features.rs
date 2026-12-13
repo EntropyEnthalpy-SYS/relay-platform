@@ -658,3 +658,59 @@ async fn bound_source_ip_is_observed_by_target_and_dns_family_falls_back() {
     drop(destination);
     engine.shutdown().await.unwrap();
 }
+
+/// B.2 (§10.2, judged at each resolution as approved): a rule's own DNS
+/// servers pass the server's outbound rule set. Refused, the name is not
+/// resolved (fail closed), nothing reaches the server, and the refusal is
+/// one firewall block record; allowed again, the same rule resolves with no
+/// change to it. The forwarding target is an owner-configured loopback
+/// address, which neither Q6 nor this set judges.
+#[tokio::test]
+async fn the_outbound_rule_set_judges_a_rules_dns_servers_at_each_resolution() {
+    let echo = tcp_echo().await;
+    let dns = DnsStub::new(vec![echo.address.ip()], 1).await;
+    let temp = tempfile::tempdir().unwrap();
+    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let mut r = rule(echo.address, Protocol::Tcp);
+    r.targets[0].address = format!("guarded.relay.test.:{}", echo.address.port());
+    r.dns_cache = Some(dns.policy());
+    let address = r.listen;
+    engine.apply(config(r)).await.unwrap();
+    assert_eq!(exchange(address, b"one").await, b"one");
+
+    let refusing: relay_platform::firewall::Desired = serde_json::from_value(serde_json::json!({
+        "hash": "refuse-dns", "policy": {"server_outbound": "out", "sets": [{
+            "id": "out", "name": "No resolver", "direction": "outbound", "default_action": "allow",
+            "rules": [{"action": "deny", "match": {
+                "destinations": [dns.address.ip().to_string()],
+                "ports": [dns.address.port().to_string()]}}]}]}}))
+    .unwrap();
+    engine.firewall().apply(Some(refusing));
+    let count = dns.count.load(Ordering::SeqCst);
+    expect_tcp_rejected(address).await;
+    assert_eq!(
+        dns.count.load(Ordering::SeqCst),
+        count,
+        "a refused server was asked"
+    );
+    let cursor = relay_platform::connections::Cursor {
+        stream: String::new(),
+        seq: 0,
+    };
+    let blocks = engine
+        .connection_report(&[], &cursor, None)
+        .blocks
+        .map(|batch| batch.entries)
+        .unwrap_or_default();
+    assert!(
+        blocks.iter().any(|b| b.reason == "firewall"
+            && b.detail
+                .starts_with("every DNS server of this rule is refused: ")
+            && b.detail.contains("No resolver")),
+        "{blocks:?}"
+    );
+
+    engine.firewall().apply(None);
+    assert_eq!(exchange(address, b"two").await, b"two");
+    engine.shutdown().await.unwrap();
+}

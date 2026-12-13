@@ -11,7 +11,7 @@ use hyper::{
 };
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use relay_platform::{
-    engine::Engine, http2_connect::ServerConfig, model::*, store::Store, template::TemplateInput,
+    http2_connect::ServerConfig, model::*, store::Store, template::TemplateInput,
 };
 use sha2::{Digest, Sha256};
 use std::{net::SocketAddr, time::Duration};
@@ -157,7 +157,7 @@ async fn h2_bearer_auth_stream_limits_meter_and_quota_are_shared() {
     rule.quota_bytes = Some(40);
     let temp = tempfile::tempdir().unwrap();
     let db = Store::open(&temp.path().join("agent.db")).unwrap();
-    let engine = Engine::new(db.clone());
+    let engine = loopback_engine(db.clone());
     engine.apply(config(rule.clone())).await.unwrap();
     let mut first = client(rule.listen).await;
     let mut second = client(rule.listen).await;
@@ -197,7 +197,7 @@ async fn h2_rotation_revokes_live_tunnels_and_old_credentials() {
     let echo = tcp_echo().await;
     let mut rule = h2rule();
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(config(rule.clone())).await.unwrap();
     let mut sender = client(rule.listen).await;
     let mut stream = tunnel(&mut sender, echo.address).await;
@@ -236,7 +236,10 @@ async fn h2_destination_acls_private_policy_and_source_acl_apply() {
     let echo = tcp_echo().await;
     let mut rule = h2rule();
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    // TEST-ONLY gate: Q6 would refuse the loopback echo in every mode, so
+    // this would pass even without the rule's lists or its private switch.
+    // With loopback admitted as private, each mode's own check refuses it.
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     for mode in 0..4 {
         rule.deny_destinations.clear();
         rule.deny_destination_ports.clear();
@@ -291,7 +294,7 @@ async fn h2_rate_limit_is_shared_across_connections() {
     let mut rule = h2rule();
     rule.rate_bytes_per_sec = Some(16_384);
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(config(rule.clone())).await.unwrap();
     let mut first = client(rule.listen).await;
     let mut second = client(rule.listen).await;
@@ -319,9 +322,9 @@ async fn managed_h2_tls_alpn_and_expiry_close_live_tunnels() {
     });
     rule.expires_at_ms = Some(now_ms() + 1500);
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::with_tls_directory(
+    let engine = loopback_engine_tls(
         Store::open(&temp.path().join("agent.db")).unwrap(),
-        Some(certificates.root.clone()),
+        certificates.root.clone(),
     );
     engine.apply(config(rule.clone())).await.unwrap();
     let (connector, name) = relay_platform::http2_connect::tls_connector_h2(
@@ -363,9 +366,9 @@ async fn managed_h2_requires_h2_alpn_and_valid_client_certificate() {
         client_ca: Some("root".into()),
     });
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::with_tls_directory(
+    let engine = loopback_engine_tls(
         Store::open(&temp.path().join("agent.db")).unwrap(),
-        Some(certificates.root.clone()),
+        certificates.root.clone(),
     );
     engine.apply(config(rule.clone())).await.unwrap();
     for (with_identity, h2) in [(false, true), (true, false), (true, true)] {
@@ -443,7 +446,7 @@ async fn managed_h2_idle_connection_and_rule_disable_release_streams() {
     let mut rule = h2rule();
     rule.idle_timeout_secs = 1;
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(config(rule.clone())).await.unwrap();
     let _empty = client(rule.listen).await;
     timeout(Duration::from_secs(3), async {

@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use relay_platform::{engine::Engine, http_connect, model::*, store::Store};
+use relay_platform::{http_connect, model::*, store::Store};
 use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -70,7 +70,7 @@ async fn http_connect_reaches_a_real_target_and_relays_bytes() {
     });
     let listen = rule.listen;
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(config(rule)).await.unwrap();
     let mut client = timeout(Duration::from_secs(2), TcpStream::connect(listen))
         .await

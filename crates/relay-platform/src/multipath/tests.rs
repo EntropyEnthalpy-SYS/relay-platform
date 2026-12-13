@@ -34,19 +34,44 @@ async fn exchange(mut client: BoxStream, mut server: BoxStream, bytes: Vec<u8>) 
     let receive = async {
         let mut data = vec![];
         read.read_to_end(&mut data).await.unwrap();
-        assert_eq!(data, bytes);
+        // Same check as assert_eq!, without printing both multi-MiB buffers.
+        assert!(
+            data == bytes,
+            "echo differs: received {} of {} bytes, first differing offset {:?}",
+            data.len(),
+            bytes.len(),
+            data.iter().zip(&bytes).position(|(x, y)| x != y)
+        );
     };
     tokio::join!(send, receive);
     echo.await.unwrap();
 }
 async fn drain(tasks: TaskTracker, stats: &[Arc<Counters>]) {
     tasks.close();
+    let closed = std::time::Instant::now();
     tokio::time::timeout(Duration::from_secs(2), tasks.wait())
         .await
-        .unwrap();
+        .unwrap_or_else(|_| {
+            panic!(
+                "{} tasks still running {:?} after close; stats: {:?}",
+                tasks.len(),
+                closed.elapsed(),
+                stats.iter().map(|c| c.snapshot()).collect::<Vec<_>>()
+            )
+        });
     for counters in stats {
-        assert_eq!(counters.snapshot().active_paths, 0);
-        assert_eq!(counters.snapshot().active_sessions, 0);
+        assert_eq!(
+            counters.snapshot().active_paths,
+            0,
+            "stats: {:?}",
+            counters.snapshot()
+        );
+        assert_eq!(
+            counters.snapshot().active_sessions,
+            0,
+            "stats: {:?}",
+            counters.snapshot()
+        );
     }
 }
 #[tokio::test]
@@ -466,17 +491,31 @@ async fn a_round_trip_longer_than_the_retransmit_interval_is_not_copied_onto_oth
     );
     let payload: Vec<_> = (0..4 * 1024 * 1024).map(|i| (i % 241) as u8).collect();
     let n = payload.len() as u64;
+    // Wall-clock step times for the failure messages only.
+    let started = std::time::Instant::now();
     tokio::time::timeout(Duration::from_secs(20), exchange(client, server, payload))
         .await
-        .unwrap();
+        .unwrap_or_else(|_| {
+            panic!(
+                "exchange of {n} bytes not finished after {:?}; client stats: {:?}; server stats: {:?}",
+                started.elapsed(),
+                a.snapshot(),
+                b.snapshot()
+            )
+        });
+    let exchanged = started.elapsed();
     drain(tasks, &[a.clone(), b.clone()]).await;
-    for counters in [a, b] {
+    let drained = started.elapsed();
+    for (side, counters) in [("client", a), ("server", b)] {
         let stats = counters.snapshot();
-        assert_eq!(stats.delivered_payload_bytes, n);
+        assert_eq!(
+            stats.delivered_payload_bytes, n,
+            "{side}: exchange done at {exchanged:?}, drain done at {drained:?}; stats: {stats:?}"
+        );
         // Only the first window goes out before a round trip is measured.
         assert!(
             stats.retransmitted_payload_bytes <= n / 4,
-            "{} of {n} bytes retransmitted on a path that lost nothing",
+            "{} of {n} bytes retransmitted on a path that lost nothing ({side}: exchange done at {exchanged:?}, drain done at {drained:?}; stats: {stats:?})",
             stats.retransmitted_payload_bytes
         );
     }

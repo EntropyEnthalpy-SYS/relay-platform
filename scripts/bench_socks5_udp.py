@@ -3,7 +3,8 @@
 
 Starts a standalone Relay with a SOCKS5 Both rule, performs the TCP control
 handshake and UDP ASSOCIATE, then sends verified UDP datagrams to an echo
-target. It is a loopback smoke benchmark, not a WAN/client/SLA result.
+target on --private-address (placed on lo for the run). It is a loopback-interface
+smoke benchmark, not a WAN/client/SLA result.
 """
 import argparse
 import asyncio
@@ -17,6 +18,8 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+import private_target
 
 FILLER = bytes(i % 251 for i in range(65536))
 
@@ -46,7 +49,7 @@ async def run(args):
     if not binary.is_file():
         raise RuntimeError("build the release binary before benchmarking")
     loop = asyncio.get_running_loop()
-    echo, _ = await loop.create_datagram_endpoint(UdpEcho, local_addr=("127.0.0.1", 0))
+    echo, _ = await loop.create_datagram_endpoint(UdpEcho, local_addr=(args.private_address, 0))
     target = echo.get_extra_info("sockname")
     with tempfile.TemporaryDirectory(prefix="relay-socks5-udp-") as scratch:
         scratch = Path(scratch)
@@ -105,6 +108,27 @@ async def run(args):
                 relay = parse_bind(await control_reader.readexactly(10))
                 client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 client.setblocking(False)
+
+                async def reply(destination, payload):
+                    await loop.sock_sendto(client, packet(destination, payload), relay)
+                    try:
+                        return (await asyncio.wait_for(loop.sock_recv(client, 2048), 1))[10:]
+                    except TimeoutError:
+                        return None
+                # Strict self-check: the same association must deliver to the
+                # private echo but refuse a loopback canary before measuring.
+                with private_target.LoopbackCanary() as canary:
+                    control = await reply(target, b"private control") == b"private control"
+                    refused = await reply(("127.0.0.1", canary.port), b"loopback canary") is None
+                    self_check = [private_target.verdict(
+                        f"SOCKS5 UDP datagram to 127.0.0.1:{canary.port}", control, refused, canary.received())]
+                try:
+                    private_target.require(self_check, binary)
+                except SystemExit:
+                    client.close()
+                    control_writer.close()
+                    await control_writer.wait_closed()
+                    raise
                 payload_bytes = args.payload
                 started = time.perf_counter()
                 latencies = []
@@ -148,7 +172,9 @@ async def run(args):
                 "machine": platform.machine(),
                 "python": platform.python_version(),
                 "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
-                "scope": "local loopback SOCKS5 UDP ASSOCIATE; verified payloads; no WAN/TLS/real client",
+                "scope": "local SOCKS5 UDP ASSOCIATE to a private target on lo; verified payloads; no WAN/TLS/real client",
+                "private_address": args.private_address,
+                "self_check": self_check,
                 "packets": args.packets,
                 "payload_bytes": payload_bytes,
                 "window": args.window,
@@ -169,10 +195,12 @@ def main():
     parser.add_argument("--packets", type=int, default=1000)
     parser.add_argument("--payload", type=int, default=1200)
     parser.add_argument("--window", type=int, default=32)
+    private_target.add_argument(parser)
     args = parser.parse_args()
     if min(args.packets, args.payload, args.window) < 1:
         parser.error("all workload sizes must be positive")
-    report = asyncio.run(run(args))
+    with private_target.on_loopback(args.private_address):
+        report = asyncio.run(run(args))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))

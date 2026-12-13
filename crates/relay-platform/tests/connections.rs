@@ -228,7 +228,12 @@ impl Api {
 /// Real agents, stopped on drop.
 struct Agents(Vec<CancellationToken>);
 impl Agents {
-    fn start(dir: &Path, origin: &str, nodes: &[(&str, &str)]) -> Self {
+    fn start(
+        dir: &Path,
+        origin: &str,
+        nodes: &[(&str, &str)],
+        gate: Option<relay_platform::shadowsocks::DestGate>,
+    ) -> Self {
         let mut stops = vec![];
         for (index, (node, enrollment)) in nodes.iter().enumerate() {
             let secret = dir.join(format!("agent-{index}.secret"));
@@ -245,7 +250,12 @@ impl Agents {
                 controller_addresses: vec![],
                 controller_proxy: None,
             };
-            tokio::spawn(agent::run(db, options, stop.clone()));
+            match gate {
+                None => tokio::spawn(agent::run(db, options, stop.clone())),
+                Some(gate) => {
+                    tokio::spawn(agent::run_with_dest_gate(db, options, stop.clone(), gate))
+                }
+            };
             stops.push(stop);
         }
         Self(stops)
@@ -260,6 +270,8 @@ impl Drop for Agents {
 }
 
 struct Panel {
+    /// `None`: agents run through `agent::run`, the production entry point.
+    gate: Option<relay_platform::shadowsocks::DestGate>,
     temp: tempfile::TempDir,
     store: Store,
     admin: Actor,
@@ -267,6 +279,13 @@ struct Panel {
     stop: CancellationToken,
 }
 impl Panel {
+    /// A panel whose agents admit literal loopback destinations (TEST-ONLY
+    /// `DestGate`), for tests that deliver to a loopback echo.
+    async fn with_loopback_gate() -> Self {
+        let mut panel = Self::new().await;
+        panel.gate = Some(loopback_gate());
+        panel
+    }
     async fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(&temp.path().join("controller.db")).unwrap();
@@ -275,6 +294,7 @@ impl Panel {
         let (address, stop) = serve(store.clone()).await;
         let api = Api::new(address, "admin").await;
         Self {
+            gate: None,
             temp,
             store,
             admin,
@@ -292,6 +312,7 @@ impl Panel {
             self.temp.path(),
             &self.api.origin,
             &[(node.id.as_str(), enrollment.as_str())],
+            self.gate,
         );
         self.api
             .until("the agent to report support", || async {
@@ -536,7 +557,7 @@ async fn refusals_become_aggregated_records_that_are_sent_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_socks5_session_shows_its_destination_and_a_denied_one_is_recorded() {
-    let panel = Panel::new().await;
+    let panel = Panel::with_loopback_gate().await;
     let (node, _agents) = panel.server("seoul").await;
     let api = &panel.api;
     let echo = tcp_echo().await;
@@ -598,6 +619,53 @@ async fn a_socks5_session_shows_its_destination_and_a_denied_one_is_recorded() {
     drop(client);
 }
 
+/// Q6 through the production path: the panel's configuration and
+/// `agent::run`, no injected gate. A SOCKS5 client that may choose private
+/// destinations still reaches neither this node's loopback nor loopback
+/// written IPv4-mapped, and the refusals are recorded. With the test gate
+/// the same request reaches the echo (the test above).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_production_agent_refuses_client_chosen_loopback() {
+    let panel = Panel::new().await;
+    let (node, _agents) = panel.server("lisbon").await;
+    let api = &panel.api;
+    let echo = tcp_echo().await;
+    let mut proxy = forward("proxy", echo.address, Protocol::Tcp);
+    proxy.targets.clear();
+    proxy.inbound_socks5 = Some(socks5::ServerConfig {
+        username: None,
+        password: None,
+        allow_private_destinations: true,
+    });
+    api.apply(&node, &[&proxy]).await;
+    let port = echo.address.port().to_be_bytes();
+    let mapped: std::net::Ipv6Addr = "::ffff:127.0.0.1".parse().unwrap();
+    for request in [
+        [&[5, 1, 0, 1, 127, 0, 0, 1][..], &port].concat(),
+        [&[5, 1, 0, 4][..], &mapped.octets(), &port].concat(),
+    ] {
+        let mut client = TcpStream::connect(proxy.listen).await.unwrap();
+        client.write_all(&[5, 1, 0]).await.unwrap();
+        let mut selected = [0u8; 2];
+        client.read_exact(&mut selected).await.unwrap();
+        assert_eq!(selected, [5, 0]);
+        client.write_all(&request).await.unwrap();
+        let mut reply = [0u8; 2];
+        timeout(Duration::from_secs(5), client.read_exact(&mut reply))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(reply[1], 0, "loopback must be refused: {request:?}");
+    }
+    // One client, one reason: both refusals land on one record.
+    let blocks = api
+        .blocks(&node, "proxy", |b| {
+            b.len() == 1 && b[0]["reason"] == "destination_denied" && b[0]["count"] == 2
+        })
+        .await;
+    assert_eq!(blocks[0]["protocol"], "socks5");
+}
+
 /// Asks to end `session` of `rule` as the panel does, with confirmation.
 async fn terminate(
     api: &Api,
@@ -643,7 +711,7 @@ async fn closed<S: AsyncRead + Unpin>(stream: &mut S) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_session_ends_from_the_panel_while_the_others_go_on() {
-    let panel = Panel::new().await;
+    let panel = Panel::with_loopback_gate().await;
     let (node, _agents) = panel.server("kyoto").await;
     let api = &panel.api;
     let (tcp_echo, udp_echo) = (tcp_echo().await, udp_echo().await);
@@ -923,6 +991,7 @@ async fn block_records_survive_a_controller_restart_once_each_and_page() {
         temp.path(),
         &api.origin,
         &[(node.id.as_str(), enrollment.as_str())],
+        None,
     );
     let node = node.id;
     api.until("the agent to report support", || async {
@@ -1673,15 +1742,14 @@ async fn socks5_hello(stream: &mut TcpStream) {
     assert_eq!(selected, [5, 0]);
 }
 fn socks5_address(command: u8, address: SocketAddr) -> Vec<u8> {
-    let SocketAddr::V4(address) = address else {
-        unreachable!()
-    };
-    [
-        &[5, command, 0, 1][..],
-        &address.ip().octets(),
-        &address.port().to_be_bytes(),
-    ]
-    .concat()
+    [&[5, command, 0][..], &socks5_target(address)].concat()
+}
+/// A SOCKS5 address (ATYP, address, port), as in requests and UDP headers.
+fn socks5_target(address: SocketAddr) -> Vec<u8> {
+    match address {
+        SocketAddr::V4(v4) => [&[1][..], &v4.ip().octets(), &v4.port().to_be_bytes()].concat(),
+        SocketAddr::V6(v6) => [&[4][..], &v6.ip().octets(), &v6.port().to_be_bytes()].concat(),
+    }
 }
 async fn h2_client(address: SocketAddr) -> (SocketAddr, SendRequest<Empty<Bytes>>) {
     let stream = TcpStream::connect(address).await.unwrap();
@@ -1751,7 +1819,7 @@ async fn one_session_of_each_inbound_that_can_end_closes_on_both_sides() {
         rule.idle_timeout_secs = 600;
     }
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     let mut node = config(rules[0].clone());
     node.rules = rules.clone();
     engine.apply(node).await.unwrap();
@@ -2177,9 +2245,9 @@ async fn proxy_header_and_tls_proxy_sessions_end_on_both_sides() {
         rule.idle_timeout_secs = 600;
     }
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::with_tls_directory(
+    let engine = loopback_engine_tls(
         Store::open(&temp.path().join("agent.db")).unwrap(),
-        Some(certificates.root.clone()),
+        certificates.root.clone(),
     );
     let mut node = config(rules[0].clone());
     node.rules = rules.clone();
@@ -2443,7 +2511,13 @@ fn ss_address(ip: Option<SocketAddr>, name: (&str, u16)) -> Vec<u8> {
             &address.port().to_be_bytes(),
         ]
         .concat(),
-        _ => [
+        Some(SocketAddr::V6(address)) => [
+            &[4][..],
+            &address.ip().octets(),
+            &address.port().to_be_bytes(),
+        ]
+        .concat(),
+        None => [
             &[3, name.0.len() as u8][..],
             name.0.as_bytes(),
             &name.1.to_be_bytes(),
@@ -2566,7 +2640,7 @@ async fn shadowsocks_sessions_answer_unsupported_and_keep_forwarding() {
         udp_over_tcp: true,
     });
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(config(ss.clone())).await.unwrap();
     let unsupported = |pick: Box<dyn Fn(&Session) -> bool + Send + Sync>| {
         let engine = &engine;
@@ -2748,9 +2822,9 @@ async fn gateway_bridges_and_shadowsocks_sessions_are_not_ended_alone() {
         allow_private_destinations: true,
         udp_over_tcp: false,
     });
-    let engine = Engine::with_tls_directory(
+    let engine = loopback_engine_tls(
         Store::open(&temp.path().join("agent.db")).unwrap(),
-        Some(certificates.root.clone()),
+        certificates.root.clone(),
     )
     .with_protocol_engine(stand_in);
     let mut node = config(bridge.clone());
@@ -2859,7 +2933,7 @@ async fn a_socks5_udp_session_ends_while_its_relay_resolves_a_name() {
         negative_max_ttl_secs: 5,
     });
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(config(proxy.clone())).await.unwrap();
 
     let mut control = TcpStream::connect(proxy.listen).await.unwrap();
@@ -2941,7 +3015,7 @@ async fn an_http2_connect_session_ends_while_one_of_its_streams_dials() {
         negative_max_ttl_secs: 5,
     });
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(config(h2.clone())).await.unwrap();
 
     let (client, mut sender) = h2_client(h2.listen).await;
@@ -2982,4 +3056,313 @@ async fn an_http2_connect_session_ends_while_one_of_its_streams_dials() {
         "{answer:?}"
     );
     engine.shutdown().await.unwrap();
+}
+
+/// Q6 (§8.5) on every managed inbound whose client chooses the destination,
+/// with the production gate and `allow_private_destinations` on, so nothing
+/// but Q6 refuses: SOCKS5 CONNECT and UDP ASSOCIATE, HTTP CONNECT (an address
+/// and a name that resolves to loopback), HTTP/2 CONNECT, Shadowsocks TCP and
+/// UDP. Each asks for this node's loopback echo; nothing reaches it, and each
+/// refusal counts once in a `destination_denied` record of its rule. The same
+/// requests reach the echo through the test-only gate in this file's
+/// data-path tests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn q6_refuses_loopback_on_every_inbound_whose_client_chooses_it() {
+    let tcp_target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tcp_address = tcp_target.local_addr().unwrap();
+    let reached = Arc::new(AtomicUsize::new(0));
+    let accepted = reached.clone();
+    tokio::spawn(async move {
+        while let Ok((_socket, _)) = tcp_target.accept().await {
+            accepted.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let udp_target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let udp_address = udp_target.local_addr().unwrap();
+    let received = reached.clone();
+    tokio::spawn(async move {
+        let mut buffer = [0u8; 512];
+        while udp_target.recv_from(&mut buffer).await.is_ok() {
+            received.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let mut socks = forward("socks", tcp_address, Protocol::Both);
+    socks.targets.clear();
+    socks.inbound_socks5 = Some(socks5::ServerConfig {
+        username: None,
+        password: None,
+        allow_private_destinations: true,
+    });
+    let mut connect = forward("connect", tcp_address, Protocol::Tcp);
+    connect.targets.clear();
+    connect.inbound_http_connect = Some(http_connect::ServerConfig {
+        username: None,
+        password: None,
+        allow_private_destinations: true,
+    });
+    let mut h2 = forward("h2", tcp_address, Protocol::Tcp);
+    h2.targets.clear();
+    h2.inbound_http2_connect = Some(http2_connect::ServerConfig {
+        username: None,
+        password: None,
+        bearer_token_sha256: vec![format!("{:x}", Sha256::digest(b"token"))],
+        allow_private_destinations: true,
+        max_concurrent_streams: 8,
+        socket_buffer_bytes: None,
+    });
+    let psk: Vec<u8> = (0..16).collect();
+    let mut ss = forward("ss", tcp_address, Protocol::Both);
+    ss.targets.clear();
+    ss.inbound_shadowsocks = Some(shadowsocks::ServerConfig {
+        method: shadowsocks::Method::Blake3Aes128Gcm,
+        password: {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(&psk)
+        },
+        allow_private_destinations: true,
+        udp_over_tcp: false,
+    });
+    let rules = vec![socks.clone(), connect.clone(), h2.clone(), ss.clone()];
+    let temp = tempfile::tempdir().unwrap();
+    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let mut node = config(rules[0].clone());
+    node.rules = rules;
+    engine.apply(node).await.unwrap();
+
+    // SOCKS5 CONNECT.
+    let mut client = TcpStream::connect(socks.listen).await.unwrap();
+    socks5_hello(&mut client).await;
+    client
+        .write_all(&socks5_address(1, tcp_address))
+        .await
+        .unwrap();
+    let mut reply = [0u8; 2];
+    timeout(Duration::from_secs(5), client.read_exact(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(reply[1], 0, "SOCKS5 CONNECT reached loopback");
+
+    // SOCKS5 UDP ASSOCIATE.
+    let mut control = TcpStream::connect(socks.listen).await.unwrap();
+    socks5_hello(&mut control).await;
+    control
+        .write_all(&socks5_address(3, "0.0.0.0:0".parse().unwrap()))
+        .await
+        .unwrap();
+    let relay = socks5_reply(&mut control).await;
+    let associated = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = udp_address.port().to_be_bytes();
+    associated
+        .send_to(
+            &[
+                &[0, 0, 0, 1, 127, 0, 0, 1, port[0], port[1]][..],
+                b"socks-udp",
+            ]
+            .concat(),
+            relay,
+        )
+        .await
+        .unwrap();
+
+    // HTTP CONNECT, to the address and to a name that resolves to it.
+    for target in [
+        tcp_address.to_string(),
+        format!("localhost:{}", tcp_address.port()),
+    ] {
+        let mut tunnel = TcpStream::connect(connect.listen).await.unwrap();
+        tunnel
+            .write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut head = [0u8; 12];
+        timeout(Duration::from_secs(5), tunnel.read_exact(&mut head))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!head.starts_with(b"HTTP/1.1 200"), "{target}: {head:?}");
+    }
+
+    // HTTP/2 CONNECT.
+    let (_, mut sender) = h2_client(h2.listen).await;
+    let request = Request::builder()
+        .method("CONNECT")
+        .uri(format!("http://{tcp_address}"))
+        .header("proxy-authorization", "Bearer token")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let response = timeout(Duration::from_secs(5), sender.send_request(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::OK);
+
+    // Shadowsocks TCP and UDP.
+    let mut ss_client = TcpStream::connect(ss.listen).await.unwrap();
+    let (_, request) = SsStream::request(&psk, &ss_address(Some(tcp_address), ("", 0)), b"ss-tcp");
+    ss_client.write_all(&request).await.unwrap();
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    socket
+        .send_to(&ss_datagram(&psk, 9, 0, udp_address, b"ss-udp"), ss.listen)
+        .await
+        .unwrap();
+
+    let refused = |rule: &str| -> u64 {
+        engine
+            .connection_report(&[], &Cursor::default(), None)
+            .blocks
+            .map(|batch| batch.entries)
+            .unwrap_or_default()
+            .iter()
+            .filter(|b| b.rule_id == rule && b.reason == "destination_denied")
+            .map(|b| b.count)
+            .sum()
+    };
+    let expected = [("socks", 2), ("connect", 2), ("h2", 1), ("ss", 2)];
+    let until = Instant::now() + Duration::from_secs(5);
+    while expected.iter().any(|&(rule, n)| refused(rule) < n) && Instant::now() < until {
+        sleep(Duration::from_millis(20)).await;
+    }
+    for (rule, n) in expected {
+        assert_eq!(
+            refused(rule),
+            n,
+            "{rule}: {:?}",
+            engine
+                .connection_report(&[], &Cursor::default(), None)
+                .blocks
+        );
+    }
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(reached.load(Ordering::SeqCst), 0, "loopback was reached");
+    drop((client, control, ss_client));
+    engine.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn q6_hidden_loopback_is_refused_even_with_the_test_gate() {
+    for relaxed in [false, true] {
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let tcp_addr = tcp.local_addr().unwrap();
+        let udp_addr = udp.local_addr().unwrap();
+        let mut socks = forward("socks", tcp_addr, Protocol::Both);
+        socks.targets.clear();
+        socks.inbound_socks5 = Some(socks5::ServerConfig {
+            username: None,
+            password: None,
+            allow_private_destinations: true,
+        });
+        let psk: Vec<u8> = (0..16).collect();
+        let mut ss = forward("ss", tcp_addr, Protocol::Both);
+        ss.targets.clear();
+        ss.inbound_shadowsocks = Some(shadowsocks::ServerConfig {
+            method: shadowsocks::Method::Blake3Aes128Gcm,
+            password: {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD.encode(&psk)
+            },
+            allow_private_destinations: true,
+            udp_over_tcp: false,
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(&temp.path().join("agent.db")).unwrap();
+        let engine = if relaxed {
+            loopback_engine(store)
+        } else {
+            Engine::new(store)
+        };
+        let mut node = config(socks.clone());
+        node.rules.push(ss.clone());
+        engine.apply(node).await.unwrap();
+        let mut control = TcpStream::connect(socks.listen).await.unwrap();
+        socks5_hello(&mut control).await;
+        control
+            .write_all(&socks5_address(3, "0.0.0.0:0".parse().unwrap()))
+            .await
+            .unwrap();
+        let relay = socks5_reply(&mut control).await;
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut buf = [0; 64];
+        for (packet, host) in ["::ffff:127.0.0.1", "64:ff9b::7f00:1", "127.0.0.1"]
+            .into_iter()
+            .enumerate()
+        {
+            let control_case = packet == 2;
+            if control_case && !relaxed {
+                break;
+            }
+            let ip = host.parse().unwrap();
+            let mut client = TcpStream::connect(socks.listen).await.unwrap();
+            socks5_hello(&mut client).await;
+            client
+                .write_all(&socks5_address(1, SocketAddr::new(ip, tcp_addr.port())))
+                .await
+                .unwrap();
+            let mut reply = [0; 2];
+            timeout(Duration::from_secs(5), client.read_exact(&mut reply))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(reply[1] == 0, control_case, "{host}");
+            let to = SocketAddr::new(ip, udp_addr.port());
+            socket
+                .send_to(
+                    &[&[0, 0, 0][..], &socks5_target(to), b"socks"].concat(),
+                    relay,
+                )
+                .await
+                .unwrap();
+            socket
+                .send_to(&ss_datagram(&psk, 9, packet as u64, to, b"ss"), ss.listen)
+                .await
+                .unwrap();
+            if control_case {
+                timeout(Duration::from_secs(5), async {
+                    tcp.accept().await.unwrap();
+                    let mut payloads = Vec::new();
+                    for _ in 0..2 {
+                        let len = udp.recv(&mut buf).await.unwrap();
+                        payloads.push(buf[..len].to_vec());
+                    }
+                    payloads.sort();
+                    assert_eq!(payloads, [b"socks".to_vec(), b"ss".to_vec()]);
+                })
+                .await
+                .unwrap();
+            } else {
+                timeout(Duration::from_secs(5), async {
+                    loop {
+                        let report = engine.connection_report(&[], &Cursor::default(), None);
+                        let mut counts = [0u64; 2];
+                        for entry in report.blocks.into_iter().flat_map(|batch| batch.entries) {
+                            if entry.reason == "destination_denied" {
+                                counts[usize::from(entry.rule_id == "ss")] += entry.count;
+                            }
+                        }
+                        let n = packet as u64 + 1;
+                        if counts == [2 * n, n] {
+                            break;
+                        }
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .expect("missing destination_denied records");
+                assert!(
+                    timeout(Duration::from_millis(100), tcp.accept())
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    timeout(Duration::from_millis(100), udp.recv(&mut buf))
+                        .await
+                        .is_err()
+                );
+            }
+        }
+        drop(control);
+        engine.shutdown().await.unwrap();
+    }
 }

@@ -17,7 +17,7 @@
 - 只接受请求行 `CONNECT authority HTTP/1.0|1.1`；其他方法返回 405。
 - `authority` 支持 IPv4、IPv6（`[::1]:443`）和域名加端口；端口不能为 0。
 - 未配置用户名/密码时无认证；配置时必须成对。认证使用 `Proxy-Authorization: Basic base64(user:password)`，缺失/错误返回 407，并带 `Proxy-Authenticate: Basic`。
-- 默认拒绝回环/私网/链路本地等非公网目的地；测试可显式允许。
+- 默认拒绝回环/私网/链路本地等非公网目的地；`allow_private_destinations` 只放开私有网段，回环、链路本地和云元数据地址永远被拒绝（0.155.0 起，见 [DESTINATION_ACL.md](DESTINATION_ACL.md#客户端自选目的地的保留集合q601510)）。
 - 规则必须 `protocol=tcp`、`targets=[]`，且不能同时配置 Shadowsocks 或 SOCKS5 入口。
 - 可与入口 TLS、WebSocket/WSS、PROXY protocol 组合；处理顺序为 PROXY（按位置）→ TLS → WS → HTTP CONNECT。
 - 连接目标成功后才返回 `200 Connection Established`；失败返回 502。连接后按原始字节双向转发，复用统一 ACL、配额、限速、用户份额和路由。

@@ -337,7 +337,31 @@ async fn bounded_json<T: DeserializeOwned>(mut response: reqwest::Response) -> R
 }
 
 pub async fn run(store: Store, options: AgentOptions, stop: CancellationToken) -> Result<()> {
-    run_agent(store, options, stop, crate::speed_test::CLOUDFLARE).await
+    run_agent(
+        store,
+        options,
+        stop,
+        crate::speed_test::CLOUDFLARE,
+        crate::shadowsocks::DestGate::default(),
+    )
+    .await
+}
+
+/// TEST-ONLY. [`run`] with another destination gate, so integration tests
+/// that start an agent in this process can deliver to a loopback echo
+/// ([`crate::shadowsocks::DestGate::allow_loopback_for_tests`]). Production
+/// never calls this: the gate is an argument, not part of [`AgentOptions`],
+/// so neither the panel, a config file nor a command-line flag can choose
+/// it, and the `DestGate` guard tests reject any production caller of the
+/// relaxed constructor.
+#[doc(hidden)]
+pub async fn run_with_dest_gate(
+    store: Store,
+    options: AgentOptions,
+    stop: CancellationToken,
+    gate: crate::shadowsocks::DestGate,
+) -> Result<()> {
+    run_agent(store, options, stop, crate::speed_test::CLOUDFLARE, gate).await
 }
 
 /// [`run`] with another public speed service than Cloudflare's, for tests
@@ -350,7 +374,14 @@ pub async fn run_with_speed_test_service(
     stop: CancellationToken,
     service: String,
 ) -> Result<()> {
-    run_agent(store, options, stop, &service).await
+    run_agent(
+        store,
+        options,
+        stop,
+        &service,
+        crate::shadowsocks::DestGate::default(),
+    )
+    .await
 }
 
 async fn run_agent(
@@ -358,6 +389,7 @@ async fn run_agent(
     options: AgentOptions,
     stop: CancellationToken,
     speed_service: &str,
+    gate: crate::shadowsocks::DestGate,
 ) -> Result<()> {
     let _instance = store.lock_instance()?;
     store.set_kind("agent")?;
@@ -457,10 +489,8 @@ async fn run_agent(
     let mut resume_pending = lease.resuming_budget;
     let mut budget_recovery = None;
     let mut sampler = crate::system::Sampler::default();
-    let engine = Arc::new(Engine::with_tls_directory(
-        store.clone(),
-        options.tls_directory,
-    ));
+    let engine =
+        Arc::new(Engine::with_tls_directory(store.clone(), options.tls_directory).gated(gate));
     // The firewall policy in force when the agent stopped holds until the
     // controller sends another.
     if let Some(saved) = store.metadata(FIREWALL_POLICY)?

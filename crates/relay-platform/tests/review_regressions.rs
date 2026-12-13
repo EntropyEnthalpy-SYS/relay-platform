@@ -234,7 +234,7 @@ async fn shadowsocks_replay_state_survives_compatible_rule_revisions() {
     });
     let listen = r.listen;
     let mut config = config(r);
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(config.clone()).await.unwrap();
     let request = ss_request(address, &psk, [42; 16]);
     send_ss(listen, &request).await;

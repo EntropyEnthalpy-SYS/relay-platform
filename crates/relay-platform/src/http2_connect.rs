@@ -150,6 +150,18 @@ impl Drop for Active {
 }
 
 pub async fn serve(listener: TcpListener, config: http_connect::ServerConfig) -> Result<()> {
+    serve_with_gate(listener, config, crate::shadowsocks::DestGate::default()).await
+}
+
+/// TEST-ONLY seam: the standalone CLI HTTP/2 CONNECT proxy with an injected
+/// destination gate. Production (`main.rs`) calls [`serve`], which uses the
+/// strict default.
+#[doc(hidden)]
+pub async fn serve_with_gate(
+    listener: TcpListener,
+    config: http_connect::ServerConfig,
+    gate: crate::shadowsocks::DestGate,
+) -> Result<()> {
     http_connect::validate(&config)?;
     let server = Arc::new(config);
     loop {
@@ -157,7 +169,7 @@ pub async fn serve(listener: TcpListener, config: http_connect::ServerConfig) ->
         stream.set_nodelay(true).ok();
         let server = server.clone();
         tokio::spawn(async move {
-            if let Err(error) = serve_connection(stream, server, peer).await {
+            if let Err(error) = serve_connection(stream, server, peer, gate).await {
                 tracing::debug!(%peer, %error, "HTTP/2 CONNECT connection ended");
             }
         });
@@ -168,6 +180,23 @@ pub async fn serve_tls(
     listener: TcpListener,
     config: http_connect::ServerConfig,
     acceptor: TlsAcceptor,
+) -> Result<()> {
+    serve_tls_with_gate(
+        listener,
+        config,
+        acceptor,
+        crate::shadowsocks::DestGate::default(),
+    )
+    .await
+}
+
+/// TEST-ONLY seam: TLS variant of [`serve_with_gate`].
+#[doc(hidden)]
+pub async fn serve_tls_with_gate(
+    listener: TcpListener,
+    config: http_connect::ServerConfig,
+    acceptor: TlsAcceptor,
+    gate: crate::shadowsocks::DestGate,
 ) -> Result<()> {
     http_connect::validate(&config)?;
     let server = Arc::new(config);
@@ -187,7 +216,7 @@ pub async fn serve_tls(
                     return;
                 }
             };
-            if let Err(error) = serve_connection(stream, server, peer).await {
+            if let Err(error) = serve_connection(stream, server, peer, gate).await {
                 tracing::debug!(%peer, %error, "HTTP/2 CONNECT connection ended");
             }
         });
@@ -198,6 +227,7 @@ async fn serve_connection<S>(
     stream: S,
     config: Arc<http_connect::ServerConfig>,
     peer: SocketAddr,
+    gate: crate::shadowsocks::DestGate,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -207,7 +237,7 @@ where
         config: Arc::new((*config).clone().into()),
         dial: Arc::new(move |destination| {
             Box::pin(async move {
-                let target = resolve_target(&destination, private)
+                let target = resolve_target(&destination, private, gate)
                     .await
                     .ok_or(StatusCode::FORBIDDEN)?;
                 let stream = TcpStream::connect(target)
@@ -483,14 +513,16 @@ fn authorized(headers: &hyper::HeaderMap, config: &ServerConfig) -> bool {
     false
 }
 
-async fn resolve_target(destination: &Destination, allow_private: bool) -> Option<SocketAddr> {
+async fn resolve_target(
+    destination: &Destination,
+    allow_private: bool,
+    gate: crate::shadowsocks::DestGate,
+) -> Option<SocketAddr> {
     match destination {
-        Destination::Ip(address) => {
-            (allow_private || crate::shadowsocks::public(address.ip())).then_some(*address)
-        }
+        Destination::Ip(address) => gate.admits(address.ip(), allow_private).then_some(*address),
         Destination::Domain(name, port) => {
             let mut addresses = tokio::net::lookup_host((name.as_str(), *port)).await.ok()?;
-            addresses.find(|address| allow_private || crate::shadowsocks::public(address.ip()))
+            addresses.find(|address| gate.admits(address.ip(), allow_private))
         }
     }
 }

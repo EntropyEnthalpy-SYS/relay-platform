@@ -20,6 +20,12 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+/// TEST-ONLY: these probes deliver to a loopback echo, which Q6 refuses in
+/// production; the relaxed gate admits a literal loopback address as private.
+fn loopback_gate() -> relay_platform::shadowsocks::DestGate {
+    relay_platform::shadowsocks::DestGate::allow_loopback_for_tests()
+}
+
 async fn tcp_echo() -> (SocketAddr, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -84,7 +90,12 @@ async fn exercise_h2(tls_enabled: bool) -> serde_json::Value {
         .unwrap();
         let (connector, name) =
             http2_connect::tls_connector_h2(&certs.root.join("root/ca.pem"), "relay.test").unwrap();
-        let server = tokio::spawn(http2_connect::serve_tls(listener, config, acceptor));
+        let server = tokio::spawn(http2_connect::serve_tls_with_gate(
+            listener,
+            config,
+            acceptor,
+            loopback_gate(),
+        ));
         let tls = connector
             .connect(name, TcpStream::connect(addr).await.unwrap())
             .await
@@ -92,7 +103,11 @@ async fn exercise_h2(tls_enabled: bool) -> serde_json::Value {
         assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
         (server, open_h2(tls, target).await)
     } else {
-        let server = tokio::spawn(http2_connect::serve(listener, config));
+        let server = tokio::spawn(http2_connect::serve_with_gate(
+            listener,
+            config,
+            loopback_gate(),
+        ));
         (
             server,
             open_h2(TcpStream::connect(addr).await.unwrap(), target).await,
@@ -189,12 +204,13 @@ async fn mux(socks: bool, max_streams: usize) -> Mux {
         vec![],
     ));
     let client = if socks {
-        tokio::spawn(reverse_mux::client_mux_udp_socks5_with_allowlist(
+        tokio::spawn(reverse_mux::client_mux_udp_socks5_with_allowlist_gated(
             control_addr,
             target.to_string(),
             token,
             true,
             vec!["127.0.0.1/32".parse().unwrap()],
+            loopback_gate(),
         ))
     } else {
         tokio::spawn(reverse_mux::client_mux(

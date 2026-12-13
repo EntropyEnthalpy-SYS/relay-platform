@@ -1136,11 +1136,15 @@ async fn udp_socks5_mode_reaches_two_targets() {
         300,
         vec![],
     ));
-    let client = tokio::spawn(reverse_mux::client_mux_udp_socks5_with_policy(
+    // TEST-ONLY relaxed gate: the two targets are loopback echoes, which Q6
+    // refuses in production for every policy.
+    let client = tokio::spawn(reverse_mux::client_mux_udp_socks5_with_allowlist_gated(
         control_addr,
         "127.0.0.1:9".into(),
         "udp-socks-token".into(),
         true,
+        vec![],
+        common::loopback_gate(),
     ));
     tokio::time::sleep(Duration::from_millis(100)).await;
     let probe = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -1167,6 +1171,57 @@ async fn udp_socks5_mode_reaches_two_targets() {
     client.abort();
 }
 
+/// Q6 on the production command's UDP SOCKS5 client (no injected gate): with
+/// private destinations allowed and loopback on the allowlist, a loopback
+/// target, plain or IPv4-mapped, still receives nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn the_production_udp_socks5_client_refuses_loopback() {
+    use relay_platform::shadowsocks::Destination;
+    let control = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let control_addr = control.local_addr().unwrap();
+    let public = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let public_udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let public_udp_addr = public_udp.local_addr().unwrap();
+    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let target_addr = target.local_addr().unwrap();
+    let server = tokio::spawn(reverse_mux::serve_mux_plain_udp(
+        control,
+        public,
+        "udp-q6-token".into(),
+        std::sync::Arc::new(public_udp),
+        8,
+        300,
+        vec![],
+    ));
+    let client = tokio::spawn(reverse_mux::client_mux_udp_socks5_with_allowlist(
+        control_addr,
+        "127.0.0.1:9".into(),
+        "udp-q6-token".into(),
+        true,
+        vec![
+            "127.0.0.0/8".parse::<ipnet::IpNet>().unwrap(),
+            "::ffff:127.0.0.0/104".parse::<ipnet::IpNet>().unwrap(),
+        ],
+    ));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let probe = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    probe.connect(public_udp_addr).await.unwrap();
+    let mapped = std::net::SocketAddr::new("::ffff:127.0.0.1".parse().unwrap(), target_addr.port());
+    for destination in [target_addr, mapped] {
+        let request =
+            relay_platform::socks5::encode_udp_datagram(&Destination::Ip(destination), b"q6");
+        probe.send(&request).await.unwrap();
+    }
+    let mut buffer = [0u8; 16];
+    assert!(
+        timeout(Duration::from_millis(500), target.recv_from(&mut buffer))
+            .await
+            .is_err()
+    );
+    server.abort();
+    client.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn udp_socks5_default_rejects_private_targets() {
     use relay_platform::shadowsocks::Destination;
@@ -1186,10 +1241,18 @@ async fn udp_socks5_default_rejects_private_targets() {
         300,
         vec![],
     ));
-    let client = tokio::spawn(reverse_mux::client_mux_udp_socks5(
+    // Private destinations off (the CLI default). Under Q6 a loopback target
+    // is refused for any policy, so with the production gate this test would
+    // pass even if the switch were ignored. The TEST-ONLY relaxed gate admits
+    // a literal loopback address as private, so the switch alone refuses it:
+    // without the switch check the datagram is delivered and the test fails.
+    let client = tokio::spawn(reverse_mux::client_mux_udp_socks5_with_allowlist_gated(
         control_addr,
         "127.0.0.1:9".into(),
         "udp-private-token".into(),
+        false,
+        vec![],
+        common::loopback_gate(),
     ));
     tokio::time::sleep(Duration::from_millis(100)).await;
     let probe = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -1226,12 +1289,17 @@ async fn udp_socks5_allowlist_rejects_an_unlisted_target() {
         300,
         vec![],
     ));
-    let client = tokio::spawn(reverse_mux::client_mux_udp_socks5_with_allowlist(
+    // Private destinations on, but the target is not on the allowlist. Under
+    // Q6 a loopback target is refused for any policy; the TEST-ONLY relaxed
+    // gate admits it as private, so only the allowlist refuses it: without the
+    // allowlist check the datagram is delivered and the test fails.
+    let client = tokio::spawn(reverse_mux::client_mux_udp_socks5_with_allowlist_gated(
         control_addr,
         "127.0.0.1:9".into(),
         "udp-allow-token".into(),
         true,
         vec!["192.0.2.0/24".parse::<ipnet::IpNet>().unwrap()],
+        common::loopback_gate(),
     ));
     tokio::time::sleep(Duration::from_millis(100)).await;
     let probe = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();

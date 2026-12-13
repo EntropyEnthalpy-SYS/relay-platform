@@ -31,7 +31,8 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     await cdp('Runtime.enable');await cdp('Page.enable');
     if(proxyMode){
       await cdp('Fetch.enable',{handleAuthRequests:true});
-      await cdp('Page.navigate',{url:`https://127.0.0.1:${access.https_origin_port}/browser-proxy`});
+      // 0.155.0 refuses loopback destinations; the lab origin is on its private address.
+      await cdp('Page.navigate',{url:`https://${access.private_address}:${access.https_origin_port}/browser-proxy`});
       await wait(`document.body?.textContent.trim() === 'relay-browser-proxy-accepted'`);
       assert.ok(challenges>0,'proxy authentication was not exercised');
       const version=await cdp('Browser.getVersion');

@@ -10,7 +10,7 @@ A managed tunnel uses the ordinary engine path for persistent upload/download ac
 |---|---|
 | `username`, `password` | Optional paired Basic credentials. |
 | `bearer_token_sha256` | Up to eight distinct 64-character SHA-256 hexadecimal digests. No raw Bearer tokens are stored. |
-| `allow_private_destinations` | Defaults to false. Destination ACLs still apply when true. |
+| `allow_private_destinations` | Defaults to false. Destination ACLs still apply when true. Since 0.155.0 loopback, link-local, the cloud metadata addresses and IPv6 forms carrying them are refused even when true, here and in `relay http2-connect` (see [DESTINATION_ACL.md](DESTINATION_ACL.md#客户端自选目的地的保留集合q601510)). |
 | `max_concurrent_streams` | 1–4096; default 128. Shared across every TCP connection and listen port of the rule, including pending destination connects. |
 | `socket_buffer_bytes` | Optional 16 KiB–4 MiB request for each send/receive OS buffer, on ingress and destination TCP sockets. Omit for OS autotuning. Linux normally doubles the requested size for accounting. |
 
@@ -52,8 +52,8 @@ Telemetry adds `active_http2_streams`, a node-detail UI row, and the Prometheus 
 
 - `cargo test --locked --test managed_http2 -- --test-threads=1` checks metering/quota, multi-connection limits, ACLs, shared rates, rotation, TLS/mTLS/ALPN, expiry/disable/idle cleanup and templates.
 - `node scripts/test_web_http2.cjs web/app.js` checks editor serialization and invalid input.
-- `scripts/check_linux_capacity.py` creates isolated systemd units, a real controller/agent pair, test certificates, curl loads and private fixture credentials. It needs root on a test host with systemd/cgroup v2, Python, curl with HTTP/2 support and OpenSSL. Read its arguments first. It does not upgrade an existing installation or alter the firewall.
-- `scripts/check_browser_http2.cjs PRIVATE_LAB_JSON OUTPUT [--proxy]` exercises a fresh Chromium profile through CDP. The normal mode tests panel interactions; `--proxy` tests an HTTPS origin through the HTTP/2 proxy. Certificate pinning applies only to the generated test certificate.
+- `scripts/check_linux_capacity.py` creates isolated systemd units, a real controller/agent pair, test certificates, curl loads and private fixture credentials. It needs root on a test host with systemd/cgroup v2, Python, curl with HTTP/2 support and OpenSSL. Read its arguments first. It does not upgrade an existing installation or alter the firewall. It requires `--private-address` (an RFC 1918 IPv4 address such as `10.255.77.1`): from 0.155.0 Relay refuses loopback destinations, so the HTTP/2 CONNECT and gateway origins listen on that address, which the lab places on `lo` (with `sudo -n` unless root) and removes afterwards; before measuring, a Strict self-check requires a CONNECT to a loopback canary to be refused.
+- `scripts/check_browser_http2.cjs PRIVATE_LAB_JSON OUTPUT [--proxy]` exercises a fresh Chromium profile through CDP. The normal mode tests panel interactions; `--proxy` tests an HTTPS origin on the lab's private address through the HTTP/2 proxy. Certificate pinning applies only to the generated test certificate.
 - Create `WORKDIR/start-soak` after external probes to release the bounded soak gate. The lab stops its own service units at completion. Test credential files and browser profiles are private fixtures and must not be included in public packages.
 
 Protocol references: [HTTP/2 CONNECT and resource considerations](https://www.rfc-editor.org/rfc/rfc9113.html), [Basic authentication](https://www.rfc-editor.org/rfc/rfc7617.html), [curl HTTPS proxy options](https://curl.se/docs/manpage.html).

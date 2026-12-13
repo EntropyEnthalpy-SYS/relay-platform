@@ -312,6 +312,22 @@ impl Config {
                     "Reality requires VLESS"
                 );
                 validate_target(handshake)?;
+                // Q6: a literal reserved IP as Reality's camouflage fallback
+                // would let the gateway's SOCKS bridge reach loopback, link-local
+                // or cloud metadata. Reject it early; a domain fallback is judged
+                // at runtime by the bridge (shadowsocks::admits). Only the
+                // reserved set: `admits(ip, true)` ignores the private switch,
+                // so a literal private address is accepted as before and left to
+                // the bridge, like any other destination.
+                if let Some((host, _)) = handshake.rsplit_once(':') {
+                    let host = host.trim_matches(['[', ']']);
+                    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+                        ensure!(
+                            crate::shadowsocks::admits(ip, true),
+                            "Reality handshake target {ip} is a reserved address (loopback, link-local, cloud metadata, embedded IPv4); use a routable camouflage target"
+                        );
+                    }
+                }
                 validate_target(&format!("{server_name}:443"))?;
                 ensure!(
                     URL_SAFE_NO_PAD.decode(private_key)?.len() == 32,

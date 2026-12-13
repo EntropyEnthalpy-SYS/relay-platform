@@ -17,7 +17,7 @@
 
 - 这是 SOCKS5 UDP 的 loopback 冒烟数据，验证 0.36.0 的关联级 socket 复用和 0.37.0 的计量路径不会破坏转发；数字只对该二进制、硬件和 Python 回显有效。
 - 不是 WAN、真实 SOCKS5 客户端、UDP 分片、多目标并发、TLS、CPU/RSS 采样、72 小时稳定性或生产 SLA；没有做与直连/iPerf3/竞品的对照。
-- 脚本是 `scripts/bench_socks5_udp.py`，报告由同一 Release 二进制生成。
+- 脚本是 `scripts/bench_socks5_udp.py`，报告由同一 Release 二进制生成。从 0.155.0 起须加 `--private-address`（RFC 1918 IPv4 地址，如 `10.255.77.1`）：0.155.0 拒绝回环目的地，脚本用 `sudo -n` 把该地址临时加到 `lo` 作为回显目标、结束后删除，并在测量前严格自检发往回环的数据报被拒绝。
 
 ## 0.33.0（2026-10-27）
 

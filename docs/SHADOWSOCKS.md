@@ -19,7 +19,7 @@ TCP 与 UDP 都已支持（规则协议选 `tcp`、`udp` 或 `both`，建议 `bo
 | --- | --- |
 | `method` | `2022-blake3-aes-128-gcm`、`2022-blake3-aes-256-gcm`、`2022-blake3-chacha20-poly1305`，或旧版 `aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305` |
 | `password` | 2022 方式：该方式长度（16 或 32 字节）的 base64 密钥；旧版方式：1..256 字节的密码，按所有客户端相同的 EVP_BytesToKey 转为密钥 |
-| `allow_private_destinations` | 默认 `false`：拒绝回环、私有网段（10/8、172.16/12、192.168/16、100.64/10）、链路本地（含 169.254.169.254 云元数据）、ULA、组播、保留与文档地址，以及可映射到 IPv4 私网的 NAT64 / IPv4 兼容 IPv6；域名解析后逐个检查。设为 `true` 时客户端可访问节点所在内网 |
+| `allow_private_destinations` | 默认 `false`：拒绝回环、私有网段（10/8、172.16/12、192.168/16、100.64/10）、链路本地（含 169.254.169.254 云元数据）、ULA、组播、保留与文档地址，以及可映射到 IPv4 私网的 NAT64 / IPv4 兼容 IPv6；域名解析后逐个检查。设为 `true` 时客户端可访问节点所在内网，但回环、链路本地、云元数据地址等保留集合仍被拒绝（0.155.0 起，见 [DESTINATION_ACL.md](DESTINATION_ACL.md#客户端自选目的地的保留集合q601510)） |
 
 - `targets` 必须为空；不能同时启用入口 TLS、入口 WebSocket、多路聚合或健康检查。可与入口 PROXY 报头、来源 ACL、配额、限速、到期、出口绑定和 DNS 缓存同时使用；出口绑定和 DNS 缓存作用于客户端请求的目的地址。
 - 控制台“添加规则”中展开“Shadowsocks 代理服务”，选择加密方式后自动生成密钥；规则列表的“分享链接”生成 SIP002 `ss://` 链接（2022 方式不做 base64，旧版方式为 URL 安全 base64），可直接导入客户端。客户端经入口节点中转时，链接中填写入口节点的地址和端口。
@@ -46,4 +46,4 @@ TCP 与 UDP 都已支持（规则协议选 `tcp`、`udp` 或 `both`，建议 `bo
 
 ## 验证
 
-`scripts/check_shadowsocks_interop.py --sslocal <shadowsocks-rust sslocal> --output <json>` 用 shadowsocks-rust 客户端依次测试六种方式：TCP 的 IP 与域名目的地、半关闭、4 MiB 双向逐字节校验，UDP（SOCKS5 UDP ASSOCIATE）0～60000 字节的数据报、IP 与域名目的地和回复来源地址；以及默认策略拒绝回环、错误密钥和重放（TCP 与 UDP），2022 关联跟随客户端换地址、乱序包号只接受一次、规则修改结束关联后重放仍被拒绝，并核对账本只记录应用数据。结果见 [VALIDATION.md](VALIDATION.md)。
+`scripts/check_shadowsocks_interop.py --sslocal <shadowsocks-rust sslocal> --private-address 10.255.77.1 --output <json>` 用 shadowsocks-rust 客户端依次测试六种方式：TCP 的 IP 与域名目的地、半关闭、4 MiB 双向逐字节校验，UDP（SOCKS5 UDP ASSOCIATE）0～60000 字节的数据报、IP 与域名目的地和回复来源地址，解析到回环的测试域名在查询之后被拒绝；以及默认策略拒绝私有目的地、错误密钥和重放（TCP 与 UDP），2022 关联跟随客户端换地址、乱序包号只接受一次、规则修改结束关联后重放仍被拒绝，并核对账本只记录应用数据。0.155.0 起即使允许私有目的地也拒绝回环目的地，因此回显目标监听在 `--private-address`（RFC 1918 IPv4 地址）上：脚本用 `sudo -n` 把它临时加到 `lo`、结束后删除，并先严格自检发往回环的请求被拒绝。域名经本次运行在该地址上启动的 DNS 桩解析（规则 `dns_cache`），脚本核对每次域名查询都到达了桩。结果见 [VALIDATION.md](VALIDATION.md)。

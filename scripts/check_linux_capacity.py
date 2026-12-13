@@ -2,6 +2,9 @@
 """Opt-in Linux/systemd acceptance lab; all services use isolated state and unit names.
 Resource caps apply only to relay processes. curl and the local HTTP origin run
 outside those caps. Results are workload evidence, not a universal VPS minimum.
+HTTP/2 CONNECT and gateway destinations are origins on --private-address (placed
+on lo for the run) because 0.155.0 refuses loopback destinations; a Strict
+self-check first proves that refusal. The TCP baseline's fixed target stays on loopback.
 """
 import argparse
 import concurrent.futures
@@ -21,6 +24,8 @@ import time
 import uuid
 import urllib.request
 import urllib.error
+
+import private_target
 
 
 def run(*args, **kwargs):
@@ -116,6 +121,7 @@ def main():
                         help='independent 64-reader rounds; every round must pass')
     parser.add_argument('--protocol-engine', type=Path, help='also run six managed gateways in the agent cgroup; profiles become 64/128/192/256 MiB')
     parser.add_argument('--start-soak-immediately', action='store_true', help='do not wait for an external coordination file')
+    private_target.add_argument(parser)
     args = parser.parse_args()
     if args.endurance_seconds < 10 or args.endurance_seconds > 86400:
         parser.error('endurance-seconds must be 10..86400')
@@ -123,12 +129,18 @@ def main():
         parser.error('socket-buffer-bytes must be 0 or 16384..4194304')
     if not 1 <= args.steady_rounds <= 20:
         parser.error('steady-rounds must be 1..20')
+    with private_target.on_loopback(args.private_address):
+        lab(args)
+
+
+def lab(args):
     os.umask(0o077)
     root = args.workdir.resolve(); root.mkdir(parents=True, exist_ok=False)
     evidence = root / 'evidence'; evidence.mkdir()
     binary = args.binary.resolve()
     prefix = 'relay-lab-' + secrets.token_hex(3)
-    results = {'build': json.loads(run(binary, 'build-info')), 'profiles': [], 'controller_profiles': [],
+    private = args.private_address
+    results = {'build': json.loads(run(binary, 'build-info')), 'private_address': private, 'profiles': [], 'controller_profiles': [],
                'method': 'One CPU quota, no swap; local curl/origin outside relay cgroup. No network-emulation or bare-VPS claim.'}
     save(evidence / 'capacity.json', results)
     password = secrets.token_hex(24); password_path = root / 'admin.secret'; password_path.write_text(password)
@@ -139,15 +151,19 @@ def main():
         '-keyout',tls/'root/key.pem','-out',tls/'root/ca.pem')
     run('openssl','req','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-subj','/CN=relay.lab',
         '-keyout',tls/'server/key.pem','-out',tls/'server/request.pem')
-    ext = tls/'server/ext.cnf'; ext.write_text(f'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1,IP:{args.public_host}\n')
+    ext = tls/'server/ext.cnf'; ext.write_text(f'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1,IP:{private},IP:{args.public_host}\n')
     run('openssl','x509','-req','-in',tls/'server/request.pem','-CA',tls/'root/ca.pem','-CAkey',tls/'root/key.pem',
         '-CAcreateserial','-days','2','-extfile',ext,'-out',tls/'server/cert.pem')
     for key in tls.rglob('key.pem'): key.chmod(0o600)
     origin = OriginServer(('127.0.0.1',0), Origin)
     threading.Thread(target=origin.serve_forever, daemon=True).start()
     origin_port = origin.server_address[1]
+    # Loopback origin: fixed TCP baseline target. Same port on the private
+    # address: client-chosen HTTP/2 CONNECT and gateway destination.
+    private_origin = OriginServer((private,origin_port), Origin)
+    threading.Thread(target=private_origin.serve_forever, daemon=True).start()
     udp_origin = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    udp_origin.bind(('127.0.0.1',0))
+    udp_origin.bind((private,0))
     udp_port = udp_origin.getsockname()[1]
     def echo_udp():
         while True:
@@ -156,11 +172,12 @@ def main():
                 udp_origin.sendto(data, peer)
             except OSError: return
     threading.Thread(target=echo_udp,daemon=True).start()
-    https_origin = OriginServer(('127.0.0.1',0), Origin)
+    https_origin = OriginServer((private,0), Origin)
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.load_cert_chain(tls/'server/cert.pem',tls/'server/key.pem')
     https_origin.socket=context.wrap_socket(https_origin.socket,server_side=True)
     threading.Thread(target=https_origin.serve_forever,daemon=True).start()
     https_port=https_origin.server_address[1]
+    canary = private_target.LoopbackCanary()
     controller_port, h2_port, tcp_port = free_port(), free_port(), free_port()
     controller_url = f'http://127.0.0.1:{controller_port}'
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -207,7 +224,9 @@ def main():
             'inbound_http2_connect':{'username':user,'password':proxy_password,'bearer_token_sha256':[hashlib.sha256(token.encode()).hexdigest()],
                                     'allow_private_destinations':True,'max_concurrent_streams':128,
                                     'socket_buffer_bytes':args.socket_buffer_bytes or None},
-            'allow_destinations':['127.0.0.1/32'],'allow_destination_ports':[str(origin_port),str(https_port)]}
+            # The ACL admits the loopback canary so that only the 0.155.0
+            # destination rule can refuse the self-check request.
+            'allow_destinations':['127.0.0.1/32',f'{private}/32'],'allow_destination_ports':[str(origin_port),str(https_port),str(canary.port)]}
         tcp={**base,'id':'tcp-linux','name':'TCP Linux baseline','listen':f'127.0.0.1:{tcp_port}',
              'targets':[{'address':f'127.0.0.1:{origin_port}','weight':1}]}
         rules=[h2,tcp]
@@ -220,7 +239,7 @@ def main():
                 port=free_port()
                 rule={**base,'id':'gateway-'+kind,'name':kind,'protocol':'tcp' if kind=='any_tls' else 'both',
                       'listen':f'127.0.0.1:{free_port()}','targets':[],
-                      'allow_destinations':['127.0.0.1/32'],'allow_destination_ports':[str(origin_port),str(https_port),str(udp_port)],
+                      'allow_destinations':['127.0.0.1/32',f'{private}/32'],'allow_destination_ports':[str(origin_port),str(https_port),str(udp_port),str(canary.port)],
                       'protocol_gateway':{'listen':f'0.0.0.0:{port}','protocol':credential,
                           'security':{'type':'certificate','identity':'server','server_name':args.public_host},'allow_private_destinations':True}}
                 rules.append(rule)
@@ -232,7 +251,7 @@ def main():
                     outbound['initial_packet_size']=1200
                 if kind=='vmess':outbound['security']='auto'
                 gateways.append(outbound)
-            save(root/'gateway-clients.private.json',{'outbounds':gateways,'origin_port':origin_port,'https_origin_port':https_port,'udp_port':udp_port})
+            save(root/'gateway-clients.private.json',{'outbounds':gateways,'private_address':private,'origin_port':origin_port,'https_origin_port':https_port,'udp_port':udp_port})
             results['method'] += ' Optional shared sing-box child included in each agent memory/CPU cap.'
         api(f'/nodes/{node_id}/config',{'expected_revision':0,'rules':rules},'PUT')
         agent_state=root/'agent'
@@ -248,16 +267,16 @@ def main():
             except Exception:
                 unit.stop()
                 raise
-        def curl(kind,size,auth_kind='bearer',public=False,slow=False):
+        def curl(kind,size,auth_kind='bearer',public=False,slow=False,destination=None):
             command=['curl','--silent','--show-error','--fail','--connect-timeout','5','--max-time','95' if slow else '25','--noproxy','','--output','/dev/null','--write-out','%{json}']
             if kind=='h2':
                 command += ['--proxy-http2','--proxytunnel','--proxy',f'https://{args.public_host if public else "127.0.0.1"}:{h2_port}','--proxy-cacert',str(tls/'root/ca.pem')]
                 if auth_kind=='basic':command+=['--proxy-user',user+':'+proxy_password]
                 else:command+=['--proxy-header','Proxy-Authorization: Bearer '+(token if auth_kind=='bearer' else 'invalid')]
-                port=origin_port
-            else:port=tcp_port
+                host,port=private,origin_port
+            else:host,port='127.0.0.1',tcp_port
             if slow:command += ['--limit-rate','256k']
-            command += [f'http://127.0.0.1:{port}/bytes/{size}']
+            command += [f'http://{destination or f"{host}:{port}"}/bytes/{size}']
             completed=subprocess.run(command,capture_output=True,text=True)
             value=json.loads(completed.stdout or '{}')
             return {'ok':completed.returncode==0 and int(value.get('size_download',0))==size,
@@ -265,7 +284,7 @@ def main():
                 'connect_status':value.get('http_connect'),'seconds':value.get('time_total'),
                 'time_connect':value.get('time_connect'),'time_appconnect':value.get('time_appconnect'),'time_starttransfer':value.get('time_starttransfer'),
                 'error':completed.stderr[:200] if completed.returncode else None}
-        def gateway_batch(unit):
+        def gateway_batch(unit,canary=None):
             # Client and HTTP origin are load generators outside the measured
             # agent cgroup. The managed server engine remains inside it.
             ports={out['tag']:free_port() for out in gateways}
@@ -284,12 +303,22 @@ def main():
                                 with socket.create_connection(('127.0.0.1',port),timeout=.1):break
                             except OSError:time.sleep(.05)
                         else:raise RuntimeError('gateway load client startup timed out')
-                    def transfer(name):
-                        size=1024*1024
+                    def transfer(name,size=1024*1024,destination=None):
                         completed=subprocess.run(['curl','--silent','--show-error','--fail','--connect-timeout','5','--max-time','25','--noproxy','',
-                            '--socks5-hostname',f'127.0.0.1:{ports[name]}',f'http://127.0.0.1:{origin_port}/bytes/{size}'],capture_output=True)
+                            '--socks5-hostname',f'127.0.0.1:{ports[name]}',f'http://{destination or f"{private}:{origin_port}"}/bytes/{size}'],capture_output=True)
                         return {'protocol':name,'ok':completed.returncode==0 and completed.stdout==b'x'*size,
                             'bytes':len(completed.stdout),'exit_code':completed.returncode,'error':completed.stderr.decode(errors='replace')[:200]}
+                    if canary:
+                        # Self-check records: private control, then loopback canary.
+                        records=[]
+                        for name in ports:
+                            for _ in range(10):  # the managed gateway may still be starting
+                                if (control:=transfer(name,1024)['ok']):break
+                                time.sleep(1)
+                            mark=canary.mark();loopback=transfer(name,1024,f'127.0.0.1:{canary.port}')
+                            records.append({**private_target.verdict(f'{name} gateway TCP to 127.0.0.1:{canary.port}',control,
+                                not loopback['ok'] and loopback['bytes']==0,canary.received(since=mark)),'curl':loopback})
+                        return records
                     before=unit.snapshot();start=time.monotonic()
                     with concurrent.futures.ThreadPoolExecutor(max_workers=24) as pool:
                         transfers=list(pool.map(transfer,list(ports)*4))
@@ -301,6 +330,20 @@ def main():
                     process.terminate()
                     try:process.wait(timeout=5)
                     except subprocess.TimeoutExpired:process.kill();process.wait()
+        # Strict self-check before any measurement, on an agent with the soak
+        # cap: each client-chosen path delivers to the private origin but must
+        # refuse a loopback canary that its ACL admits.
+        soak_memory=192 if args.protocol_engine else 64
+        agent=launch_agent(soak_memory,'self-check');time.sleep(2)
+        try:
+            control=curl('h2',1024);mark=canary.mark();loopback=curl('h2',1024,destination=f'127.0.0.1:{canary.port}')
+            checks=[{**private_target.verdict(f'HTTP/2 CONNECT to 127.0.0.1:{canary.port}',control['ok'],
+                not loopback['ok'] and loopback['bytes']==0,canary.received(since=mark)),'curl':loopback}]
+            if args.protocol_engine:checks+=gateway_batch(agent,canary)
+        finally:
+            agent.stop();agent=None
+        results['self_check']=checks;save(evidence/'capacity.json',results)
+        private_target.require(checks,binary)
         for memory in ((64,128,192,256) if args.protocol_engine else (16,32,64,128)):
             profile={'memory_mib':memory,'cpu_quota_percent':100,'swap':False,'cases':[]}
             try:
@@ -331,9 +374,8 @@ def main():
                 if agent:agent.stop();agent=None
             results['profiles'].append(profile);save(evidence/'capacity.json',results)
         # A stable instance remains during the bounded soak and external WAN/browser probes.
-        soak_memory=192 if args.protocol_engine else 64
         agent=launch_agent(soak_memory,'soak');time.sleep(2)
-        ready_info={'controller_port':controller_port,'h2_port':h2_port,'tcp_port':tcp_port,'origin_port':origin_port,
+        ready_info={'controller_port':controller_port,'private_address':private,'h2_port':h2_port,'tcp_port':tcp_port,'origin_port':origin_port,
                     'node_id':node_id,'https_origin_port':https_port,'ca_file':str(tls/'root/ca.pem'),'controller_unit':controller.name,'agent_unit':agent.name,
                     'soak_seconds':args.endurance_seconds,'udp_port':udp_port}
         save(evidence/'ready.json',ready_info)
@@ -386,8 +428,10 @@ def main():
     finally:
         for unit in reversed(units):unit.stop()
         origin.shutdown()
+        private_origin.shutdown()
         https_origin.shutdown()
         udp_origin.close()
+        canary.close()
         save(evidence/'cleanup.json',{'test_units_stopped':[unit.name for unit in units]})
 
 

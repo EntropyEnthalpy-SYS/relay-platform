@@ -195,7 +195,14 @@ impl Api {
 /// Real agents, stopped on drop.
 struct Agents(Vec<CancellationToken>);
 impl Agents {
-    fn start(dir: &Path, origin: &str, node: &str, enrollment: &str, poll: Duration) -> Self {
+    fn start(
+        dir: &Path,
+        origin: &str,
+        node: &str,
+        enrollment: &str,
+        poll: Duration,
+        gate: Option<relay_platform::shadowsocks::DestGate>,
+    ) -> Self {
         let secret = dir.join(format!("agent-{node}.secret"));
         write_secret(&secret, enrollment.as_bytes()).unwrap();
         let db = Store::open(&dir.join(format!("agent-{node}.db"))).unwrap();
@@ -210,7 +217,10 @@ impl Agents {
             controller_addresses: vec![],
             controller_proxy: None,
         };
-        tokio::spawn(agent::run(db, options, stop.clone()));
+        match gate {
+            None => tokio::spawn(agent::run(db, options, stop.clone())),
+            Some(gate) => tokio::spawn(agent::run_with_dest_gate(db, options, stop.clone(), gate)),
+        };
         Self(vec![stop])
     }
 }
@@ -223,6 +233,8 @@ impl Drop for Agents {
 }
 
 struct Panel {
+    /// `None`: agents run through `agent::run`, the production entry point.
+    gate: Option<relay_platform::shadowsocks::DestGate>,
     temp: tempfile::TempDir,
     store: Store,
     admin: relay_platform::store::Actor,
@@ -230,6 +242,13 @@ struct Panel {
     stop: CancellationToken,
 }
 impl Panel {
+    /// A panel whose agents admit literal loopback destinations (TEST-ONLY
+    /// `DestGate`), for tests that deliver to a loopback echo.
+    async fn with_loopback_gate() -> Self {
+        let mut panel = Self::new().await;
+        panel.gate = Some(loopback_gate());
+        panel
+    }
     async fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(&temp.path().join("controller.db")).unwrap();
@@ -238,6 +257,7 @@ impl Panel {
         let (address, stop) = serve(store.clone()).await;
         let api = Api::login(&format!("http://{address}"), "admin", PASSWORD).await;
         Self {
+            gate: None,
             temp,
             store,
             admin,
@@ -258,6 +278,7 @@ impl Panel {
             &node.id,
             &enrollment,
             poll,
+            self.gate,
         );
         self.api
             .until("the agent to report rule set support", || async {
@@ -521,7 +542,7 @@ async fn the_server_set_judges_the_sender_of_proxy_headers_as_well_as_the_header
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_socks5_bind_peer_must_pass_the_inbound_sets() {
-    let panel = Panel::new().await;
+    let panel = Panel::with_loopback_gate().await;
     let api = &panel.api;
     let (node, _agents) = panel.server("edge").await;
     let server_denies = api
@@ -579,7 +600,7 @@ async fn bind_from(entry: SocketAddr, peer: Ipv4Addr) -> u8 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_first_socks5_udp_datagram_must_pass_the_inbound_sets() {
-    let panel = Panel::new().await;
+    let panel = Panel::with_loopback_gate().await;
     let api = &panel.api;
     let (node, _agents) = panel.server("edge").await;
     let echo = udp_echo().await;
@@ -729,7 +750,7 @@ async fn a_set_edit_reaches_the_agent_without_publishing_and_the_confirmed_hash_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_outbound_set_refuses_targets_and_proxy_destinations_before_connecting() {
-    let panel = Panel::new().await;
+    let panel = Panel::with_loopback_gate().await;
     let api = &panel.api;
     let (node, _agents) = panel.server("edge").await;
     let blocked = Target::start().await;
@@ -919,7 +940,7 @@ async fn socks_connect(entry: SocketAddr, target: SocketAddr) -> (u8, bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_outbound_set_also_guards_the_egress_proxy_upstream() {
-    let panel = Panel::new().await;
+    let panel = Panel::with_loopback_gate().await;
     let api = &panel.api;
     let (node, _agents) = panel.server("edge").await;
     let target = Target::start().await;

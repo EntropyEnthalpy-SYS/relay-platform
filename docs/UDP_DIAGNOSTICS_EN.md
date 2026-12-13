@@ -36,8 +36,11 @@ For a controlled Linux regression without changing host networking, the existing
 
 ```sh
 python3 scripts/check_ss_udp_mtu.py --binary /path/to/relay \
-  --client /path/to/relay-ss-client --routed --nat-entry --output nat-result.json
+  --client /path/to/relay-ss-client --routed --nat-entry \
+  --private-address 10.255.77.1 --output nat-result.json
 ```
+
+`--private-address` (an RFC 1918 IPv4 address) is required because 0.155.0 refuses loopback destinations: the SS echo target listens on that address on `lo` of the disposable server namespace, which is removed with the namespace; host `lo` is not changed. A Strict self-check first requires an SS datagram to a loopback canary to be refused.
 
 It creates four temporary namespaces with a 1500/1280/1500 MTU route. The router translates a public test endpoint to a private wildcard listener; the path is entry forwarding -> SS exit -> controlled UDP echo. A separate two-hop plain UDP path starts with an empty datagram on a fresh DNAT listener. The native SS fragmentation and UoT cases also start with an empty datagram. The explicit no-fragment case is a negative control. Namespaces, routes and NAT rules are removed on completion. This checks Relay behavior under controlled NAT/MTU conditions; it does not certify an external provider's network.
 

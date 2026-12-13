@@ -3,10 +3,14 @@
 
 TCP client -> SOCKS5 -> sslocal -> relay standalone -> echo, and the same for
 UDP through SOCKS5 UDP ASSOCIATE, for every method, by IP and by domain name,
-plus the rejections: private destinations under the default policy, a wrong
-key and a replayed request or datagram. A 2022 association must follow its
-client to a new address. Only loopback sockets, temporary state and child
-processes are used. Download sslocal from
+plus the rejections: a name resolving to loopback, private destinations under
+the default policy, a wrong key and a replayed request or datagram. A 2022
+association must follow its client to a new address. Echo targets are on
+--private-address, placed on lo for the run, because 0.155.0 refuses loopback
+destinations; a Strict self-check first proves the binary refuses a loopback
+target. Names resolve through a per-run DNS stub on that address (the rules'
+dns_cache), which must see each lookup. Only the loopback interface, temporary
+state and child processes are used. Download sslocal from
 https://github.com/shadowsocks/shadowsocks-rust/releases and check its .sha256.
 """
 import argparse
@@ -24,6 +28,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from bench_budget import free_port
+import private_target
+from private_target import LOOPBACK_NAME, PRIVATE_NAME
 
 METHODS = ['2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm', '2022-blake3-chacha20-poly1305',
            'aes-128-gcm', 'aes-256-gcm', 'chacha20-ietf-poly1305']
@@ -51,9 +57,9 @@ def wait_port(port, process):
     raise RuntimeError(f'port {port} never opened')
 
 
-def echo_server():
+def echo_server(host):
     listener = socket.socket()
-    listener.bind(('127.0.0.1', 0))
+    listener.bind((host, 0))
     listener.listen(64)
 
     def serve(connection):
@@ -71,9 +77,9 @@ def echo_server():
     return listener.getsockname()[1]
 
 
-def udp_echo_server():
+def udp_echo_server(host):
     server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    server.bind(('127.0.0.1', 0))
+    server.bind((host, 0))
 
     def serve():
         while True:
@@ -164,7 +170,9 @@ def exchange(s, payload):
 
 def run(args):
     binary, sslocal = args.binary.resolve(), args.sslocal.resolve()
-    echo, udp_echo = echo_server(), udp_echo_server()
+    private = args.private_address
+    echo, udp_echo = echo_server(private), udp_echo_server(private)
+    canary, stub = private_target.LoopbackCanary(), private_target.NameStub(private)
     cases, udp_cases, negatives, processes = [], [], {}, []
     with tempfile.TemporaryDirectory(prefix='relay-ss-interop-') as temporary:
         scratch = Path(temporary)
@@ -172,7 +180,7 @@ def run(args):
         guarded = free_port()
         rules = [{'id': f'ss{index}', 'tenant_id': 'default', 'owner_id': 'admin', 'name': method,
                   'listen': f'127.0.0.1:{ports[method]}', 'protocol': 'both', 'targets': [],
-                  'meter_epoch': 'interop', 'connect_timeout_ms': 2000,
+                  'meter_epoch': 'interop', 'connect_timeout_ms': 2000, 'dns_cache': {'servers': [stub.server]},
                   'inbound_shadowsocks': {'method': method, 'password': key(method),
                                           'allow_private_destinations': True}}
                  for index, method in enumerate(METHODS)]
@@ -198,40 +206,71 @@ def run(args):
 
         try:
             wait_port(guarded, relay)
-            expected = 0
+            # Strict self-check: an allow-private rule delivers to the private
+            # echo but must refuse a loopback target before any case runs.
+            local = client(ports[METHODS[0]], METHODS[0], key(METHODS[0]))
+            control = exchange(socks(local, private, echo), b'control') == b'control'
+            mark = canary.mark()
+            refused = exchange(socks(local, '127.0.0.1', canary.port), b'loopback canary') == b''
+            self_check = [private_target.verdict(f'Shadowsocks TCP target 127.0.0.1:{canary.port}',
+                                                 control, refused, canary.received(since=mark))]
+            associate = Associate(local)
+            control = associate.exchange(private, udp_echo, b'control') == ((private, udp_echo), b'control')
+            mark = canary.mark()
+            refused = associate.exchange('127.0.0.1', canary.port, b'loopback canary') is None
+            associate.close()
+            self_check.append(private_target.verdict(f'Shadowsocks UDP target 127.0.0.1:{canary.port}',
+                                                     control, refused, canary.received(since=mark)))
+            private_target.require(self_check, binary)
+            expected = 4 * len(b'control')
+
+            def looked_up(name, attempt):
+                """attempt() is true and the stub saw a new A query for name."""
+                queried = stub.count(name)
+                return attempt() and stub.count(name) > queried
             for method in METHODS:
                 local = client(ports[method], method, key(method))
                 started = time.monotonic()
-                by_ip = exchange(socks(local, '127.0.0.1', echo), PAYLOAD) == PAYLOAD
+                by_ip = exchange(socks(local, private, echo), PAYLOAD) == PAYLOAD
                 seconds = time.monotonic() - started
-                by_name = exchange(socks(local, 'localhost', echo), PAYLOAD[:65536]) == PAYLOAD[:65536]
+                by_name = looked_up(PRIVATE_NAME, lambda: exchange(socks(local, PRIVATE_NAME, echo), PAYLOAD[:65536]) == PAYLOAD[:65536])
                 if not (by_ip and by_name):
                     raise RuntimeError(f'{method}: echo differs')
+                # A name resolving to loopback: looked up, then refused.
+                mark = canary.mark()
+                if not looked_up(LOOPBACK_NAME, lambda: exchange(socks(local, LOOPBACK_NAME, canary.port), b'by name') == b'') \
+                        or canary.received(0, since=mark):
+                    raise RuntimeError(f'{method}: a loopback name was delivered or never looked up')
                 expected += 2 * (len(PAYLOAD) + 65536)
                 cases.append({'method': method, 'bytes_each_direction': len(PAYLOAD), 'by_ip': 'verified',
-                              'by_domain_name': 'verified', 'half_close': 'passed',
-                              'seconds': round(seconds, 3)})
+                              'by_domain_name': 'verified', 'loopback_domain_name': 'refused after lookup',
+                              'half_close': 'passed', 'seconds': round(seconds, 3)})
                 associate = Associate(local)
                 for size in DATAGRAM_SIZES:
                     payload = bytes((index * 7 + size) % 256 for index in range(size))
-                    if associate.exchange('127.0.0.1', udp_echo, payload) != (('127.0.0.1', udp_echo), payload):
+                    if associate.exchange(private, udp_echo, payload) != ((private, udp_echo), payload):
                         raise RuntimeError(f'{method}: {size}-byte datagram differs')
-                if associate.exchange('localhost', udp_echo, b'by name') != (('127.0.0.1', udp_echo), b'by name'):
+                if not looked_up(PRIVATE_NAME, lambda: associate.exchange(PRIVATE_NAME, udp_echo, b'by name') == ((private, udp_echo), b'by name')):
                     raise RuntimeError(f'{method}: datagram by name differs')
+                mark = canary.mark()
+                if not looked_up(LOOPBACK_NAME, lambda: associate.exchange(LOOPBACK_NAME, canary.port, b'by name') is None) \
+                        or canary.received(0, since=mark):
+                    raise RuntimeError(f'{method}: a datagram to a loopback name was delivered or never looked up')
                 associate.close()
                 expected += 2 * (sum(DATAGRAM_SIZES) + len(b'by name'))
                 udp_cases.append({'method': method, 'datagram_sizes': DATAGRAM_SIZES, 'by_ip': 'verified',
-                                  'by_domain_name': 'verified', 'reply_source': 'echo address'})
+                                  'by_domain_name': 'verified', 'loopback_domain_name': 'refused after lookup',
+                                  'reply_source': 'echo address'})
             local = client(guarded, METHODS[1], key(METHODS[1]))
-            negatives['loopback_under_default_policy'] = exchange(socks(local, '127.0.0.1', echo), b'x') == b''
+            negatives['private_under_default_policy'] = exchange(socks(local, private, echo), b'x') == b''
             associate = Associate(local)
-            negatives['udp_loopback_under_default_policy'] = associate.exchange('127.0.0.1', udp_echo, b'x') is None
+            negatives['udp_private_under_default_policy'] = associate.exchange(private, udp_echo, b'x') is None
             associate.close()
             wrong = base64.b64encode(bytes(32)).decode()
             local = client(ports[METHODS[1]], METHODS[1], wrong)
-            negatives['wrong_key'] = exchange(socks(local, '127.0.0.1', echo), b'x') == b''
+            negatives['wrong_key'] = exchange(socks(local, private, echo), b'x') == b''
             associate = Associate(local)
-            negatives['udp_wrong_key'] = associate.exchange('127.0.0.1', udp_echo, b'x') is None
+            negatives['udp_wrong_key'] = associate.exchange(private, udp_echo, b'x') is None
             associate.close()
 
             # Capture three datagrams of one 2022 session, then send them
@@ -244,7 +283,7 @@ def run(args):
             associate = Associate(local)
             captured = []
             for payload in [b'first', b'second', b'third', b'fourth']:
-                associate.send('127.0.0.1', udp_echo, payload)
+                associate.send(private, udp_echo, payload)
                 captured.append(grab.recvfrom(65535)[0])
             associate.close()
             first, moved = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -283,7 +322,7 @@ def run(args):
             grab.bind(('127.0.0.1', 0))
             grab.listen()
             local = client(grab.getsockname()[1], METHODS[1], key(METHODS[1]))
-            requester = socks(local, '127.0.0.1', echo)
+            requester = socks(local, private, echo)
             requester.sendall(b'replayed')
             captured, _ = grab.accept()
             captured.settimeout(1)
@@ -305,6 +344,7 @@ def run(args):
                     replies.append(-1)
                 s.close()
             negatives['replay'] = replies[0] > 0 and replies[1] == 0
+            negatives['loopback_canary_untouched'] = not canary.received(0)
             if not all(negatives.values()):
                 raise RuntimeError(f'a rejection failed: {negatives}, replies {replies}')
             time.sleep(1.5)
@@ -313,6 +353,8 @@ def run(args):
                 process.terminate()
                 process.wait(10)
             log.close()
+            canary.close()
+            stub.close()
         rows = json.loads(subprocess.run([binary, 'usage', '--database', database], check=True,
                                          capture_output=True).stdout)
         recorded = sum(row['upload_bytes'] + row['download_bytes'] for row in rows)
@@ -324,10 +366,12 @@ def run(args):
             'relay_binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
             'client': version, 'client_sha256': hashlib.sha256(sslocal.read_bytes()).hexdigest(),
             'topology': 'TCP / UDP -> SOCKS5 -> sslocal -> relay standalone -> echo', 'cases': cases,
-            'udp_cases': udp_cases,
+            'udp_cases': udp_cases, 'private_address': private, 'self_check': self_check, 'name_stub': stub.summary(),
             'rejections': negatives, 'ledger': {'expected_payload_bytes': expected + 16,
                                                  'recorded_bytes': recorded, 'framing_excluded': True},
-            'limits': ['loopback only', 'replay of older-method datagrams is not detected (no timestamp)',
+            'limits': ['loopback interface only; targets on the private address on lo',
+                       'names resolve through the per-run DNS stub (rule dns_cache), not the system resolver',
+                       'replay of older-method datagrams is not detected (no timestamp)',
                        'timings include Python client and echo, not a benchmark']}
 
 
@@ -336,8 +380,10 @@ def main():
     parser.add_argument('--binary', type=Path, default=Path('target/release/relay'))
     parser.add_argument('--sslocal', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    private_target.add_argument(parser)
     args = parser.parse_args()
-    result = run(args)
+    with private_target.on_loopback(args.private_address):
+        result = run(args)
     args.output.write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n')
     print(json.dumps(result['cases']), json.dumps(result['udp_cases']), json.dumps(result['rejections']),
           json.dumps(result['ledger']))

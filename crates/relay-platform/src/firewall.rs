@@ -18,7 +18,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -281,14 +281,17 @@ impl Compiled {
     /// address itself) on `port`. A name entry matches every address of the
     /// name; an address entry only the addresses inside it.
     pub fn destination(&self, host: &str, address: IpAddr, port: u16) -> Verdict {
-        let host = destination_acl::normalize_host(host);
+        self.destination_normalized(&destination_acl::normalize_host(host), address, port)
+    }
+    /// [`Self::destination`] for a `host` already as
+    /// [`destination_acl::normalize_host`] leaves it; allocates nothing.
+    fn destination_normalized(&self, host: &str, address: IpAddr, port: u16) -> Verdict {
         let forms = forms(address);
         self.first(|rule| {
             (rule.ports.is_empty() || rule.ports.iter().any(|p| p.matches(port)))
                 && (rule.destinations.is_empty()
                     || rule.destinations.iter().any(|pattern| {
-                        pattern.matches_host(&host)
-                            || forms.iter().any(|ip| pattern.matches_ip(*ip))
+                        pattern.matches_host(host) || forms.iter().any(|ip| pattern.matches_ip(*ip))
                     }))
         })
     }
@@ -612,6 +615,19 @@ impl Layers {
         }
         Ok(verdict == Some(Verdict::NeedsAddress))
     }
+    /// Whether the server's outbound set refuses `address` of `host`, which
+    /// must already be as [`destination_acl::normalize_host`] leaves it.
+    /// Builds no [`Outcome`] and allocates nothing: a rule's DNS servers are
+    /// judged with it (B.2).
+    pub fn outbound_refuses(&self, host: &str, address: SocketAddr) -> bool {
+        self.server_outbound.as_ref().is_some_and(|bound| {
+            refuses(
+                bound
+                    .set()
+                    .map(|set| set.destination_normalized(host, address.ip(), address.port())),
+            )
+        })
+    }
     /// Splits the addresses of `host` into those the server's outbound set
     /// lets the server connect to and the first refusal.
     pub fn filter_outbound(
@@ -651,6 +667,9 @@ pub struct Runtime {
     /// server without them takes no lock per connection or datagram.
     server_inbound: AtomicBool,
     server_outbound: AtomicBool,
+    /// Bumped after every policy change, read without the lock: a rule's DNS
+    /// servers keep their verdicts until it moves (B.2).
+    generation: AtomicU64,
     /// The policy as received, and the rule set ids the running
     /// configuration's rules use.
     state: Mutex<RuntimeState>,
@@ -675,6 +694,11 @@ impl Runtime {
     /// Whether the policy in force binds the server's outbound set.
     pub fn server_outbound(&self) -> bool {
         self.server_outbound.load(Ordering::Acquire)
+    }
+    /// Changes once the policy in force changed, after [`Self::load`] and
+    /// [`Self::server_outbound`] show the new one.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
     /// Why sets of the policy in force refuse everything.
     pub fn error(&self) -> Option<String> {
@@ -730,6 +754,7 @@ impl Runtime {
         *self.current.write().unwrap() = Arc::new(layers);
         self.server_inbound.store(inbound, Ordering::Release);
         self.server_outbound.store(outbound, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::AcqRel);
     }
 }
 

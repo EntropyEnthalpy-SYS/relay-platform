@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use relay_platform::{engine::Engine, model::*, shadowsocks, socks5, store::Store};
+use relay_platform::{model::*, shadowsocks, socks5, store::Store};
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::{
@@ -87,7 +87,7 @@ async fn socks5_connect_reaches_a_real_target_and_relays_bytes() {
     });
     let listen = rule.listen;
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(config(rule)).await.unwrap();
 
     let mut client = timeout(Duration::from_secs(2), TcpStream::connect(listen))
@@ -142,7 +142,7 @@ async fn socks5_udp_associate_relays_a_datagram_to_a_real_target() {
     });
     let listen = rule.listen;
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(config(rule)).await.unwrap();
 
     let mut control = TcpStream::connect(listen).await.unwrap();
@@ -221,7 +221,7 @@ async fn socks5_bind_accepts_an_inbound_connection_and_relays_bytes() {
     });
     let listen = rule.listen;
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(config(rule)).await.unwrap();
     let mut control = TcpStream::connect(listen).await.unwrap();
     control.write_all(&[5, 1, 0]).await.unwrap();
@@ -321,7 +321,7 @@ async fn socks5_udp_associations_are_isolated_behind_one_ip() {
     });
     let listen = rule.listen;
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(config(rule)).await.unwrap();
     let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let (a_control, a_relay) = socks5_udp_associate(listen).await;
@@ -387,7 +387,7 @@ async fn socks5_udp_replies_stop_with_the_control_connection() {
     });
     let listen = rule.listen;
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(config(rule)).await.unwrap();
     let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let (control, relay) = socks5_udp_associate(listen).await;
@@ -431,7 +431,11 @@ async fn socks5_bind_rejects_a_peer_outside_the_requested_policy() {
     });
     let listen = rule.listen;
     let temp = tempfile::tempdir().unwrap();
-    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    // TEST-ONLY gate: Q6 would refuse the loopback peer whatever the rule
+    // says, so this would pass even without the rule's policy checks. With
+    // loopback admitted as private, only the rule's deny list and its private
+    // switch refuse the peer, as when this test was written.
+    let engine = loopback_engine(Store::open(&temp.path().join("agent.db")).unwrap());
     engine.apply(config(rule)).await.unwrap();
     let mut control = socks5_control(listen).await;
     control

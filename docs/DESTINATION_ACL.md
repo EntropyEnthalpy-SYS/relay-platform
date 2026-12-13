@@ -24,6 +24,33 @@
 - 端口策略在解析后逐地址执行；混合 A/AAAA 中端口不匹配的地址被过滤。
 - 记录仍在规则 JSON 中，schema v5 和恢复日志格式 4 不变。
 
+## 客户端自选目的地的保留集合（Q6，0.155.0）
+
+SOCKS5（CONNECT、UDP ASSOCIATE）、HTTP CONNECT、HTTP/2 CONNECT（受管和命令行 `relay http2-connect`）、Shadowsocks（TCP、UDP）、协议网关的本地桥和反向复用命令行的 `--udp-socks5` 由**客户端**选目的地。对这些目的地，下面的地址**永远被拒绝**，`allow_private_destinations` 为真也一样，域名在解析后逐个地址检查：
+
+- 回环（127.0.0.0/8、`::1`）、未指定地址（`0.0.0.0/8`、`::`）、链路本地（169.254.0.0/16，含 169.254.169.254；`fe80::/10`）、组播、广播；
+- 四个云元数据地址：100.100.100.200、168.63.129.16、`fd00:ec2::254`、`fd20:ce::254`；
+- 带着 IPv4 地址的 IPv6 形式：IPv4 映射（`::ffff:a.b.c.d`，按其中的 IPv4 判定）、IPv4 兼容（`::/96`）、6to4（`2002::/16`）、Teredo（`2001:0::/32`）、本地用途 NAT64 `64:ff9b:1::/48` 中按 /48、/56、/64、/96 任一长度解出的上述地址；知名前缀 NAT64 `64:ff9b::/96` 按其中的 IPv4 判定。
+
+其余私有地址（10/8、172.16/12、192.168/16、100.64/10、198.18/15、ULA、`2001:db8::/32`）仍由 `allow_private_destinations` 决定，目的地名单、服务器出站规则集照常生效。目的地检查拒绝时记录 `destination_denied`。出站规则集先拒绝时仍记为 `firewall`。未指定地址和组播可能在解析阶段因没有可用的单播地址而失败，此时没有目的地拦截记录；BIND 回连对端被拒只写调试日志。
+
+副作用（同一判定也用于两处来源检查）：
+
+- **SOCKS5 BIND 的回连对端**：落在上面集合里的对端被拒，**包括回环对端**——0.150.0 在 `allow_private_destinations` 为真时接受来自 127.0.0.1 的回连（`tests/firewall.rs` 的 `a_socks5_bind_peer_must_pass_the_inbound_sets` 证明了这一点），本版起拒绝；链路本地、NAT64 等形式同样被拒。
+- **Shadowsocks UDP 回包的来源**：来自这些地址的回包被丢弃。目的地本身已不可能是这些地址，所以这是一致的收紧。
+
+不受影响：规则的固定目标（`targets`）、健康检查、规则的 `dns_cache` 和系统解析器、上游代理（`egress_proxy`）都不经过这一判定；它们由目的地名单和服务器出站规则集管理，见 [FIREWALL.md](FIREWALL.md)。
+
+**经上游代理时的域名**：任何规则配了 `egress_proxy`、开启 `allow_private_destinations`、目的地允许名单为空或允许该域名、禁止名单没有 IP 或网段条目，且服务器出站规则集不需要按地址判定时，合规域名原样交给上游解析。本节点看不到结果，无法检查上面的保留地址。如果上游就在本机，`localhost` 等名字可能到达本机回环。要强制本地解析，请关闭 `allow_private_destinations`，或在目的地禁止名单里加 IP 或网段条目。只在允许名单里加 IP 不能保证已获准的域名在本地解析。字面 IP 照常检查，不发 DNS 查询。
+
+**测试覆盖**：`q6_hidden_loopback_is_refused_even_with_the_test_gate` 和 `q6_refuses_loopback_before_the_upstream_is_asked` 在生产和测试两种设置下检查客户端原始地址。测试设置允许字面回环，但拒绝映射和 NAT64 形式的回环；只检查解析后的地址无法区分映射和字面回环。
+
+协议网关的 Reality 伪装回落经本地桥发出，也受这一判定：`handshake` 写成上面集合里的**字面 IP** 时配置校验直接拒绝；写成域名时在运行时解析后判定，落在集合里则回落失败。要回落到本机网站，请让它监听在私有地址或本机公网地址上。
+
+**测试**：`shadowsocks.rs` 的单元测试逐个地址检查上面的集合、私有地址只看开关、公网地址放行（含 `64:ff9b::808:808`、`2001:4860:4860::8888`、`2003::1`）；`tests/connections.rs` 的 `q6_refuses_loopback_on_every_inbound_whose_client_chooses_it` 用生产闸门、开关为真，逐个覆盖 SOCKS5 CONNECT 与 UDP、HTTP CONNECT（地址和解析到回环的域名）、HTTP/2 CONNECT、Shadowsocks TCP 与 UDP，回显服务收不到任何东西，每次拒绝在对应规则下计一次 `destination_denied`；`the_production_agent_refuses_client_chosen_loopback` 经真实 `agent::run` 拒绝 127.0.0.1 与 `::ffff:127.0.0.1`；`tests/egress_proxy.rs` 的 `q6_refuses_loopback_before_the_upstream_is_asked` 覆盖经上游代理的那条路，回环上的上游本身照常可用；命令行的 `relay http2-connect` 与 `--udp-socks5` 各有一条；`tests/managed_gateways.rs` 里，Reality 的字面保留地址在保存时被拒、私有地址和域名照常接受，另有一条需要 sing-box 的 `q6_gateway_clients_cannot_reach_loopback`（VLESS 走 TCP、Hysteria2 走 UDP）。
+
+**测试中的回环放行**：集成测试在同一进程里把真实流量送到回环上的回显服务。为此 `relay_platform::shadowsocks::DestGate` 有一个只供测试的值 `DestGate::allow_loopback_for_tests()`：它只把**字面**回环地址（127.0.0.0/8、`::1`）当作私有地址放行（仍受开关、名单和规则集管），其余类别和映射、嵌入形式的回环照样拒绝。它只能作为参数传给 `Engine::with_dest_gate`、`agent::run_with_dest_gate`、`http2_connect::serve_with_gate`、`serve_tls_with_gate`、`reverse_mux::client_mux_udp_socks5_with_allowlist_gated` 和各服务器的 `with_gate`；没有从字符串、配置、API、环境变量或命令行得到它的入口，也不实现 `Deserialize`。生产路径一律使用缺省值（严格集合），发布构建与调试构建行为相同。两条守卫测试保证这一点：`engine::tests::dest_gate_guard::gate_production_paths_are_strict` 检查已知的生产构造路径；`shadowsocks::tests::gate_is_never_relaxed_in_production` 扫描 `src/`，生产代码里一次都不许出现这个构造函数或对应的私有变体。
+
 ## 界面与 API
 
 规则编辑器“高级”区域增加两个多行输入；API 直接使用上述字段。普通规则 JSON 省略空列表，保持旧配置兼容。面板的“功能进度”列出目的地 ACL。

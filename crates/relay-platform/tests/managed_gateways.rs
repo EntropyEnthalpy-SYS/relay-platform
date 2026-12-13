@@ -147,7 +147,7 @@ async fn five_protocols_carry_udp_through_native_acl_and_accounting() {
         let kind = protocol.kind();
         let temp = tempfile::tempdir().unwrap();
         let db = Store::open(&temp.path().join("agent.db")).unwrap();
-        let engine = Engine::with_tls_directory(db.clone(), Some(certs.root.clone()))
+        let engine = loopback_engine_tls(db.clone(), certs.root.clone())
             .with_protocol_engine(executable.clone());
         let mut r = gateway(protocol);
         r.protocol = Protocol::Both;
@@ -189,7 +189,7 @@ async fn policies_crash_restart_and_failed_update_preserve_accounting_boundary()
     let certs = tls::Certificates::new();
     let temp = tempfile::tempdir().unwrap();
     let db = Store::open(&temp.path().join("agent.db")).unwrap();
-    let engine = Engine::with_tls_directory(db.clone(), Some(certs.root.clone()))
+    let engine = loopback_engine_tls(db.clone(), certs.root.clone())
         .with_protocol_engine(executable.clone());
     let echo = tcp_echo().await;
     let mut r = gateway(vless());
@@ -346,7 +346,9 @@ async fn reality_vision_authenticates_against_an_owned_tls13_handshake_origin() 
     .unwrap();
     tls_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let acceptor = TlsAcceptor::from(std::sync::Arc::new(tls_config));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // A literal private origin: Q6 refuses a loopback handshake target at
+    // validation, and admits this one there and at run time, as production.
+    let listener = bind_private().await;
     let origin = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         loop {
@@ -382,7 +384,8 @@ async fn reality_vision_authenticates_against_an_owned_tls13_handshake_origin() 
         max_time_difference_secs: Some(60),
     };
     engine.apply(config(r.clone())).await.unwrap();
-    let echo = tcp_echo().await;
+    // On the private address too, so the whole test runs on the strict gate.
+    let echo = tcp_echo_at(&format!("{}:0", private_address()), None).await;
     let (mut process, local) = client(&executable, &certs.root, &r, false).await;
     assert_eq!(
         request(local, echo.address, b"verified-reality")
@@ -506,6 +509,57 @@ fn gateways_require_private_bridges_tls_authentication_and_exclusive_transports(
 /// again, which a process another test starts could hold for that while
 /// (see [`an_engine_whose_ports_cannot_be_read_keeps_the_gateway_closed`]).
 #[cfg(target_os = "linux")]
+/// Q6 (§8.3): a Reality handshake server written as a literal address in
+/// the reserved set is refused when the rule is saved, whatever the
+/// gateway's private-destination setting. A literal private or public
+/// address and a name are accepted as before; the bridge judges them when
+/// the fallback runs.
+#[test]
+fn a_reality_handshake_at_a_reserved_literal_address_is_refused_when_saved() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let saved = |handshake: &str, allow_private: bool| {
+        let mut r = gateway(vless());
+        let gw = r.protocol_gateway.as_mut().unwrap();
+        gw.allow_private_destinations = allow_private;
+        gw.security = Security::Reality {
+            server_name: "relay.test".into(),
+            handshake: handshake.into(),
+            private_key: URL_SAFE_NO_PAD.encode([7u8; 32]),
+            short_id: "aabbccdd".into(),
+            extra_short_ids: vec![],
+            max_time_difference_secs: None,
+        };
+        r.validate()
+    };
+    for allow_private in [false, true] {
+        for reserved in [
+            "127.0.0.1:443",
+            "[::1]:443",
+            "169.254.169.254:443",
+            "168.63.129.16:443",
+            "[fe80::1]:443",
+            "[::ffff:127.0.0.1]:443",
+            "[64:ff9b::7f00:1]:443",
+            "[2002:7f00:1::]:443",
+        ] {
+            let error = saved(reserved, allow_private).unwrap_err();
+            assert!(
+                format!("{error:#}").contains("is a reserved address"),
+                "{reserved}, private {allow_private}: {error:#}"
+            );
+        }
+        for accepted in [
+            "10.255.77.1:443",
+            "192.168.1.5:443",
+            "203.0.113.9:443",
+            "www.example.com:443",
+        ] {
+            saved(accepted, allow_private)
+                .unwrap_or_else(|error| panic!("{accepted}, private {allow_private}: {error:#}"));
+        }
+    }
+}
+
 #[test]
 fn a_failed_engine_start_reopens_the_wildcard_listener_it_replaced() {
     in_own_process("a_failed_engine_start_reopens_the_wildcard_listener_it_replaced_worker");
@@ -851,7 +905,7 @@ async fn six_tls_protocols_forward_through_native_accounting_and_reject_wrong_cr
         let kind = protocol.kind();
         let temp = tempfile::tempdir().unwrap();
         let db = Store::open(&temp.path().join("agent.db")).unwrap();
-        let engine = Engine::with_tls_directory(db.clone(), Some(certs.root.clone()))
+        let engine = loopback_engine_tls(db.clone(), certs.root.clone())
             .with_protocol_engine(executable.clone());
         let r = gateway(protocol);
         let echo = tcp_echo().await;
@@ -1060,7 +1114,7 @@ async fn independent_mihomo_client_uses_exported_tls_configs_for_tcp_and_udp() {
         let kind = protocol.kind();
         let temp = tempfile::tempdir().unwrap();
         let db = Store::open(&temp.path().join("agent.db")).unwrap();
-        let engine = Engine::with_tls_directory(db.clone(), Some(certs.root.clone()))
+        let engine = loopback_engine_tls(db.clone(), certs.root.clone())
             .with_protocol_engine(executable.clone());
         let udp = !matches!(protocol, WireProtocol::AnyTls { .. });
         let mut rule = gateway(protocol);
@@ -1729,7 +1783,8 @@ async fn tls_origin(
     .unwrap();
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let acceptor = TlsAcceptor::from(std::sync::Arc::new(config));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // A literal private origin (see `private_address`).
+    let listener = bind_private().await;
     let address = listener.local_addr().unwrap();
     let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = accepted.clone();
@@ -1752,6 +1807,40 @@ async fn tls_origin(
         }
     });
     (address, accepted, task)
+}
+/// The private IPv4 address the engine-dependent Reality tests put the
+/// camouflage origin on, from `RELAY_TEST_PRIVATE_ADDRESS`, such as
+/// 10.255.77.1 added for the run with `sudo ip addr add 10.255.77.1/32 dev
+/// lo`. Q6 refuses a literal loopback handshake target when the
+/// configuration is validated; a private one passes validation and the
+/// strict gate, as in production. Missing, it fails the test: no fallback
+/// to loopback, no silent skip.
+fn private_address() -> std::net::Ipv4Addr {
+    let value = std::env::var("RELAY_TEST_PRIVATE_ADDRESS").unwrap_or_else(|_| {
+        panic!(
+            "set RELAY_TEST_PRIVATE_ADDRESS to a private IPv4 address of this host for the \
+             Reality tests, e.g. `sudo ip addr add 10.255.77.1/32 dev lo` and \
+             RELAY_TEST_PRIVATE_ADDRESS=10.255.77.1"
+        )
+    });
+    let ip: std::net::Ipv4Addr = value
+        .parse()
+        .unwrap_or_else(|_| panic!("RELAY_TEST_PRIVATE_ADDRESS={value} is not an IPv4 address"));
+    assert!(
+        ip.is_private(),
+        "RELAY_TEST_PRIVATE_ADDRESS={ip} must be a private (RFC 1918) address"
+    );
+    ip
+}
+/// A listener on [`private_address`]; fails the test if this host lacks it.
+async fn bind_private() -> TcpListener {
+    let ip = private_address();
+    TcpListener::bind((ip, 0)).await.unwrap_or_else(|error| {
+        panic!(
+            "cannot listen on RELAY_TEST_PRIVATE_ADDRESS={ip} ({error}): this host has no such \
+             address; add it with `sudo ip addr add {ip}/32 dev lo`"
+        )
+    })
 }
 fn reality(origin: SocketAddr) -> Security {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -1993,7 +2082,7 @@ async fn gateway_clients_are_judged_by_their_own_address_before_the_engine() {
         let quic = protocol.uses_udp_socket();
         let temp = tempfile::tempdir().unwrap();
         let db = Store::open(&temp.path().join("agent.db")).unwrap();
-        let engine = Engine::with_tls_directory(db.clone(), Some(certs.root.clone()))
+        let engine = loopback_engine_tls(db.clone(), certs.root.clone())
             .with_protocol_engine(executable.clone());
         let (target, accepted, echo) = counting_echo().await;
         let mut r = gateway(protocol);
@@ -2299,8 +2388,8 @@ async fn tuic_anytls_trojan_and_vmess_refuse_before_their_handshake() {
         let quic = protocol.uses_udp_socket();
         let temp = tempfile::tempdir().unwrap();
         let db = Store::open(&temp.path().join("agent.db")).unwrap();
-        let engine = Engine::with_tls_directory(db, Some(certs.root.clone()))
-            .with_protocol_engine(executable.clone());
+        let engine =
+            loopback_engine_tls(db, certs.root.clone()).with_protocol_engine(executable.clone());
         let mut r = gateway(protocol);
         let gateway = r.protocol_gateway.as_mut().unwrap();
         let port = gateway.listen.port();
@@ -2378,7 +2467,7 @@ async fn reality_fallback_is_metered_on_the_bridge_and_held_to_the_outbound_set(
         rules: vec![firewall::SetRule {
             action: firewall::Action::Deny,
             matches: firewall::Match {
-                destinations: vec!["127.0.0.1".into()],
+                destinations: vec![origin.ip().to_string()],
                 ports: vec![origin.port().to_string()],
                 ..Default::default()
             },
@@ -4257,6 +4346,74 @@ async fn gateway_descriptor_worker() {
     echo.abort();
 }
 
+/// Q6 (§8.5) through protocol gateways with the production gate: though the
+/// gateway allows private destinations, its bridge refuses a client-chosen
+/// loopback destination over TCP (VLESS) and UDP (Hysteria2); nothing reaches
+/// the echoes and the refusals are `destination_denied` records of the rule.
+/// The other engine tests carry the same requests through the test-only gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires the pinned engine; set RELAY_TEST_PROTOCOL_ENGINE and run explicitly"]
+async fn q6_gateway_clients_cannot_reach_loopback() {
+    let executable = PathBuf::from(std::env::var_os("RELAY_TEST_PROTOCOL_ENGINE").unwrap());
+    let certs = tls::Certificates::new();
+    let (tcp_target, accepted, echo) = counting_echo().await;
+    let udp_echo = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let udp_target = udp_echo.local_addr().unwrap();
+    let datagrams = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let received = datagrams.clone();
+    let udp_task = tokio::spawn(async move {
+        let mut data = [0; 2048];
+        while udp_echo.recv_from(&mut data).await.is_ok() {
+            received.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let hysteria2 = WireProtocol::Hysteria2 {
+        password: "test-udp-password-1234".into(),
+        obfs: None,
+        masquerade: None,
+    };
+    for (protocol, udp) in [(vless(), false), (hysteria2, true)] {
+        let kind = protocol.kind();
+        let temp = tempfile::tempdir().unwrap();
+        let db = Store::open(&temp.path().join("agent.db")).unwrap();
+        let engine = Engine::with_tls_directory(db, Some(certs.root.clone()))
+            .with_protocol_engine(executable.clone());
+        let mut r = gateway(protocol);
+        r.protocol = Protocol::Both;
+        engine.apply(config(r.clone())).await.unwrap();
+        let (mut process, local) = client(&executable, &certs.root, &r, false).await;
+        if udp {
+            assert!(
+                udp_request(local, udp_target, b"q6").await.is_err(),
+                "{kind} UDP reached loopback"
+            );
+        } else {
+            assert!(
+                hold(local, tcp_target).await.is_err(),
+                "{kind} TCP reached loopback"
+            );
+        }
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while !blocks(&engine)
+            .iter()
+            .any(|b| b.rule_id == r.id && b.reason == "destination_denied")
+        {
+            assert!(
+                std::time::Instant::now() < until,
+                "{kind}: {:?}",
+                blocks(&engine)
+            );
+            sleep(Duration::from_millis(50)).await;
+        }
+        process.kill().await.unwrap();
+        engine.shutdown().await.unwrap();
+    }
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(datagrams.load(std::sync::atomic::Ordering::SeqCst), 0);
+    echo.abort();
+    udp_task.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires the pinned engine; set RELAY_TEST_PROTOCOL_ENGINE and run explicitly"]
 async fn max_connections_counts_each_client_connection_once() {
@@ -4264,8 +4421,8 @@ async fn max_connections_counts_each_client_connection_once() {
     let certs = tls::Certificates::new();
     let temp = tempfile::tempdir().unwrap();
     let db = Store::open(&temp.path().join("agent.db")).unwrap();
-    let engine = Engine::with_tls_directory(db, Some(certs.root.clone()))
-        .with_protocol_engine(executable.clone());
+    let engine =
+        loopback_engine_tls(db, certs.root.clone()).with_protocol_engine(executable.clone());
     let mut r = gateway(vless());
     r.max_connections = 2;
     engine.apply(config(r.clone())).await.unwrap();
@@ -4407,8 +4564,8 @@ async fn quic_clients_are_not_the_rules_udp_sessions() {
     let certs = tls::Certificates::new();
     let temp = tempfile::tempdir().unwrap();
     let db = Store::open(&temp.path().join("agent.db")).unwrap();
-    let engine = Engine::with_tls_directory(db, Some(certs.root.clone()))
-        .with_protocol_engine(executable.clone());
+    let engine =
+        loopback_engine_tls(db, certs.root.clone()).with_protocol_engine(executable.clone());
     let mut r = gateway(WireProtocol::Hysteria2 {
         password: "test-udp-password-1234".into(),
         obfs: None,
@@ -4483,8 +4640,8 @@ async fn hysteria2_bulk_transfer_rate_and_cpu() {
     let certs = tls::Certificates::new();
     let temp = tempfile::tempdir().unwrap();
     let db = Store::open(&temp.path().join("agent.db")).unwrap();
-    let engine = Engine::with_tls_directory(db, Some(certs.root.clone()))
-        .with_protocol_engine(executable.clone());
+    let engine =
+        loopback_engine_tls(db, certs.root.clone()).with_protocol_engine(executable.clone());
     let r = gateway(WireProtocol::Hysteria2 {
         password: "test-udp-password-1234".into(),
         obfs: None,

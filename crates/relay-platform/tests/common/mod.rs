@@ -9,6 +9,30 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 pub const PASSWORD: &str = "test-password-only-29x!";
+
+/// TEST-ONLY. An engine whose data plane admits a literal loopback destination
+/// (treated as private, Q6 `DestGate::AllowLoopbackForTests`), so a test can
+/// deliver real traffic to a loopback echo. Use it in place of `Engine::new`
+/// for proxy data-path tests; production never constructs a relaxed gate (the
+/// `DestGate` guard tests enforce that).
+pub fn loopback_engine(store: relay_platform::store::Store) -> relay_platform::engine::Engine {
+    relay_platform::engine::Engine::with_dest_gate(store, None, loopback_gate())
+}
+
+/// TEST-ONLY. [`loopback_engine`] with a TLS directory, in place of
+/// `Engine::with_tls_directory`.
+pub fn loopback_engine_tls(
+    store: relay_platform::store::Store,
+    tls_directory: std::path::PathBuf,
+) -> relay_platform::engine::Engine {
+    relay_platform::engine::Engine::with_dest_gate(store, Some(tls_directory), loopback_gate())
+}
+
+/// TEST-ONLY. The relaxed destination gate, for CLI data-path entry points
+/// (`http2_connect::serve_with_gate`, `reverse_mux::client_mux_udp_socks5_with_allowlist_gated`).
+pub fn loopback_gate() -> relay_platform::shadowsocks::DestGate {
+    relay_platform::shadowsocks::DestGate::allow_loopback_for_tests()
+}
 pub fn free_address() -> SocketAddr {
     free_address_on(std::net::Ipv4Addr::LOCALHOST)
 }

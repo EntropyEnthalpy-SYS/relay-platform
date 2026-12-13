@@ -152,7 +152,12 @@ impl Api {
 /// Real agents for `nodes`, stopped on drop.
 struct Agents(Vec<CancellationToken>);
 impl Agents {
-    fn start(dir: &Path, origin: &str, nodes: &[(&str, &str)]) -> Self {
+    fn start(
+        dir: &Path,
+        origin: &str,
+        nodes: &[(&str, &str)],
+        gate: Option<relay_platform::shadowsocks::DestGate>,
+    ) -> Self {
         let mut stops = vec![];
         for (index, (node, enrollment)) in nodes.iter().enumerate() {
             let secret = dir.join(format!("agent-{node}-{index}.secret"));
@@ -169,7 +174,12 @@ impl Agents {
                 controller_addresses: vec![],
                 controller_proxy: None,
             };
-            tokio::spawn(agent::run(db, options, stop.clone()));
+            match gate {
+                None => tokio::spawn(agent::run(db, options, stop.clone())),
+                Some(gate) => {
+                    tokio::spawn(agent::run_with_dest_gate(db, options, stop.clone(), gate))
+                }
+            };
             stops.push(stop);
         }
         Self(stops)
@@ -184,6 +194,8 @@ impl Drop for Agents {
 }
 
 struct Panel {
+    /// `None`: agents run through `agent::run`, the production entry point.
+    gate: Option<relay_platform::shadowsocks::DestGate>,
     temp: tempfile::TempDir,
     store: Store,
     admin: relay_platform::store::Actor,
@@ -191,6 +203,13 @@ struct Panel {
     stop: CancellationToken,
 }
 impl Panel {
+    /// A panel whose agents admit literal loopback destinations (TEST-ONLY
+    /// `DestGate`), for tests that deliver to a loopback echo.
+    async fn with_loopback_gate() -> Self {
+        let mut panel = Self::new().await;
+        panel.gate = Some(loopback_gate());
+        panel
+    }
     async fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(&temp.path().join("controller.db")).unwrap();
@@ -199,6 +218,7 @@ impl Panel {
         let (address, stop) = serve(store.clone()).await;
         let api = Api::new(address).await;
         Self {
+            gate: None,
             temp,
             store,
             admin,
@@ -216,6 +236,7 @@ impl Panel {
             self.temp.path(),
             &self.api.origin,
             &[(node.id.as_str(), enrollment.as_str())],
+            self.gate,
         );
         self.api
             .until("the agent to report egress proxy support", || async {
@@ -467,11 +488,16 @@ async fn socks5_connect(entry: SocketAddr, ask: Ask<'_>) -> (TcpStream, u8) {
             request.extend(port.to_be_bytes());
         }
         Ask::Address(address) => {
-            let IpAddr::V4(ip) = address.ip() else {
-                panic!("IPv4 only")
-            };
-            request.push(1);
-            request.extend(ip.octets());
+            match address.ip() {
+                IpAddr::V4(ip) => {
+                    request.push(1);
+                    request.extend(ip.octets());
+                }
+                IpAddr::V6(ip) => {
+                    request.push(4);
+                    request.extend(ip.octets());
+                }
+            }
             request.extend(address.port().to_be_bytes());
         }
     }
@@ -595,7 +621,7 @@ fn logged() -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_proxy_inbound_reaches_its_destination_only_through_the_authenticated_upstream() {
-    let panel = Panel::new().await;
+    let panel = Panel::with_loopback_gate().await;
     let (node, _agents) = panel.server("tokyo").await;
     let api = &panel.api;
     let target = Target::start().await;
@@ -858,7 +884,7 @@ async fn a_wrong_password_is_refused_with_a_clear_error_that_does_not_name_it() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn destination_rules_refuse_before_the_upstream_is_used() {
-    let panel = Panel::new().await;
+    let panel = Panel::with_loopback_gate().await;
     let (node, _agents) = panel.server("nagoya").await;
     let api = &panel.api;
     let target = Target::start().await;
@@ -916,6 +942,70 @@ async fn destination_rules_refuse_before_the_upstream_is_used() {
         "{asked:?}"
     );
     assert!(from_upstream(&target.peers()));
+}
+
+/// Q6 behind an upstream proxy (§8.4, the second place the gate applies):
+/// the production agent, a SOCKS5 rule allowed private destinations, its
+/// upstream on loopback. A loopback address, written plainly or
+/// IPv4-mapped, is refused before the upstream is asked, and the refusals
+/// are recorded as `destination_denied`; the loopback upstream still works.
+/// Names are not part of this: with private destinations allowed and no list
+/// deciding otherwise, a name goes to the upstream unresolved (as since
+/// 0.149.0), so Q6 never sees its addresses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn q6_refuses_loopback_before_the_upstream_is_asked() {
+    upstream_gate(Panel::new().await, false).await;
+    upstream_gate(Panel::with_loopback_gate().await, true).await;
+}
+
+async fn upstream_gate(panel: Panel, relaxed: bool) {
+    let (node, _agents) = panel.server("kyoto").await;
+    let api = &panel.api;
+    let target = Target::start().await;
+    let upstream = Upstream::start(target.address).await;
+    let port = target.address.port();
+    let proxy = socks_rule("q6", &[upstream.address]);
+    api.apply(&node, &[&proxy]).await;
+    let mapped = SocketAddr::new(Ipv4Addr::LOCALHOST.to_ipv6_mapped().into(), port);
+    let nat64 = SocketAddr::new("64:ff9b::7f00:1".parse().unwrap(), port);
+    let mut refused = vec![mapped, nat64];
+    if !relaxed {
+        refused.push(target.address);
+    }
+    for &address in &refused {
+        let (_client, status) = socks5_connect(proxy.listen, Ask::Address(address)).await;
+        assert_ne!(status, 0);
+    }
+    assert!(upstream.asked().is_empty(), "{:?}", upstream.asked());
+    assert!(target.peers().is_empty());
+    // The upstream itself listens on loopback, an address the owner chose:
+    // the production gate does not judge it (§8.3), so a name the upstream
+    // resolves goes through it.
+    let allowed = if relaxed {
+        Ask::Address(target.address)
+    } else {
+        Ask::Name(TARGET_NAME, port)
+    };
+    let (mut client, status) = socks5_connect(proxy.listen, allowed).await;
+    assert_eq!(status, 0);
+    echo_round(&mut client, 8).await;
+    assert!(from_upstream(&target.peers()));
+    assert_eq!(upstream.asked().len(), 1);
+    if relaxed {
+        assert_eq!(upstream.asked()[0].1, Asked::Address(target.address));
+    }
+    api.until("all destination_denied refusals", || async {
+        let view = api.get(&format!("/nodes/{node}/blocks?rule_id=q6")).await;
+        view["blocks"].as_array().is_some_and(|blocks| {
+            blocks
+                .iter()
+                .filter(|b| b["reason"] == "destination_denied")
+                .map(|b| b["count"].as_u64().unwrap_or(0))
+                .sum::<u64>()
+                == refused.len() as u64
+        })
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

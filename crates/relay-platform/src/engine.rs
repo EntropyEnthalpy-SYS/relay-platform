@@ -245,7 +245,7 @@ impl std::error::Error for DestinationDenied {}
 /// A destination the server's outbound firewall rule set refuses; the text
 /// names the layer, the set and its rule or default action.
 #[derive(Debug)]
-struct FirewallDenied(String);
+pub(crate) struct FirewallDenied(pub(crate) String);
 impl std::fmt::Display for FirewallDenied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -1002,6 +1002,7 @@ struct RuleResources {
     user_limit: Option<Arc<UserLimit>>,
     salts: Option<shadowsocks::SaltCache>,
     firewall: Arc<crate::firewall::Runtime>,
+    gate: shadowsocks::DestGate,
 }
 
 struct RuntimeRule {
@@ -1043,6 +1044,9 @@ struct RuntimeRule {
     kinds: [&'static str; 2],
     /// The server's firewall policy, shared by every rule.
     firewall: Arc<crate::firewall::Runtime>,
+    /// Destination gate for this rule's client-chosen destinations (Q6).
+    /// Always `Strict` in production.
+    gate: shadowsocks::DestGate,
     /// Where a protocol gateway's engine takes the clients its public
     /// listener lets in.
     gateway_upstream: Option<Arc<crate::gateway::Upstream>>,
@@ -1083,6 +1087,7 @@ impl RuntimeRule {
     ) -> Self {
         let shared = shared.unwrap_or_else(|| Arc::new(SharedRule::new(&spec)));
         let target_active = shared.target_counters(&spec.targets);
+        let gate = resources.gate;
         Self {
             reverse: spec
                 .reverse_tunnel
@@ -1096,16 +1101,22 @@ impl RuntimeRule {
                         .unwrap_or_else(|| Arc::new(StdMutex::new(shadowsocks::Salts::default()))),
                 )
                 .expect("validated configuration")
+                .with_gate(gate)
             }),
             socks5: resources
                 .gateway_auth
                 .as_ref()
                 .or(spec.inbound_socks5.as_ref())
-                .map(|config| socks5::Server::new(config).expect("validated configuration")),
-            http_connect: spec
-                .inbound_http_connect
-                .as_ref()
-                .map(|config| http_connect::Server::new(config).expect("validated configuration")),
+                .map(|config| {
+                    socks5::Server::new(config)
+                        .expect("validated configuration")
+                        .with_gate(gate)
+                }),
+            http_connect: spec.inbound_http_connect.as_ref().map(|config| {
+                http_connect::Server::new(config)
+                    .expect("validated configuration")
+                    .with_gate(gate)
+            }),
             destination: destination_acl::DestinationPolicy::parse_with_ports(
                 &spec.allow_destinations,
                 &spec.deny_destinations,
@@ -1139,6 +1150,7 @@ impl RuntimeRule {
                 connections::protocol(&spec, true),
             ],
             firewall: resources.firewall,
+            gate,
             gateway_upstream: resources.gateway_upstream,
             spec,
             resolver,
@@ -1564,6 +1576,15 @@ async fn probe_target(
         .target_address(key.index, key.port)
         .map_err(|_| F::Transport)?;
     let addresses = rule.resolver.resolve(&target).await.map_err(|_| F::Dns)?;
+    // B: the owner-configured health probe (an arbitrary Exchange "send a few
+    // bytes" probe) must go through the rule's outbound policy, so a tenant
+    // rule can no longer probe loopback/link-local/metadata. This also lets D's
+    // appended deny list cover health checks. Reuses F::Transport (no new
+    // health::Failure variant, which old controllers reject); detail to the log.
+    let addresses = rule.permitted(&target, addresses).map_err(|error| {
+        tracing::debug!(%target, %error, "health probe target refused by the outbound policy");
+        F::Transport
+    })?;
     let mut failure = F::Transport;
     for address in addresses {
         let result = async {
@@ -1885,6 +1906,9 @@ pub struct Engine {
     reverse: Arc<crate::reverse_mux::managed::Server>,
     /// The server's firewall policy; every rule reads the newest one.
     firewall: Arc<crate::firewall::Runtime>,
+    /// The destination gate every rule and server uses. Always `Strict` in
+    /// production (Q6); only tests construct an engine with a relaxed gate.
+    gate: shadowsocks::DestGate,
     release_wait: Duration,
 }
 impl Drop for Engine {
@@ -1921,8 +1945,26 @@ impl Engine {
     pub fn new(store: Store) -> Self {
         Self::with_tls_directory(store, None)
     }
+    /// TEST-ONLY. An engine whose data plane admits literal loopback
+    /// destinations, so integration tests can deliver to a loopback echo. The
+    /// gate reaches every rule and server; production never calls this (the
+    /// `DestGate` guard tests enforce it).
+    #[doc(hidden)]
+    pub fn with_dest_gate(
+        store: Store,
+        tls_directory: Option<PathBuf>,
+        gate: shadowsocks::DestGate,
+    ) -> Self {
+        Self::with_tls_directory(store, tls_directory).gated(gate)
+    }
+    /// This engine with `gate`; production passes the default (`Strict`).
+    pub(crate) fn gated(mut self, gate: shadowsocks::DestGate) -> Self {
+        self.gate = gate;
+        self
+    }
     pub fn with_tls_directory(store: Store, tls_directory: Option<PathBuf>) -> Self {
         Self {
+            gate: shadowsocks::DestGate::default(),
             gateway_executable: std::env::var_os("RELAY_PROTOCOL_ENGINE").map(PathBuf::from),
             gateway_metrics: Arc::new(StdMutex::new(Default::default())),
             health_runtimes: StdMutex::new(vec![]),
@@ -2276,7 +2318,10 @@ impl Engine {
             {
                 Arc::clone(existing)
             } else {
-                Arc::new(TargetResolver::new(spec.dns_cache.as_ref())?)
+                Arc::new(TargetResolver::new(
+                    spec.dns_cache.as_ref(),
+                    self.firewall.clone(),
+                )?)
             };
             resolvers.insert(spec.dns_cache.clone(), resolver.clone());
             let runtime = if let Some(old) = inner.rules.get(&spec.id).filter(|old| {
@@ -2298,6 +2343,7 @@ impl Engine {
                     self.routes.clone(),
                     RuleResources {
                         reverse: self.reverse.clone(),
+                        gate: self.gate,
                         gateway_auth: gateway_plan
                             .as_ref()
                             .and_then(|p| p.auth.get(&spec.id))
@@ -3240,7 +3286,12 @@ async fn try_target(
         .map_err(|error| (SetupFailure::Other, error.to_string(), false))?;
     let addresses = match timeout_at(deadline, rule.resolver.resolve(&target)).await {
         Ok(Ok(addresses)) => addresses,
-        Ok(Err(error)) => return Err((SetupFailure::Dns, error.to_string(), false)),
+        // Every DNS server of the rule refused by the outbound set (B.2): a
+        // DNS failure, recorded as the set's block.
+        Ok(Err(error)) => {
+            let firewall = error.is::<FirewallDenied>();
+            return Err((SetupFailure::Dns, error.to_string(), firewall));
+        }
         Err(_) => {
             return Err((
                 SetupFailure::Timeout,
@@ -3448,9 +3499,20 @@ async fn connect_proxy_destination(
         })?;
     }
     timeout_at(deadline, async {
+        let addresses = resolve_destination(rule, &destination.to_string()).await?;
+        // An address the client wrote is judged as written: the resolver
+        // returns `::ffff:127.0.0.1` as 127.0.0.1, which the test-only gate
+        // would take for a literal loopback. The rule's lists and outbound
+        // set still judge first, as before, so a refusal is the same one the
+        // production gate gives.
+        if let shadowsocks::Destination::Ip(raw) = destination
+            && !rule.gate.admits(raw.ip(), allow_private)
+        {
+            return Err(DestinationDenied(format!("{destination} is not a public address")).into());
+        }
         let mut last = None;
-        for address in resolve_destination(rule, &destination.to_string()).await? {
-            if !allow_private && !shadowsocks::public(address.ip()) {
+        for address in addresses {
+            if !rule.gate.admits(address.ip(), allow_private) {
                 last = Some(
                     DestinationDenied(format!("{destination} is not a public address")).into(),
                 );
@@ -3520,10 +3582,17 @@ async fn egress_requests(
             _ => {}
         }
     }
-    let addresses: Vec<_> = resolve_destination(rule, &destination.to_string())
-        .await?
+    let addresses = resolve_destination(rule, &destination.to_string()).await?;
+    // As written, before the resolver's canonical form (see
+    // `connect_proxy_destination`).
+    if let shadowsocks::Destination::Ip(raw) = destination
+        && !rule.gate.admits(raw.ip(), allow_private)
+    {
+        return Err(DestinationDenied(format!("{destination} is not a public address")).into());
+    }
+    let addresses: Vec<_> = addresses
         .into_iter()
-        .filter(|address| allow_private || shadowsocks::public(address.ip()))
+        .filter(|address| rule.gate.admits(address.ip(), allow_private))
         .map(shadowsocks::Destination::Ip)
         .collect();
     if addresses.is_empty() {
@@ -3745,7 +3814,13 @@ async fn socks5_udp_association(
                         continue;
                     }
                 };
-                let Some(address) = addresses.into_iter().find(|address| server.permits(address.ip())) else {
+                // As written, before the resolver's canonical form (see
+                // `connect_proxy_destination`).
+                let written = match &datagram.destination {
+                    shadowsocks::Destination::Ip(raw) => server.permits(raw.ip()),
+                    shadowsocks::Destination::Domain(..) => true,
+                };
+                let Some(address) = addresses.into_iter().find(|address| written && server.permits(address.ip())) else {
                     stats.dropped_datagrams.fetch_add(1, Ordering::Relaxed);
                     stats.destination_refused(&rule, &session, &DestinationDenied(format!("{endpoint} is not a public address")).into());
                     continue;
@@ -5158,6 +5233,10 @@ async fn datagram_address(
     names: &mut HashMap<String, (Instant, SocketAddr)>,
 ) -> Result<SocketAddr> {
     let address = match destination {
+        // As written, before canonicalizing (see `connect_proxy_destination`).
+        shadowsocks::Destination::Ip(address) if !server.permits(address.ip()) => {
+            return Err(DestinationDenied(format!("{destination} is not a public address")).into());
+        }
         shadowsocks::Destination::Ip(address) => canonical_address(*address),
         shadowsocks::Destination::Domain(..) => {
             let name = destination.to_string();
@@ -5194,6 +5273,142 @@ async fn datagram_address(
 #[cfg(test)]
 mod tests {
     use super::by_latency;
+
+    mod dest_gate_guard {
+        use super::super::*;
+        use base64::Engine as _;
+        use serde_json::json;
+
+        fn free() -> SocketAddr {
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+        }
+
+        /// Q6 guard (a): every known production construction path gets the
+        /// strict gate: `Engine::new`; `Engine::with_tls_directory`, as the
+        /// standalone command (main.rs) and `agent::run` (with
+        /// `DestGate::default()`) build theirs; the inbound servers'
+        /// constructors; and every rule a running engine builds, a protocol
+        /// gateway's SOCKS bridge included. The CLI entry points that take
+        /// no engine (`http2_connect::serve`, the reverse-mux UDP SOCKS5
+        /// client) are checked by what they do in tests/http2_connect.rs and
+        /// tests/reverse_mux.rs, and `agent::run` end to end in
+        /// tests/connections.rs. Guard (b) catches a path this list misses.
+        #[tokio::test]
+        async fn gate_production_paths_are_strict() {
+            assert!(shadowsocks::DestGate::default().is_strict());
+            let temp = tempfile::tempdir().unwrap();
+            let store = |name: &str| Store::open(&temp.path().join(name)).unwrap();
+            assert!(Engine::new(store("new.db")).gate.is_strict());
+            let socks = socks5::ServerConfig {
+                username: None,
+                password: None,
+                allow_private_destinations: true,
+            };
+            let connect = http_connect::ServerConfig {
+                username: None,
+                password: None,
+                allow_private_destinations: true,
+            };
+            let ss = shadowsocks::ServerConfig {
+                method: shadowsocks::Method::Blake3Aes128Gcm,
+                password: base64::engine::general_purpose::STANDARD.encode([7u8; 16]),
+                allow_private_destinations: true,
+                udp_over_tcp: false,
+            };
+            assert!(socks5::Server::new(&socks).unwrap().gate.is_strict());
+            assert!(
+                http_connect::Server::new(&connect)
+                    .unwrap()
+                    .gate
+                    .is_strict()
+            );
+            assert!(shadowsocks::Server::new(&ss).unwrap().gate.is_strict());
+
+            // A stand-in protocol engine, enough to load a gateway: it names
+            // a port for the gateway's inbound as the engine does.
+            let stand_in = temp.path().join("sing-box");
+            std::fs::write(
+                &stand_in,
+                format!(
+                    "#!/bin/sh\ncase \"$1\" in\n  version) echo 'sing-box version {}' ;;\n  check) exit 0 ;;\n  run) echo 'INFO[0000] inbound/vless[in-gw]: tcp server started at {}' >&2; echo 'INFO[0000] sing-box started (0.00s)' >&2; exec sleep 600 ;;\nesac\n",
+                    crate::gateway::ENGINE_VERSION,
+                    free()
+                ),
+            )
+            .unwrap();
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+            }
+            let engine =
+                Engine::with_tls_directory(store("standalone.db"), Some(temp.path().into()))
+                    .with_protocol_engine(stand_in);
+            assert!(engine.gate.is_strict());
+            let rule = |id: &str, protocol: &str| -> Rule {
+                serde_json::from_value(json!({"id": id, "tenant_id": "t", "owner_id": "o",
+                    "name": id, "listen": free(), "protocol": protocol, "targets": [],
+                    "meter_epoch": "e", "max_connections": 16, "udp_max_sessions": 16,
+                    "idle_timeout_secs": 60}))
+                .unwrap()
+            };
+            let mut socks_rule = rule("socks", "tcp");
+            socks_rule.inbound_socks5 = Some(socks);
+            let mut connect_rule = rule("connect", "tcp");
+            connect_rule.inbound_http_connect = Some(connect);
+            let mut ss_rule = rule("ss", "tcp");
+            ss_rule.inbound_shadowsocks = Some(ss);
+            let mut gateway = rule("gw", "both");
+            gateway.protocol_gateway = Some(crate::gateway::Config {
+                listen: free(),
+                protocol: crate::gateway::WireProtocol::Vless {
+                    uuid: "bf000d23-0752-40b4-affe-68f7707a9661".into(),
+                    vision: false,
+                },
+                security: crate::gateway::Security::Reality {
+                    server_name: "relay.test".into(),
+                    handshake: "example.com:443".into(),
+                    private_key: base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .encode([11u8; 32]),
+                    short_id: "0123456789abcdef".into(),
+                    extra_short_ids: vec![],
+                    max_time_difference_secs: None,
+                },
+                allow_private_destinations: true,
+            });
+            let mut config: NodeConfig = serde_json::from_value(json!({
+                "api_version": API_VERSION, "node_id": "node", "revision": 1, "rules": []
+            }))
+            .unwrap();
+            config.rules = vec![socks_rule, connect_rule, ss_rule, gateway];
+            engine.apply(config).await.unwrap();
+            {
+                let inner = engine.inner.lock().await;
+                assert_eq!(inner.rules.len(), 4);
+                for rule in inner.rules.values() {
+                    assert!(rule.gate.is_strict(), "rule {}", rule.key);
+                    assert!(rule.socks5.as_ref().is_none_or(|s| s.gate.is_strict()));
+                    assert!(
+                        rule.http_connect
+                            .as_ref()
+                            .is_none_or(|s| s.gate.is_strict())
+                    );
+                    assert!(rule.shadowsocks.as_ref().is_none_or(|s| s.gate.is_strict()));
+                }
+                assert!(
+                    inner.rules["gw"].socks5.is_some(),
+                    "the gateway's SOCKS bridge"
+                );
+                assert!(inner.rules["socks"].socks5.is_some());
+                assert!(inner.rules["connect"].http_connect.is_some());
+                assert!(inner.rules["ss"].shadowsocks.is_some());
+            }
+            engine.shutdown().await.unwrap();
+        }
+    }
 
     mod listener_release {
         use super::super::*;

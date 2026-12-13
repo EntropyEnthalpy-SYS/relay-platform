@@ -984,3 +984,38 @@ async fn a_healthy_target_that_fails_once_is_rechecked_without_waiting_a_whole_i
     engine.shutdown().await.unwrap();
     a.shutdown().await;
 }
+
+/// B (§10.1): the health probe, an owner-configured "send these bytes"
+/// exchange, passes the server's outbound rule set like the rule's own
+/// traffic, TCP and UDP alike. Refused, the target is reported unhealthy
+/// although it answers every probe; once the set lets it through, it is
+/// healthy again with no change to the rule. The target is loopback, an
+/// owner-configured fixed target, so Q6 does not apply to it (§8.3).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_server_outbound_rule_set_also_judges_health_probes() {
+    let a = Service::new(b'A').await;
+    let temp = tempfile::tempdir().unwrap();
+    let engine = Engine::new(Store::open(&temp.path().join("agent.db")).unwrap());
+    let refusing: relay_platform::firewall::Desired = serde_json::from_value(serde_json::json!({
+        "hash": "refuse-target", "policy": {"server_outbound": "out", "sets": [{
+            "id": "out", "name": "Out", "direction": "outbound", "default_action": "allow",
+            "rules": [{"action": "deny", "match": {
+                "destinations": [a.address.ip().to_string()],
+                "ports": [a.address.port().to_string()]}}]}]}}))
+    .unwrap();
+    engine.firewall().apply(Some(refusing));
+    let mut r = rule(a.address, Protocol::Both);
+    r.health_check = Some(policy(Protocol::Both));
+    engine.apply(config(r)).await.unwrap();
+    reports(&engine, |r| {
+        r.len() == 2 && r.iter().all(|r| r.status == Status::Unhealthy)
+    })
+    .await;
+    engine.firewall().apply(None);
+    reports(&engine, |r| {
+        r.len() == 2 && r.iter().all(|r| r.status == Status::Healthy)
+    })
+    .await;
+    engine.shutdown().await.unwrap();
+    a.shutdown().await;
+}

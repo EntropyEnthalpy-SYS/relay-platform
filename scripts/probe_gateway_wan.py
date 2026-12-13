@@ -3,6 +3,7 @@
 
 Input is produced by check_linux_capacity.py --protocol-engine. Uses loopback
 SOCKS listeners, verifies TLS, compares payload bytes, and kills its client.
+Destinations are the lab's private origin address (0.155.0 refuses loopback).
 Private input/configuration must not be included in public evidence packages.
 """
 import argparse
@@ -26,7 +27,7 @@ def exact(stream, size):
     return out
 
 
-def udp(proxy, target):
+def udp(proxy, host, target):
     with socket.create_connection(('127.0.0.1',proxy),timeout=8) as control:
         control.sendall(b'\x05\x01\x00')
         if exact(control,2)!=b'\x05\x00': raise OSError('SOCKS greeting rejected')
@@ -35,7 +36,7 @@ def udp(proxy, target):
         if response[:4]!=bytes([5,0,0,1]): raise OSError('UDP association rejected')
         address=(socket.inet_ntoa(response[4:8]),int.from_bytes(response[8:10],'big'))
         payload=b'relay-owned-wan-udp-' + os.urandom(64)
-        destination=bytes([0,0,0,1,127,0,0,1])+struct.pack('!H',target)
+        destination=bytes([0,0,0,1])+socket.inet_aton(host)+struct.pack('!H',target)
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as datagram:
             datagram.settimeout(8); datagram.sendto(destination+payload,address)
             response,_=datagram.recvfrom(65536)
@@ -68,11 +69,11 @@ def main():
                 item={'protocol':name}
                 for size in (1024,1024*1024):
                     start=time.monotonic()
-                    p=subprocess.run(['curl','--silent','--show-error','--fail','--max-time','45','--connect-timeout','10','--noproxy','','--socks5-hostname',f'127.0.0.1:{port}',f'http://127.0.0.1:{source["origin_port"]}/bytes/{size}'],capture_output=True)
+                    p=subprocess.run(['curl','--silent','--show-error','--fail','--max-time','45','--connect-timeout','10','--noproxy','','--socks5-hostname',f'127.0.0.1:{port}',f'http://{source["private_address"]}:{source["origin_port"]}/bytes/{size}'],capture_output=True)
                     elapsed=time.monotonic()-start
                     item.setdefault('tcp',[]).append({'size':size,'received':len(p.stdout),'seconds':elapsed,'mbps':len(p.stdout)*8/elapsed/1e6,'passed':p.returncode==0 and p.stdout==b'x'*size,'exit_code':p.returncode,'error':p.stderr.decode(errors='replace')[:200]})
                 if name!='any_tls':
-                    try:item['udp']=udp(port,source['udp_port'])
+                    try:item['udp']=udp(port,source['private_address'],source['udp_port'])
                     except Exception as error:item['udp']={'passed':False,'error':str(error)}
                 result['cases'].append(item)
                 args.output.write_text(json.dumps(result,indent=2)+'\n')
