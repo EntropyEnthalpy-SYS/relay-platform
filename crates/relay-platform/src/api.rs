@@ -340,6 +340,8 @@ async fn api_metrics_middleware(
     response
 }
 
+mod wireguard_egress;
+
 pub fn router(state: AppState) -> Router {
     let authenticated = Router::new()
         .route("/api/v1/session", get(session))
@@ -707,6 +709,7 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(update_authoritative_record).delete(delete_authoritative_record),
         )
         .route("/api/v1/wireguard", get(wireguard))
+        .nest("/api/v1/wireguard/egresses", wireguard_egress::routes())
         .route("/api/v1/wireguard/networks", post(create_wireguard_network))
         .route(
             "/api/v1/wireguard/networks/{id}",

@@ -20,6 +20,8 @@ const KEY: &str = "agent_wireguard_key";
 const RECHECK: Duration = Duration::from_secs(60);
 const STATUS_EVERY: Duration = Duration::from_secs(10);
 
+mod egress;
+
 pub struct Applier {
     opted_in: bool,
     /// The controller's host: an interface must never capture its route.
@@ -61,7 +63,16 @@ impl Applier {
             }
             self.status_at = Some(Instant::now());
         }
-        self.report.clone()
+        let mut report = self.report.clone();
+        if std::env::var("RELAY_WIREGUARD_EGRESS").as_deref() == Ok("1")
+            && let Some(request) = &desired.egress_v1
+        {
+            match egress::reconcile(store, request) {
+                Ok(keys) => report.egress_v1 = Some(keys),
+                Err(_) => tracing::warn!("WireGuard exit key unavailable"),
+            }
+        }
+        report
     }
 
     async fn apply(&mut self, store: &Store, desired: &Desired) -> Report {

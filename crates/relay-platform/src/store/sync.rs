@@ -342,6 +342,16 @@ fn apply_sync(
     )?;
     let mut traversal = traversal.lock().unwrap();
     super::wireguard::observe(tx, node, request.stats.wireguard.as_ref(), &mut traversal)?;
+    let mut wireguard = super::wireguard::desired(tx, node, &traversal)?;
+    wireguard.egress_v1 = super::wireguard::egress::desired(
+        tx,
+        node,
+        request
+            .stats
+            .wireguard
+            .as_ref()
+            .and_then(|report| report.egress_v1.as_ref()),
+    )?;
     let mptcp_paths = if super::features::enabled(tx, "mptcp-paths")? {
         super::node_profiles::read(tx, node)?
             .settings
@@ -355,7 +365,7 @@ fn apply_sync(
             mptcp_paths: Some(mptcp_paths),
             // Rendered after the commit, from the newest health reports.
             authoritative_dns: None,
-            wireguard: Some(super::wireguard::desired(tx, node, &traversal)?),
+            wireguard: Some(wireguard),
             reverse_tunnels: Some(super::reverse_tunnels::desired(tx, node)?),
             rate_limits: true,
             speed_test: true,

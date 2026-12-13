@@ -67,6 +67,199 @@ fn input<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
 }
 
 #[test]
+fn exit_keys_are_independent_of_overlay_support_and_rotation_requires_a_fresh_report() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("controller.db");
+    let db = Store::open(&path).unwrap();
+    let admin = db.bootstrap(PASSWORD).unwrap();
+    let node = db.create_node(&admin, "default", "exit").unwrap().0.id;
+    let ledger = ledger(&db, &node);
+    let create = |ip: &str| {
+        input(
+            json!({"node_id":node,"settings":{"endpoint":ip,"udp_port":51821,"mtu":1380,"ipv6":true,"dns":["1.1.1.1"]}}),
+        )
+    };
+    let before = sync(&db, &node, &ledger, None);
+    assert!(
+        serde_json::to_value(&before)
+            .unwrap()
+            .get("egress_v1")
+            .is_none()
+    );
+    assert_eq!(
+        rejection(db.create_wireguard_exit(&admin, create("11.22.33.1"))),
+        409
+    );
+    db.set_feature(&admin, "wireguard-egress", true).unwrap();
+    let fake = Actor {
+        id: "not-an-admin".into(),
+        ..admin.clone()
+    };
+    assert_eq!(rejection(db.wireguard_exits(&fake)), 403);
+    for ip in [
+        "169.254.169.254",
+        "10.0.0.1",
+        "::1",
+        "::ffff:127.0.0.1",
+        "168.63.129.16",
+    ] {
+        assert_eq!(rejection(db.create_wireguard_exit(&admin, create(ip))), 400);
+    }
+    let draft = db
+        .create_wireguard_exit(&admin, create("11.22.33.1"))
+        .unwrap();
+    assert!(!draft.enabled && !draft.key_confirmed);
+    let desired = sync(&db, &node, &ledger, None);
+    assert_eq!(desired.digest, before.digest);
+    assert!(!desired.enabled && desired.interfaces.is_empty());
+    let generation = desired.egress_v1.unwrap().generation;
+    assert_eq!(
+        rejection(db.update_wireguard_exit(
+            &admin,
+            &node,
+            input(json!({"expected_revision":1,"enabled":true}))
+        )),
+        409
+    );
+    let key = || wireguard::public_key(&wireguard::private_key()).unwrap();
+    let public_key = key();
+    let mut agent = Report {
+        egress_v1: Some(wireguard::egress::KeyReport {
+            generation,
+            public_key: public_key.clone(),
+            prepared: None,
+        }),
+        ..Default::default()
+    };
+    sync(&db, &node, &ledger, Some(agent.clone()));
+    assert!(db.wireguard_exit(&admin, &node).unwrap().key_confirmed);
+    let id = uuid::Uuid::new_v4().to_string();
+    let rotate = |rev: u64, k: Option<&str>| {
+        input(json!({"expected_revision":rev,"rotation_id":id,"confirm_public_key":k}))
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            db.rotate_exit(&admin, &node, rotate(1, None))
+                .unwrap()
+                .exit
+                .revision,
+            2
+        );
+    }
+    let next = key();
+    agent.egress_v1.as_mut().unwrap().prepared = Some((id.clone(), next.clone()));
+    sync(&db, &node, &ledger, Some(agent.clone()));
+    assert_eq!(
+        rejection(db.rotate_exit(&admin, &node, rotate(2, Some(&public_key)))),
+        409
+    );
+    sync(&db, &node, &ledger, None);
+    assert_eq!(
+        rejection(db.rotate_exit(&admin, &node, rotate(2, Some(&next)))),
+        409
+    );
+    sync(&db, &node, &ledger, Some(agent.clone()));
+    for _ in 0..2 {
+        let changed = db
+            .rotate_exit(&admin, &node, rotate(2, Some(&next)))
+            .unwrap();
+        assert!(!changed.key_confirmed);
+        assert_eq!(changed.exit.revision, 3);
+    }
+    let updated = sync(&db, &node, &ledger, Some(agent.clone()));
+    assert_eq!(updated.egress_v1.unwrap().generation, id);
+    agent.egress_v1 = Some(wireguard::egress::KeyReport {
+        generation: id,
+        public_key: next,
+        prepared: None,
+    });
+    sync(&db, &node, &ledger, Some(agent.clone()));
+    assert!(db.wireguard_exit(&admin, &node).unwrap().key_confirmed);
+    drop(db);
+    let db = Store::open(&path).unwrap();
+    assert!(!db.wireguard_exit(&admin, &node).unwrap().key_confirmed);
+    sync(&db, &node, &ledger, Some(agent));
+    assert!(db.wireguard_exit(&admin, &node).unwrap().key_confirmed);
+    db.set_feature(&admin, "wireguard-egress", false).unwrap();
+    assert_eq!(sync(&db, &node, &ledger, None), before);
+}
+
+#[test]
+fn exit_device_rekey_preserves_meter_and_never_accepts_secrets_or_privilege_overrides() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Store::open(&temp.path().join("controller.db")).unwrap();
+    let admin = db.bootstrap(PASSWORD).unwrap();
+    let node = db.create_node(&admin, "default", "exit").unwrap().0.id;
+    db.set_feature(&admin, "wireguard-egress", true).unwrap();
+    db.create_wireguard_exit(&admin,input(json!({"node_id":node,"settings":{"endpoint":"11.22.33.1","udp_port":51821,"mtu":1380,"ipv6":true,"dns":["1.1.1.1"]}}))).unwrap();
+    let key = || wireguard::public_key(&wireguard::private_key()).unwrap();
+    let new = json!({"expected_revision":1,"owner_id":admin.id,"public_key":key()});
+    for field in [
+        "private_key",
+        "budget",
+        "meter_epoch",
+        "allow_private_destinations",
+    ] {
+        let mut bad = new.clone();
+        bad[field] = json!(true);
+        assert!(serde_json::from_value::<wireguard::egress::Register>(bad).is_err());
+    }
+    for policy in [
+        json!({"deny_destinations":["example.com"]}),
+        json!({"rate_bytes_per_sec":0}),
+        json!({"firewall_inbound_set":"missing"}),
+    ] {
+        let mut bad = new.clone();
+        bad["policy"] = policy;
+        assert_eq!(
+            rejection(db.register_exit_device(&admin, &node, input(bad))),
+            400
+        );
+    }
+    let status = db
+        .register_exit_device(&admin, &node, input(new.clone()))
+        .unwrap();
+    let d = &status.exit.devices[0];
+    assert!(!d.enabled);
+    assert_eq!(
+        rejection(db.register_exit_device(&admin, &node, input(new))),
+        409
+    );
+    let rekey = |k: &str| input(json!({"expected_revision":2,"public_key":k}));
+    assert_eq!(
+        rejection(db.rekey_exit_device(&admin, &node, &d.id, rekey(&d.public_key))),
+        409
+    );
+    assert_eq!(
+        rejection(db.rekey_exit_device(
+            &admin,
+            &node,
+            &d.id,
+            rekey(&format!("{}=", "A".repeat(43)))
+        )),
+        400
+    );
+    let changed = db
+        .rekey_exit_device(&admin, &node, &d.id, rekey(&key()))
+        .unwrap();
+    let after = &changed.exit.devices[0];
+    assert_eq!(
+        (&d.id, &d.meter_epoch, d.ipv4, d.ipv6),
+        (&after.id, &after.meter_epoch, after.ipv4, after.ipv6)
+    );
+    assert_ne!(after.public_key, d.public_key);
+    let mut collision = rule(free_address(), Protocol::Tcp);
+    collision.id = d.id.clone();
+    collision.owner_id = admin.id.clone();
+    collision.tenant_id = admin.tenant_id.clone();
+    assert_eq!(
+        rejection(db.set_config(&admin, &node, 0, vec![collision])),
+        409
+    );
+    assert!(db.config(&admin, &node, None).unwrap().rules.is_empty());
+}
+
+#[test]
 fn nodes_join_with_reported_keys_and_get_their_peers_through_sync() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("controller.db");

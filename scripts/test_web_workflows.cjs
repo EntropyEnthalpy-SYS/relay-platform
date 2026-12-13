@@ -134,3 +134,19 @@ assert.ok(forwardingDiagram(cyclic, cycleRoots[0]).issues.some(issue => issue.co
 assert.equal(rootsOf(missing).length, 1, 'a broken reference must not hide its entry');
 assert.equal(rootsOf({ nodes: [], configs: [] }).length, 0);
 console.log('Path page grouping passed: complete chains, independent rules, shared exits, broken references and cycles');
+
+(async () => {
+  const { wireguardExitKey } = await import('../web/workflows.js');
+  const { createPrivateKey, createPublicKey } = require('node:crypto');
+  assert.equal(await wireguardExitKey(null), null);
+  const key = await wireguardExitKey();
+  assert.deepEqual(JSON.parse(JSON.stringify(key)), { public_key: key.public_key });
+  const secret = await key.takePrivateKey();
+  assert.equal(Buffer.from(secret, 'base64').length, 32);
+  const privateKey = createPrivateKey({ format: 'der', type: 'pkcs8', key: Buffer.concat([
+    Buffer.from('302e020100300506032b656e04220420', 'hex'), Buffer.from(secret, 'base64'),
+  ]) });
+  const publicKey = createPublicKey(privateKey).export({ format: 'jwk' });
+  assert.equal(Buffer.from(publicKey.x, 'base64url').toString('base64'), key.public_key);
+  await assert.rejects(key.takePrivateKey(), /key_already_exported/);
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -309,6 +309,16 @@ pub(super) fn prepare_with(
                     "rule identity already belongs to another node or owner",
                 );
             }
+            if rule.id.starts_with("wge_")
+                && conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM metadata, json_each(metadata.value,'$.devices') d
+                 WHERE metadata.key='wg_egress:'||?1 AND json_extract(d.value,'$.id')=?2)",
+                    params![config.node_id, rule.id],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                return reject(409, "rule identity belongs to a WireGuard exit device");
+            }
             rule.budget_ids = budgets::bindings(conn, &config.node_id, rule)?;
         }
         chains::paths::protect(conn, old, &config)?;

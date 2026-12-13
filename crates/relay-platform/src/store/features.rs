@@ -13,6 +13,7 @@ pub const FEATURES: &[&str] = &[
     "mptcp-paths",
     "dns-authoritative",
     "wireguard",
+    "wireguard-egress",
     "nat-traversal",
     "federation",
 ];

@@ -57,7 +57,7 @@ fn put(tx: &Transaction<'_>, key: &str, value: &str) -> Result<()> {
     )?;
     Ok(())
 }
-fn load(conn: &Connection, id: &str) -> Result<Option<Stored>> {
+pub(super) fn load(conn: &Connection, id: &str) -> Result<Option<Stored>> {
     get(conn, &key(id))?
         .map(|value| serde_json::from_str(&value).context("invalid stored firewall rule set"))
         .transpose()
