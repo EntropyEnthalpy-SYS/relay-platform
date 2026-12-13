@@ -226,6 +226,17 @@ impl Fixture {
         active: u64,
         rate_limits: bool,
     ) {
+        let request = self.sync_request(index, applied, error, active, rate_limits);
+        self.store.sync(&self.id(index), request).unwrap();
+    }
+    fn sync_request(
+        &self,
+        index: usize,
+        applied: Option<u64>,
+        error: Option<&str>,
+        active: u64,
+        rate_limits: bool,
+    ) -> SyncRequest {
         let node = self.id(index);
         let lease = self.leases.borrow().get(&index).map(|(_, p)| p.clone());
         let ledger_id = self
@@ -270,7 +281,7 @@ impl Fixture {
             },
         };
         request.lease = lease;
-        self.store.sync(&node, request).unwrap();
+        request
     }
     fn report(&self, index: usize, active: u64) {
         self.report_as(index, None, None, active, false);
@@ -629,6 +640,94 @@ fn whole_paths_only_skip_the_explicit_intermediate_layer_and_require_confirmatio
     assert!(apply_error(input).contains("confirm every"));
     assert_eq!(before, f.revisions());
     assert!(f.view(&chain.id).uses.is_empty());
+}
+
+#[test]
+fn a_rate_limited_layer_can_be_required_but_never_skipped() {
+    let f = Fixture::new(3);
+    let transit = f.group("Metered", &[1]);
+    let exit = f.group("Exit", &[2]);
+    let chain = f.chain(
+        "Path",
+        &[(&transit, Balance::default()), (&exit, Balance::default())],
+    );
+    f.store
+        .set_config_with_rate(
+            &f.admin,
+            &f.id(1),
+            f.config(1).revision,
+            vec![],
+            Some(Some(1_000_000)),
+        )
+        .unwrap();
+    let mut input = f.input(0);
+    input.path_routing =
+        Some(serde_json::from_value(json!({"optional_layers":[], "skip_edges":[]})).unwrap());
+    f.store
+        .plan_chain(&f.admin, &chain.id, input.clone())
+        .unwrap();
+    input.path_routing = Some(
+        serde_json::from_value(json!({"optional_layers":[1], "skip_edges":[{"from":0,"to":2}]}))
+            .unwrap(),
+    );
+    let err = f.store.plan_chain(&f.admin, &chain.id, input).unwrap_err();
+    assert!(err.to_string().contains("cannot skip"));
+    assert_eq!(status(err), 409);
+}
+
+#[test]
+fn whole_path_pins_see_the_entire_committed_sync_batch() {
+    let f = Fixture::with_leases(2, &[0, 1]);
+    f.enroll(&[0, 1]);
+    let group = f.group("Exit", &[1]);
+    let chain = f.chain("Path", &[(&group, Balance::default())]);
+    let batch = |exit_key: u8| {
+        let inputs = [1, exit_key]
+            .into_iter()
+            .enumerate()
+            .map(|(index, key)| {
+                let mut request = f.sync_request(index, None, None, 0, true);
+                request.stats.path_routing_v1 = Some(relay_platform::chain::paths::Report {
+                    public_key: vec![key; 44],
+                    entries: BTreeMap::new(),
+                });
+                (f.leases.borrow()[&index].0.clone(), request)
+            })
+            .collect();
+        f.store
+            .sync_authenticated_batch(inputs)
+            .unwrap()
+            .into_iter()
+            .map(|reply| reply.unwrap().path_routing_v1.unwrap())
+            .collect::<Vec<_>>()
+    };
+    batch(2);
+    let mut input = f.input(0);
+    input.path_routing =
+        Some(serde_json::from_value(json!({"optional_layers":[], "skip_edges":[]})).unwrap());
+    let plan = f
+        .store
+        .plan_chain(&f.admin, &chain.id, input.clone())
+        .unwrap();
+    input.expected_revisions = Some(
+        plan.batch
+            .updates
+            .iter()
+            .map(|u| (u.node_id.clone(), u.expected_revision))
+            .collect(),
+    );
+    input.path_routing.as_mut().unwrap().confirmed_paths = plan
+        .path_routing
+        .unwrap()
+        .paths
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    f.store.apply_chain(&f.admin, &chain.id, input).unwrap();
+    // Both revisions changed. Even the first reply needs the new exit key.
+    let plans = batch(3);
+    assert_eq!(plans[0][0].segments[0].successor, Some(vec![3; 44]));
+    assert_eq!(plans[1][0].segments[0].predecessor, Some(vec![1; 44]));
 }
 
 #[test]

@@ -110,12 +110,19 @@ impl Store {
             let cursor = report.record(&self.4, &node, stored_seen);
             if let Ok(response) = &mut responses[index] {
                 response.log_cursor = Some(cursor);
-                if let Some(plans) = &mut response.path_routing_v1 {
-                    *plans = chains::paths::plans(&conn, &self.4, &node)?;
-                }
                 response.authoritative_dns =
                     Some(super::dns_authoritative::snapshot(&conn, &self.4, &node)?);
                 answers.push((node, index, connections));
+            }
+        }
+        // Commit advanced last_seen for the whole batch. Until every report
+        // is recorded, current() rejects later peers' old timestamps and an
+        // earlier reply would briefly revoke a healthy neighbor's key.
+        for (node, index, _) in &answers {
+            if let Ok(response) = &mut responses[*index]
+                && let Some(plans) = &mut response.path_routing_v1
+            {
+                *plans = chains::paths::plans(&conn, &self.4, node)?;
             }
         }
         drop(conn);
