@@ -14,7 +14,7 @@ async fn pair(transport: TransportConfig, wrong: &str) -> Result<(Connection, Co
     let server_pin = if wrong == "server" { &stale } else { &b };
     let client_pin = if wrong == "client" { &stale } else { &a };
     let rx = Endpoint::server(
-        server(&b, client_pin.public(), transport.clone())?,
+        server(&b, vec![client_pin.public()], transport.clone())?,
         "127.0.0.1:0".parse()?,
     )?;
     let tx = Endpoint::client("127.0.0.1:0".parse()?)?;
@@ -88,6 +88,8 @@ async fn udp_congestion_sample() -> Result<()> {
     let task = tokio::spawn(async move {
         let mut next = Instant::now();
         let mut n = 0u64;
+        let mut sent = 0u64;
+        let mut skipped = Duration::ZERO;
         while Instant::now() < end {
             let mut data = vec![0; len];
             data[len - 8..].copy_from_slice(&n.to_be_bytes());
@@ -99,14 +101,18 @@ async fn udp_congestion_sample() -> Result<()> {
             n += 1;
             next += Duration::from_micros(96); // 1200 bytes at 100 Mbit/s
             let now = Instant::now();
+            sent += u64::from(now >= start);
             if next > now {
                 sleep_until(next).await;
             }
             if now > next + Duration::from_millis(2) {
+                if now >= start {
+                    skipped += now - next;
+                }
                 next = now;
             }
         }
-        Ok::<_, anyhow::Error>(())
+        Ok::<_, anyhow::Error>((sent, skipped))
     });
     let mut buf = [0; 1500];
     let mut received = 0u64;
@@ -132,7 +138,11 @@ async fn udp_congestion_sample() -> Result<()> {
             received += 1;
         }
     }
-    timeout(Duration::from_secs(3), task).await???;
+    let (sent, skipped) = timeout(Duration::from_secs(3), task).await???;
+    println!("application sent {sent}, received {received}, pacing clock skipped {skipped:?}");
+    if let Some((sender, _)) = &quic {
+        println!("QUIC including warmup: {:?}", sender.stats().path);
+    }
     ensure!(received > 0);
     println!(
         "udp-goodput {algo} {:.3}",

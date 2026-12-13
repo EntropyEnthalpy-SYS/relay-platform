@@ -1,7 +1,9 @@
 //! Durable rules stay paused. Only authenticated, path-aware agents receive
 //! a separate, local slice of the approved paths and live neighbor pins.
 use super::*;
-use crate::chain::paths::{Plan, Preview, Report, Segment, Status};
+use crate::chain::paths::{Path, Plan, Report, Segment, Status};
+#[cfg(any(test, feature = "test-udp-aggregation"))]
+use crate::chain::udp;
 use crate::telemetry::Telemetry;
 
 #[derive(Serialize, Deserialize)]
@@ -61,6 +63,10 @@ pub(in crate::store) fn protect(
 }
 
 fn report(conn: &Connection, live: &Telemetry, node: &str) -> Result<Option<Report>> {
+    Ok(current(conn, live, node)?.and_then(|s| s.path_routing_v1))
+}
+
+fn current(conn: &Connection, live: &Telemetry, node: &str) -> Result<Option<EngineStats>> {
     let last: Option<Option<i64>> = conn
         .query_row(
             "SELECT last_seen_ms FROM nodes WHERE id=?1 AND token_hash IS NOT NULL",
@@ -73,7 +79,32 @@ fn report(conn: &Connection, live: &Telemetry, node: &str) -> Result<Option<Repo
     if raw.is_empty() || !seen.is_some_and(|t| (0..=90_000).contains(&now_ms().saturating_sub(t))) {
         return Ok(None);
     }
-    Ok(serde_json::from_str::<EngineStats>(&raw)?.path_routing_v1)
+    Ok(Some(serde_json::from_str::<EngineStats>(&raw)?))
+}
+
+#[cfg(any(test, feature = "test-udp-aggregation"))]
+fn udp_key(conn: &Connection, live: &Telemetry, node: &str) -> Result<Option<Vec<u8>>> {
+    Ok(current(conn, live, node)?
+        .and_then(|s| s.udp_aggregation_v1)
+        .map(|r| r.public_key))
+}
+
+#[cfg(any(test, feature = "test-udp-aggregation"))]
+pub(super) fn require_udp_agents(
+    conn: &Connection,
+    live: &Telemetry,
+    hops: &[PlannedHop],
+) -> Result<()> {
+    let mut keys = HashSet::new();
+    for hop in hops {
+        if !udp_key(conn, live, &hop.node_id)?.is_some_and(|k| keys.insert(k)) {
+            return reject(
+                409,
+                "UDP aggregation requires distinct, online udp_aggregation_v1 agents",
+            );
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn require_agents(
@@ -96,7 +127,7 @@ pub(super) fn require_agents(
 pub(super) fn save(
     tx: &Transaction<'_>,
     hops: &[PlannedHop],
-    preview: &Preview,
+    paths: &[Path],
     configs: &[NodeConfig],
 ) -> Result<()> {
     let listeners: Vec<_> = hops
@@ -112,10 +143,7 @@ pub(super) fn save(
         let binding = Binding {
             entry: hops[0].rule_id.clone(),
             rule_hash: crate::chain::paths::rule_hash(rule)?,
-            optional: preview
-                .paths
-                .iter()
-                .any(|p| p.skipped_layers.contains(&hop.layer)),
+            optional: paths.iter().any(|p| p.skipped_layers.contains(&hop.layer)),
             targets: rule
                 .targets
                 .iter()
@@ -149,59 +177,131 @@ pub(in crate::store) fn plans(
         else {
             continue;
         };
-        let mut segments = vec![];
-        for p in preview.paths {
-            let Some(i) = p.nodes.iter().position(|n| n == node) else {
-                continue;
-            };
-            let mut neighbor = |id: &String| -> Result<Vec<u8>> {
-                if let Some(key) = keys.get(id) {
-                    return Ok(Vec::clone(key));
-                }
-                // A missing pin must not turn an intermediate into an entry
-                // or exit. An empty pin matches no TLS public key.
-                let key = report(conn, live, id)?
-                    .map(|r| r.public_key)
-                    .unwrap_or_default();
-                keys.insert(id.clone(), key.clone());
-                Ok(key)
-            };
-            let next = p.nodes.get(i + 1);
-            segments.push(Segment {
-                path: p.id,
-                position: i as u8,
-                remaining: (p.nodes.len() - i - 1) as u8,
-                predecessor: i
-                    .checked_sub(1)
-                    .map(|j| neighbor(&p.nodes[j]))
-                    .transpose()?,
-                successor: next.map(neighbor).transpose()?,
-                target: b
-                    .targets
-                    .iter()
-                    .position(|n| n.as_ref() == next)
-                    .context("path does not match rule")?,
-            });
-        }
-        result.push(Plan {
-            rule_id,
-            rule_hash: b.rule_hash,
-            segments,
-            listeners: b.listeners,
-        });
+        result.push(local_plan(rule_id, b, node, preview.paths, |id| {
+            if let Some(key) = keys.get(id) {
+                return Ok(Vec::clone(key));
+            }
+            // A missing pin must never turn a relay into an entry or an exit.
+            let key = report(conn, live, id)?
+                .map(|r| r.public_key)
+                .unwrap_or_default();
+            keys.insert(id.clone(), key.clone());
+            Ok(key)
+        })?);
     }
     Ok(result)
+}
+
+#[cfg(any(test, feature = "test-udp-aggregation"))]
+pub(in crate::store) fn udp_plans(
+    conn: &Connection,
+    live: &Telemetry,
+    node: &str,
+) -> Result<Vec<udp::Plan>> {
+    let mut plans = vec![];
+    for (rule_id, b) in load::<Binding>(conn, &prefix(node))? {
+        let Some(record) = get::<ChainUse>(conn, &format!("{USE}{}", b.entry))? else {
+            continue;
+        };
+        let Some(preview) = record.udp_aggregation else {
+            continue;
+        };
+        let mut keys = BTreeMap::new();
+        let mut distinct = HashSet::new();
+        let nodes = std::iter::once(&record.entry_node_id)
+            .chain(record.layers.iter().flatten().map(|h| &h.node_id));
+        for id in nodes {
+            let Some(key) = udp_key(conn, live, id)? else {
+                break;
+            };
+            distinct.insert(key.clone());
+            keys.insert(id, key);
+        }
+        if distinct.len() != 1 + record.layers.iter().map(Vec::len).sum::<usize>() {
+            continue;
+        }
+        let entry = b.entry.clone();
+        let route = local_plan(rule_id, b, node, preview.paths, |id| {
+            keys.get(id).cloned().context("missing UDP neighbor")
+        })?;
+        let limits = preview
+            .limits
+            .into_iter()
+            .filter(|l| route.segments.iter().any(|s| s.path == l.id))
+            .collect();
+        plans.push(udp::Plan {
+            route,
+            limits,
+            entry,
+            digest: preview.digest,
+            reorder_ms: preview.reorder_ms,
+        });
+    }
+    Ok(plans)
+}
+
+fn local_plan(
+    rule_id: String,
+    b: Binding,
+    node: &str,
+    paths: Vec<Path>,
+    mut neighbor: impl FnMut(&String) -> Result<Vec<u8>>,
+) -> Result<Plan> {
+    let mut segments = vec![];
+    for p in paths {
+        let Some(i) = p.nodes.iter().position(|n| n == node) else {
+            continue;
+        };
+        let next = p.nodes.get(i + 1);
+        segments.push(Segment {
+            path: p.id,
+            position: i as u8,
+            remaining: (p.nodes.len() - i - 1) as u8,
+            predecessor: i
+                .checked_sub(1)
+                .map(|j| neighbor(&p.nodes[j]))
+                .transpose()?,
+            successor: next.map(&mut neighbor).transpose()?,
+            target: b
+                .targets
+                .iter()
+                .position(|n| n.as_ref() == next)
+                .context("path does not match rule")?,
+        });
+    }
+    Ok(Plan {
+        rule_id,
+        rule_hash: b.rule_hash,
+        segments,
+        listeners: b.listeners,
+    })
 }
 
 fn lookup(conn: &Connection, actor: &Actor, id: &str, entry: &str) -> Result<ChainUse> {
     let chain = visible_chain(conn, actor, id)?;
     match get::<ChainUse>(conn, &format!("{USE}{entry}"))? {
-        Some(record) if record.chain_id == chain.id && record.path_routing.is_some() => Ok(record),
+        Some(record) if record.chain_id == chain.id && record.whole_paths() => Ok(record),
         _ => reject(404, "whole path not found"),
     }
 }
 
 impl Store {
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    pub fn udp_path_status(
+        &self,
+        actor: &Actor,
+        id: &str,
+        entry: &str,
+    ) -> Result<Option<Vec<udp::Sample>>> {
+        let conn = self.0.lock().unwrap();
+        let record = lookup(&conn, actor, id, entry)?;
+        if record.udp_aggregation.is_none() {
+            return reject(404, "UDP path not found");
+        }
+        Ok(current(&conn, &self.4, &record.entry_node_id)?
+            .and_then(|s| s.udp_aggregation_v1)
+            .and_then(|mut r| r.entries.remove(entry)))
+    }
     pub fn path_status(&self, actor: &Actor, id: &str, entry: &str) -> Result<Option<Status>> {
         let conn = self.0.lock().unwrap();
         let record = lookup(&conn, actor, id, entry)?;

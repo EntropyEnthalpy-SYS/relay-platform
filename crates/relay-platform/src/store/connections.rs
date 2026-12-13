@@ -855,6 +855,7 @@ mod tests {
             egress_proxy: false,
             ssh_inbound: false,
             path_routing_v1: None,
+            udp_aggregation_v1: None,
             firewall: None,
             connection_termination: true,
             connection_terminations: vec![],

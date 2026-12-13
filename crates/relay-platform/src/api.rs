@@ -796,11 +796,16 @@ pub fn router(state: AppState) -> Router {
             post(sync_federation_remote),
         )
         .route("/api/v1/features", get(features))
-        .route("/api/v1/features/{id}", axum::routing::put(set_feature))
-        .route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            require_session,
-        ));
+        .route("/api/v1/features/{id}", axum::routing::put(set_feature));
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    let authenticated = authenticated.route(
+        "/api/v1/chains/{id}/uses/{entry}/udp-paths",
+        get(udp_path_status),
+    );
+    let authenticated = authenticated.route_layer(middleware::from_fn_with_state(
+        state.clone(),
+        require_session,
+    ));
     Router::new()
         .merge(authenticated)
         .route(
@@ -834,7 +839,13 @@ pub fn router(state: AppState) -> Router {
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    #[cfg(not(any(test, feature = "test-udp-aggregation")))]
                     include_str!("../../../web/app.js"),
+                    #[cfg(any(test, feature = "test-udp-aggregation"))]
+                    concat!(
+                        "const relayTestUdpAggregation = true;\n",
+                        include_str!("../../../web/app.js")
+                    ),
                 )
             }),
         )
@@ -1714,6 +1725,19 @@ async fn apply_chain(
         database(state.store, move |db| db.apply_chain(&actor, &id, input)).await?,
     ))
 }
+#[cfg(any(test, feature = "test-udp-aggregation"))]
+async fn udp_path_status(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Path((id, entry)): Path<(String, String)>,
+) -> ApiResult<Option<Vec<crate::chain::udp::Sample>>> {
+    Ok(Json(
+        database(state.store, move |db| {
+            db.udp_path_status(&actor, &id, &entry)
+        })
+        .await?,
+    ))
+}
 async fn path_status(
     State(state): State<AppState>,
     axum::Extension(actor): axum::Extension<Actor>,
@@ -2386,6 +2410,15 @@ async fn sync(
         result.path_routing_v1.get_or_insert_with(Vec::new);
     } else {
         result.path_routing_v1 = None;
+    }
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    if headers
+        .get("x-relay-udp-aggregation")
+        .is_some_and(|v| v == "1")
+    {
+        result.udp_aggregation_v1.get_or_insert_with(Vec::new);
+    } else {
+        result.udp_aggregation_v1 = None;
     }
     Ok(Json(result))
 }

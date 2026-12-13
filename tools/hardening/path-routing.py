@@ -121,9 +121,12 @@ def exchange(addr, payload):
         return None
 
 
-def check(root, stack, binary, old, performance=False):
+def check(root, stack, binary, old, performance=False, udp=False):
     network()
-    if performance:
+    if udp:
+        for node in nodes:
+            run(f'ip netns exec {node} ethtool -K eth0 tso off gso off gro off')
+    elif performance:
         from path_bench import impair
         # Apply loss to packets rather than large offloaded batches of TCP data.
         for node in 'EBCY':
@@ -148,8 +151,8 @@ def check(root, stack, binary, old, performance=False):
     for srv in [control, echo]:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     session = None
-    def api(path, body=None):
-        code, result = c.json_request(origin, '/api/v1/'+path, body, session)
+    def api(path, body=None, method=None):
+        code, result = c.json_request(origin, '/api/v1/'+path, body, session, method=method)
         assert code == 200, (path, code, result.get('error') if isinstance(result,dict) else '')
         return result
     session = api('auth/login',dict(username='admin',password=seed.read_text().strip()))['token']
@@ -175,6 +178,18 @@ def check(root, stack, binary, old, performance=False):
         assert all(p.poll() is None for p in agents.values()), 'agent exited'
         return all(n['stats'].get('path_routing_v1') for n in api('nodes'))
     wait(online)
+    if udp:
+        from udp_bench import measure
+        def downgrade(node):
+            nonlocal controller, origin
+            if node:
+                c.stop(agents[node])
+                launch(node, old)
+            else:
+                c.stop(controller)
+                controller, origin = panel(old)
+        measure(api, nodes, ids, agents, destination, condition, wait, downgrade)
+        return
     def build(groups, smart):
         layers = []
         for group in groups:
@@ -349,4 +364,5 @@ def check(root, stack, binary, old, performance=False):
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
-        check(Path(work),stack,*map(Path,sys.argv[1:3]),performance=sys.argv[3:]==['--performance'])
+        check(Path(work),stack,*map(Path,sys.argv[1:3]),performance=sys.argv[3:]==['--performance'],
+              udp=sys.argv[3:]==['--udp'])

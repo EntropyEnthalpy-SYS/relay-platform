@@ -326,6 +326,8 @@ const press = node => node.action();
 
   context.state.actor.role = 'system_admin';
   await context.useChain('c1');
+  assert.equal(field('udp_aggregation'), undefined);
+  assert.equal(field('reorder_ms'), undefined);
   assert.ok(!field('whole_paths').checked);
   field('whole_paths').checked = true; await field('whole_paths').fire('change');
   assert.ok(field('protocol').disabled && field('protocol').value === 'tcp');
@@ -351,6 +353,33 @@ const press = node => node.action();
   assert.ok(!publish.disabled);
   await press(publish);
   assert.deepEqual(last('/chains/c1/apply').body.path_routing, { ...routing, confirmed_paths: ['one', 'two', 'direct'] });
+
+  context.relayTestUdpAggregation = true;
+  await context.useChain('c1');
+  assert.ok(!field('udp_aggregation').checked && field('reorder_ms').disabled);
+  field('udp_aggregation').checked = true; await field('udp_aggregation').fire('change');
+  assert.equal(field('protocol').value, 'udp');
+  assert.equal(field('reorder_ms').value, '8');
+  field('name').value = 'UDP'; field('target').value = body.target;
+  plan.udp_aggregation = { target: body.target, probes_per_minute: 120, paths: plan.path_routing.paths.slice(0, 2), reorder_ms: 8, digest: 'first' };
+  delete plan.path_routing;
+  await send();
+  translated(dialog, 'UDP rate limits');
+  field('up-0').value = '5.5'; field('down-1').value = '40';
+  const limits = [{ id: 'one', up_Bps: 687500 }, { id: 'two', down_Bps: 5000000 }];
+  Object.assign(plan.udp_aggregation, { limits, digest: 'updated' });
+  await send();
+  assert.deepEqual(last('/chains/c1/plan').body.udp_aggregation.paths, limits);
+  translated(dialog, 'UDP approvals');
+  assert.ok(dialog.text().includes('8 ms') && dialog.text().includes('5.5 Mbps'));
+  const applyUDP = button(dialog, translate('发布这些变更'));
+  for (const input of dialog.all().filter(n => n.type === 'checkbox')) {
+    assert.ok(applyUDP.disabled);
+    input.checked = true; await input.fire('change');
+  }
+  assert.ok(!applyUDP.disabled);
+  await press(applyUDP);
+  assert.deepEqual(last('/chains/c1/apply').body.udp_aggregation, { mode: 'stripe', reorder_ms: 8, optional_layers: [], skip_edges: [], paths: limits, confirmed_digest: 'updated' });
 
   // New forwarding offers the saved chains next to the guided recipes.
   context.useChain = async () => { usedChain = true; };

@@ -416,6 +416,8 @@ impl Fixture {
             owner_id: None,
             expected_revisions: None,
             path_routing: None,
+            #[cfg(feature = "test-udp-aggregation")]
+            udp_aggregation: None,
         }
     }
     fn view(&self, id: &str) -> ChainView {
@@ -5060,6 +5062,185 @@ async fn cluster(names: &[&str], task: bool) -> Cluster {
     }
 }
 
+#[cfg(not(feature = "test-udp-aggregation"))]
+#[test]
+fn normal_build_rejects_udp_aggregation_instead_of_publishing_plain_udp() {
+    let mut input =
+        json!({"entry_node_id":"e","name":"UDP","protocol":"udp","target":"198.18.0.2:4444"});
+    assert!(serde_json::from_value::<BuildInput>(input.clone()).is_ok());
+    input["udp_aggregation"] = json!({"mode":"stripe","optional_layers":[],"skip_edges":[]});
+    assert!(serde_json::from_value::<BuildInput>(input).is_err());
+}
+
+#[cfg(feature = "test-udp-aggregation")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn udp_aggregation_one_socket_across_two_authenticated_relays() {
+    use tokio::{
+        net::UdpSocket,
+        time::{Duration, sleep, timeout},
+    };
+    let Cluster {
+        _temp,
+        store,
+        admin,
+        nodes,
+        agents,
+        stop,
+        ..
+    } = cluster(&["entry", "east", "west", "exit"], false).await;
+    let id = |i: usize| nodes[i].0.id.clone();
+    let middle = store
+        .create_endpoint_group(&admin, group_input("middle", vec![id(1), id(2)]))
+        .unwrap();
+    let exit = store
+        .create_endpoint_group(&admin, group_input("exit", vec![id(3)]))
+        .unwrap();
+    let chain = store
+        .create_chain(
+            &admin,
+            chain_input(
+                "UDP",
+                true,
+                &[(&middle, Balance::default()), (&exit, Balance::default())],
+            ),
+        )
+        .unwrap();
+    let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut input:BuildInput=serde_json::from_value(json!({"entry_node_id":id(0),"name":"UDP","protocol":"udp","target":target.local_addr().unwrap(),"udp_aggregation":{"mode":"stripe","optional_layers":[],"skip_edges":[]}})).unwrap();
+    let plan = store.plan_chain(&admin, &chain.id, input.clone()).unwrap();
+    let preview = plan.udp_aggregation.unwrap();
+    assert_eq!(
+        (
+            preview.paths.len(),
+            preview.reorder_ms,
+            preview.probes_per_minute
+        ),
+        (2, 8, 120)
+    );
+    input.expected_revisions = Some(
+        plan.batch
+            .updates
+            .iter()
+            .map(|u| (u.node_id.clone(), u.expected_revision))
+            .collect(),
+    );
+    let mut req = input.udp_aggregation.take().unwrap();
+    req.paths = preview.limits;
+    req.confirmed_digest = Some(preview.digest);
+    req.reorder_ms = 51;
+    input.udp_aggregation = Some(req);
+    assert_eq!(
+        status(
+            store
+                .plan_chain(&admin, &chain.id, input.clone())
+                .unwrap_err()
+        ),
+        400
+    );
+    let req = input.udp_aggregation.as_mut().unwrap();
+    req.reorder_ms = 50;
+    for path in &mut req.paths {
+        path.up = std::num::NonZeroU64::new(250000);
+    }
+    assert_eq!(
+        status(
+            store
+                .apply_chain(&admin, &chain.id, input.clone())
+                .unwrap_err()
+        ),
+        409
+    );
+    let updated = store
+        .plan_chain(&admin, &chain.id, input.clone())
+        .unwrap()
+        .udp_aggregation
+        .unwrap();
+    input.udp_aggregation.as_mut().unwrap().confirmed_digest = Some(updated.digest);
+    let wait = Duration::from_secs(10);
+    timeout(wait, async {
+        while store
+            .nodes(&admin)
+            .unwrap()
+            .iter()
+            .any(|n| n.stats.udp_aggregation_v1.is_none())
+        {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let applied = store.apply_chain(&admin, &chain.id, input).unwrap();
+    let entry = &applied.entry_rule_id;
+    let samples = || {
+        store
+            .udp_path_status(&admin, &chain.id, entry)
+            .unwrap()
+            .unwrap_or_default()
+    };
+    timeout(wait, async {
+        while samples().iter().filter(|s| s.rtt_us.is_some()).count() != 2 {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no paths: {:?}", samples()));
+    let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut buf = vec![0; 65536];
+    for hop in &applied.hops[1..] {
+        client.send_to(b"unframed", &hop.advertise).await.unwrap();
+    }
+    assert!(
+        timeout(Duration::from_millis(100), target.recv(&mut buf))
+            .await
+            .is_err()
+    );
+    client.connect(&applied.hops[0].advertise).await.unwrap();
+    let mut peer = None;
+    for n in [0, 1, 1420, 5000] {
+        let data = vec![37; n];
+        client.send(&data).await.unwrap();
+        let (len, addr) = timeout(wait, target.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buf[..len], data);
+        assert_eq!(*peer.get_or_insert(addr), addr);
+        target.send_to(&data, addr).await.unwrap();
+        let len = timeout(wait, client.recv(&mut buf)).await.unwrap().unwrap();
+        assert_eq!(&buf[..len], data);
+    }
+    // Let the preceding 5 kB reservation clear. Two 250 kB/s paths
+    // can carry a burst of four 1 kB packets every eight milliseconds.
+    sleep(Duration::from_millis(25)).await;
+    for i in 0..20 {
+        client.send(&[i; 1000]).await.unwrap();
+        if i % 4 == 3 {
+            sleep(Duration::from_millis(8)).await;
+        }
+    }
+    for i in 0..20 {
+        let (len, addr) = timeout(wait, target.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(Some(addr), peer);
+        assert_eq!(&buf[..len], &[i; 1000]);
+    }
+    timeout(wait, async {
+        while samples().iter().filter(|s| s.sent > 0).count() != 2 {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("not striped: {:?}", samples()));
+    store.stop_paths(&admin, &chain.id, entry).unwrap();
+    for (halt, task) in agents {
+        halt.cancel();
+        task.await.unwrap().unwrap();
+    }
+    stop.cancel();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_agents_pin_whole_paths_and_reject_plain_transit() {
     use tokio::{
@@ -5105,6 +5286,8 @@ async fn real_agents_pin_whole_paths_and_reject_plain_transit() {
         entry_port: None,
         owner_id: None,
         expected_revisions: None,
+        #[cfg(feature = "test-udp-aggregation")]
+        udp_aggregation: None,
         path_routing: Some(
             serde_json::from_value(json!({"optional_layers":[],"skip_edges":[]})).unwrap(),
         ),
@@ -5250,6 +5433,8 @@ async fn real_agents_keep_open_sessions_and_switch_to_the_new_relay() {
                 owner_id: None,
                 expected_revisions: None,
                 path_routing: None,
+                #[cfg(feature = "test-udp-aggregation")]
+                udp_aggregation: None,
             },
         )
         .unwrap();
@@ -5438,6 +5623,8 @@ async fn another_session_outlasts_the_deadline(task: bool) {
                 owner_id: None,
                 expected_revisions: None,
                 path_routing: None,
+                #[cfg(feature = "test-udp-aggregation")]
+                udp_aggregation: None,
             },
         )
         .unwrap();

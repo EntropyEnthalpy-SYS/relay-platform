@@ -1228,7 +1228,7 @@ fn plan(
 /// The record of the use `entry` of `chain`, or 404.
 fn use_record(conn: &Connection, chain: &Chain, entry: &str) -> Result<ChainUse> {
     match get::<ChainUse>(conn, &format!("{USE}{entry}"))? {
-        Some(record) if record.chain_id == chain.id && record.path_routing.is_some() => {
+        Some(record) if record.chain_id == chain.id && record.whole_paths() => {
             reject(409, "stop and rebuild whole paths instead of refreshing")
         }
         Some(record) if record.chain_id == chain.id => Ok(record),

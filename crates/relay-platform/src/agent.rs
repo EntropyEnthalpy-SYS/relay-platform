@@ -557,6 +557,8 @@ async fn run_agent(
     let mut ssh_reporting = false;
     let path_identity = crate::engine::PathIdentity::new()?;
     let mut path_reporting = false;
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    let mut udp_reporting = false;
     let mut block_cursor = crate::connections::Cursor::default();
     let mut active = false;
     let mut apply_error = None;
@@ -729,6 +731,10 @@ async fn run_agent(
                 (rate_reporting, speed_reporting, egress_reporting) = (false, false, false);
                 ssh_reporting = false;
                 path_reporting = false;
+                #[cfg(any(test, feature = "test-udp-aggregation"))]
+                {
+                    udp_reporting = false;
+                }
                 (connections_reporting, termination_reporting) = (false, false);
                 (overlay_report, mptcp_report) = (None, None);
             }
@@ -763,6 +769,10 @@ async fn run_agent(
                     if path_reporting {
                         stats.path_routing_v1 = Some(engine.path_report(&path_identity).await);
                     }
+                    #[cfg(any(test, feature = "test-udp-aggregation"))]
+                    if udp_reporting {
+                        stats.udp_aggregation_v1 = Some(engine.udp_report(&path_identity).await);
+                    }
                     // Why the newest policy was not taken, else why sets of
                     // the policy in force refuse everything.
                     stats.firewall = firewall_reporting.then(|| crate::firewall::Report {
@@ -776,10 +786,15 @@ async fn run_agent(
                 logs: crate::logs::after(log_cursor.as_ref()),
             };
             let sent = tokio::time::Instant::now();
+            let sync = client
+                .post(base.join("api/v1/agent/sync")?)
+                .header("x-relay-path-routing", "1");
+            #[cfg(any(test, feature = "test-udp-aggregation"))]
+            let sync = sync.header("x-relay-udp-aggregation", "1");
             let response = tokio::select! {
                 biased;
                 _ = stop.cancelled() => break,
-                response = credential.send(client.post(base.join("api/v1/agent/sync")?).header("x-relay-path-routing", "1").json(&request)) => response,
+                response = credential.send(sync.json(&request)) => response,
             };
             // What this agent reports only because the controller asked.
             let optional = firewall_reporting
@@ -794,6 +809,8 @@ async fn run_agent(
                 || ssh_reporting
                 || path_reporting
                 || mptcp_report.is_some();
+            #[cfg(any(test, feature = "test-udp-aggregation"))]
+            let optional = optional || udp_reporting;
             match response {
                 // A controller replaced by an older release rejects fields it
                 // does not know (HTTP 422): report none of them until its next
@@ -818,6 +835,8 @@ async fn run_agent(
                     }
                     refused_reports = controller_instance.clone().map(|run| (run, again));
                     engine.set_paths(&path_identity, &[]).await?;
+                    #[cfg(any(test, feature = "test-udp-aggregation"))]
+                    engine.set_udp_paths(&path_identity, &[], sent).await;
                     reports_off = true;
                 }
                 Ok(response)
@@ -873,6 +892,10 @@ async fn run_agent(
                             egress_reporting = synced.egress_proxy;
                             ssh_reporting = synced.ssh_inbound;
                             path_reporting = synced.path_routing_v1.is_some();
+                            #[cfg(any(test, feature = "test-udp-aggregation"))]
+                            {
+                                udp_reporting = synced.udp_aggregation_v1.is_some();
+                            }
                             block_cursor = synced.block_cursor.unwrap_or_default();
                             if connections_reporting {
                                 connection_requests = synced.live_connection_requests;
@@ -1001,6 +1024,14 @@ async fn run_agent(
                                 }
                             }
                             if apply_error.is_none() {
+                                #[cfg(any(test, feature = "test-udp-aggregation"))]
+                                engine
+                                    .set_udp_paths(
+                                        &path_identity,
+                                        synced.udp_aggregation_v1.as_deref().unwrap_or_default(),
+                                        sent,
+                                    )
+                                    .await;
                                 engine
                                     .set_paths(
                                         &path_identity,
@@ -1010,6 +1041,8 @@ async fn run_agent(
                                 engine
                                     .set_user_shares(&synced.user_rates.unwrap_or_default(), sent);
                             } else {
+                                #[cfg(any(test, feature = "test-udp-aggregation"))]
+                                engine.set_udp_paths(&path_identity, &[], sent).await;
                                 // The controller computes shares from the desired
                                 // revision. A rejected activation still leaves the
                                 // old listener running, so keep its limits: renew

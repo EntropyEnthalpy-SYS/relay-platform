@@ -1238,6 +1238,7 @@ body[data-overview-layout="workspace"] .globe-list { max-height: 310px; }
 .whole-paths label + label { border-top: 1px solid var(--line); }
 .whole-paths label:has(:checked) { color: var(--text); font-weight: 600; }
 .whole-paths input { flex: none; }
+.whole-paths input[type="number"] { width: 7em; }
 .chain-members, .chain-layers { margin: 0; padding-left: 18px; }
 .chain-members > li + li, .chain-layers > li + li { margin-top: 4px; }
 .chain-members .badge { margin-left: 6px; }

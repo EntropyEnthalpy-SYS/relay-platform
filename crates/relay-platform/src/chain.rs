@@ -12,6 +12,8 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 pub mod paths;
+#[cfg(any(test, feature = "test-udp-aggregation"))]
+pub mod udp;
 
 /// Most servers in one endpoint group.
 pub const MAX_MEMBERS: usize = 32;
@@ -82,6 +84,9 @@ pub struct Hop {
 /// `chain_use:<entry rule id>`: the rules of each layer, in group order.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChainUse {
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_aggregation: Option<udp::Preview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_routing: Option<paths::Preview>,
     pub chain_id: String,
@@ -94,6 +99,15 @@ pub struct ChainUse {
     /// Why the controller turned automatic refresh off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_sync_stopped: Option<String>,
+}
+impl ChainUse {
+    pub(crate) fn whole_paths(&self) -> bool {
+        #[cfg(any(test, feature = "test-udp-aggregation"))]
+        if self.udp_aggregation.is_some() {
+            return true;
+        }
+        self.path_routing.is_some()
+    }
 }
 /// Automatic refresh of one forwarding. Each run interrupts it like a
 /// confirmed refresh, and runs as the user who turned it on.
@@ -129,6 +143,8 @@ pub struct BuildInput {
     pub expected_revisions: Option<BTreeMap<String, u64>>,
     #[serde(default)]
     pub path_routing: Option<paths::Request>,
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    pub udp_aggregation: Option<udp::Request>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -180,6 +196,9 @@ pub struct LayerChange {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct UseView {
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp_aggregation: Option<udp::Preview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_routing: Option<paths::Preview>,
     pub entry_rule_id: String,
@@ -223,6 +242,9 @@ pub struct PlannedHop {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct ChainPlan {
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp_aggregation: Option<udp::Preview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_routing: Option<paths::Preview>,
     pub entry_rule_id: String,

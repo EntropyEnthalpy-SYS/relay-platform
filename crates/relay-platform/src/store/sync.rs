@@ -34,6 +34,10 @@ impl Store {
         if let Some(plans) = &mut response.path_routing_v1 {
             *plans = chains::paths::plans(&conn, &self.4, node)?;
         }
+        #[cfg(any(test, feature = "test-udp-aggregation"))]
+        if let Some(plans) = &mut response.udp_aggregation_v1 {
+            *plans = chains::paths::udp_plans(&conn, &self.4, node)?;
+        }
         response.authoritative_dns =
             Some(super::dns_authoritative::snapshot(&conn, &self.4, node)?);
         drop(conn);
@@ -119,6 +123,12 @@ impl Store {
         // is recorded, current() rejects later peers' old timestamps and an
         // earlier reply would briefly revoke a healthy neighbor's key.
         for (node, index, _) in &answers {
+            #[cfg(any(test, feature = "test-udp-aggregation"))]
+            if let Ok(response) = &mut responses[*index]
+                && let Some(plans) = &mut response.udp_aggregation_v1
+            {
+                *plans = chains::paths::udp_plans(&conn, &self.4, node)?;
+            }
             if let Ok(response) = &mut responses[*index]
                 && let Some(plans) = &mut response.path_routing_v1
             {
@@ -173,6 +183,16 @@ fn apply_sync(
     tunnel_wakes: &std::sync::Mutex<std::collections::HashSet<String>>,
     speed_tests: &std::sync::Mutex<super::speed_tests::Live>,
 ) -> Result<(SyncResponse, Option<i64>, bool)> {
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    if request.stats.udp_aggregation_v1.as_ref().is_some_and(|r| {
+        r.public_key.len() != 44
+            || r.entries.len() > 1024
+            || r.entries.iter().any(|(id, s)| {
+                id.len() > 128 || s.len() > 8 || s.iter().any(|p| p.path.len() != 64)
+            })
+    }) {
+        return reject(400, "invalid UDP aggregation report");
+    }
     if request.usage.len() > 1024
         || request.stats.path_routing_v1.as_ref().is_some_and(|r| {
             r.public_key.len() != 44
@@ -292,6 +312,8 @@ fn apply_sync(
     // Report::of retained this live capability. Older panels parse stats_json strictly.
     let ssh_supported = request.stats.ssh_inbound.take().is_some();
     let path_supported = request.stats.path_routing_v1.take().is_some();
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    let udp_supported = request.stats.udp_aggregation_v1.take().is_some();
     let quiet = |stats: &EngineStats| stats.business_idle() && stats.active_probes == 0;
     let stored_seen = if stored_applied != request.applied_revision
         || stored_error != request.apply_error
@@ -367,6 +389,8 @@ fn apply_sync(
             egress_proxy: true,
             ssh_inbound: true,
             path_routing_v1: path_supported.then(Vec::new),
+            #[cfg(any(test, feature = "test-udp-aggregation"))]
+            udp_aggregation_v1: udp_supported.then(Vec::new),
             firewall: Some(serde_json::to_value(firewall)?),
             connection_termination: true,
             // Filled in after the commit, from memory.

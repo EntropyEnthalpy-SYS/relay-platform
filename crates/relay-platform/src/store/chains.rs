@@ -258,6 +258,8 @@ fn use_view(
     };
     Ok(UseView {
         path_routing: record.path_routing.clone(),
+        #[cfg(any(test, feature = "test-udp-aggregation"))]
+        udp_aggregation: record.udp_aggregation.clone(),
         entry_rule_id: entry_rule_id.to_owned(),
         entry_node_id: record.entry_node_id.clone(),
         entry_node_name: node_name(conn, &record.entry_node_id)?,
@@ -349,6 +351,20 @@ fn endpoint_error(error: &str, port: Option<u16>) -> (bool, String) {
 /// layer's balance. Endpoints come from endpoint allocation; nothing is
 /// written.
 fn build(conn: &Connection, actor: &Actor, chain: &Chain, input: &BuildInput) -> Result<Built> {
+    #[cfg(not(any(test, feature = "test-udp-aggregation")))]
+    let udp: Option<crate::chain::paths::Request> = None;
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    let udp = input.udp_aggregation.as_ref().map(|r| r.routing());
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    if let Some(request) = &udp {
+        request.validate(actor, chain.layers.len())?;
+        if input.protocol != Protocol::Udp || input.path_routing.is_some() {
+            return reject(
+                400,
+                "UDP aggregation requires UDP only, without TCP routing",
+            );
+        }
+    }
     if let Some(request) = &input.path_routing {
         request.validate(actor, chain.layers.len())?;
         if input.protocol != Protocol::Tcp {
@@ -373,6 +389,7 @@ fn build(conn: &Connection, actor: &Actor, chain: &Chain, input: &BuildInput) ->
         return reject(400, "entry port must be 1..65535");
     }
     if input.protocol != Protocol::Tcp
+        && udp.is_none()
         && chain
             .layers
             .iter()
@@ -542,7 +559,7 @@ fn build(conn: &Connection, actor: &Actor, chain: &Chain, input: &BuildInput) ->
             "meter_epoch": Uuid::new_v4().to_string(),
             "quota_bytes": null, "expires_at_ms": null, "rate_bytes_per_sec": null,
         });
-        if let Some(request) = &input.path_routing {
+        if let Some(request) = input.path_routing.as_ref().or(udp.as_ref()) {
             rule["balance"] = serde_json::to_value(Balance::default())?;
             let targets = rule["targets"].as_array_mut().unwrap();
             for edge in request.skip_edges.iter().filter(|e| e.from == layer) {
@@ -614,6 +631,13 @@ fn build(conn: &Connection, actor: &Actor, chain: &Chain, input: &BuildInput) ->
             .context(LineErrors(stale)));
         }
     }
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    let udp_aggregation = input
+        .udp_aggregation
+        .as_ref()
+        .zip(udp.as_ref())
+        .map(|(request, routing)| request.preview(routing.preview(chain, input, &owner, &hops)?))
+        .transpose()?;
     let path_routing = input
         .path_routing
         .as_ref()
@@ -624,6 +648,8 @@ fn build(conn: &Connection, actor: &Actor, chain: &Chain, input: &BuildInput) ->
         hops,
         batch: ConfigBatch { updates },
         record: ChainUse {
+            #[cfg(any(test, feature = "test-udp-aggregation"))]
+            udp_aggregation,
             path_routing,
             auto_sync: None,
             auto_sync_stopped: None,
@@ -886,7 +912,7 @@ impl Store {
         let tx = conn.transaction()?;
         let chain = visible_chain(&tx, actor, id)?;
         for (rule, record) in load::<ChainUse>(&tx, USE)? {
-            if record.chain_id == chain.id && record.path_routing.is_some() {
+            if record.chain_id == chain.id && record.whole_paths() {
                 return reject(409, "stop whole paths before deleting this chain");
             }
             if record.chain_id == chain.id && refresh::active(&tx, &rule)? {
@@ -935,6 +961,8 @@ impl Store {
             built.batch.clone(),
         )?;
         Ok(ChainPlan {
+            #[cfg(any(test, feature = "test-udp-aggregation"))]
+            udp_aggregation: built.record.udp_aggregation,
             path_routing: built.record.path_routing,
             entry_rule_id: built.entry_rule_id,
             hops: built.hops,
@@ -950,6 +978,18 @@ impl Store {
         let tx = conn.transaction()?;
         let chain = visible_chain(&tx, actor, id)?;
         let built = build(&tx, actor, &chain, &input)?;
+        #[cfg(any(test, feature = "test-udp-aggregation"))]
+        if let (Some(request), Some(preview)) =
+            (&input.udp_aggregation, &built.record.udp_aggregation)
+        {
+            if input.expected_revisions.is_none()
+                || request.confirmed_digest.as_ref() != Some(&preview.digest)
+                || request.paths != preview.limits
+            {
+                return reject(409, "preview again and confirm all UDP paths and limits");
+            }
+            paths::require_udp_agents(&tx, &self.4, &built.hops)?;
+        }
         if let (Some(request), Some(preview)) = (&input.path_routing, &built.record.path_routing) {
             if input.expected_revisions.is_none()
                 || !preview
@@ -964,11 +1004,22 @@ impl Store {
         }
         let published = topology::publish_in(&tx, &mut self.3.lock().unwrap(), actor, built.batch)?;
         if let Some(preview) = &built.record.path_routing {
-            paths::save(&tx, &built.hops, preview, &published.configs)?;
+            paths::save(&tx, &built.hops, &preview.paths, &published.configs)?;
             audit(
                 &tx,
                 &actor.id,
                 "forwarding_chain.authorize_paths",
+                &built.entry_rule_id,
+                &serde_json::to_string(preview)?,
+            )?;
+        }
+        #[cfg(any(test, feature = "test-udp-aggregation"))]
+        if let Some(preview) = &built.record.udp_aggregation {
+            paths::save(&tx, &built.hops, &preview.paths, &published.configs)?;
+            audit(
+                &tx,
+                &actor.id,
+                "forwarding_chain.authorize_udp_aggregation",
                 &built.entry_rule_id,
                 &serde_json::to_string(preview)?,
             )?;

@@ -1176,6 +1176,9 @@ pub struct EngineStats {
     pub ssh_inbound: Option<crate::ssh::Report>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_routing_v1: Option<crate::chain::paths::Report>,
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_aggregation_v1: Option<crate::chain::udp::Report>,
     /// Sent only after the controller sent [`SyncResponse::firewall`]; that
     /// it is sent tells the controller this agent enforces firewall rule
     /// sets, and which policy is in force.
@@ -1512,6 +1515,9 @@ pub struct SyncResponse {
     pub ssh_inbound: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_routing_v1: Option<Vec<crate::chain::paths::Plan>>,
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_aggregation_v1: Option<Vec<crate::chain::udp::Plan>>,
     /// The node's firewall policy as a [`crate::firewall::Desired`]: its
     /// hash, and the policy unless the agent reported it applied that hash.
     /// Kept as JSON so a policy this agent cannot read does not stop the

@@ -203,6 +203,8 @@ impl Counters {
             egress_proxy: None,
             ssh_inbound: None,
             path_routing_v1: None,
+            #[cfg(any(test, feature = "test-udp-aggregation"))]
+            udp_aggregation_v1: None,
             firewall: None,
             multipath: Some(self.multipath.snapshot()),
             meter: None,
@@ -1014,6 +1016,8 @@ struct RuleResources {
 
 struct RuntimeRule {
     paths: StdMutex<Option<Arc<paths::Routing>>>,
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    udp_paths: StdMutex<Option<Arc<paths::udp_aggregation::Running>>>,
     /// Where a reverse tunnel's public end opens its paths.
     reverse: Option<Arc<crate::reverse_mux::managed::Server>>,
     mptcp: Arc<crate::mptcp::Tracker>,
@@ -1144,6 +1148,8 @@ impl RuntimeRule {
                 .map(|s| Arc::new(Semaphore::new(usize::from(s.limits.max_sessions)))),
             health: HealthSet::new(&spec),
             paths: StdMutex::default(),
+            #[cfg(any(test, feature = "test-udp-aggregation"))]
+            udp_paths: StdMutex::default(),
             prewarm: PrewarmSet::new(&spec),
             target_cooldown: spec.targets.iter().map(|_| AtomicU64::new(0)).collect(),
             egress_cooldown: spec
@@ -1904,6 +1910,8 @@ pub struct Engine {
     health_runtimes: StdMutex<Vec<Arc<RuntimeRule>>>,
     probe_slots: Arc<Semaphore>,
     path_idle: Arc<Semaphore>,
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    udp_memory: paths::udp_aggregation::Budget,
     store: Store,
     tls_directory: Option<PathBuf>,
     meter: Meter,
@@ -1982,6 +1990,8 @@ impl Engine {
             health_runtimes: StdMutex::new(vec![]),
             probe_slots: Arc::new(Semaphore::new(health::MAX_CONCURRENT)),
             path_idle: Arc::new(Semaphore::new(512)),
+            #[cfg(any(test, feature = "test-udp-aggregation"))]
+            udp_memory: Default::default(),
             tls_directory,
             meter: Meter::new(store.clone()),
             store,
@@ -4921,6 +4931,23 @@ async fn udp_listener(
     let mut generation = 0u64;
     let mut buffer = vec![0u8; BUFFER_SIZE];
     loop {
+        #[cfg(any(test, feature = "test-udp-aggregation"))]
+        {
+            let runtime = updates.borrow().clone();
+            let aggregation = runtime.udp_paths.lock().unwrap().clone();
+            if let Some(running) = aggregation.filter(|a| !a.stop.is_cancelled()) {
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    _ = running.stop.cancelled() => continue,
+                    result = running.serve(runtime,listener.clone(),meter.clone(),stats.clone()) => {
+                        if let Err(error) = result { tracing::warn!(%error, "UDP path stopped"); }
+                        running.stop.cancel();
+                    }
+                }
+                continue;
+            }
+        }
         tokio::select! {
             biased;
             _=stop.cancelled()=>break,

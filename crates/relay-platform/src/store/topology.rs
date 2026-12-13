@@ -629,6 +629,7 @@ mod restore_exemption_tests {
                             owner_id: None,
                             expected_revisions: None,
                             path_routing: None,
+                            udp_aggregation: None,
                         },
                     )
                     .unwrap();

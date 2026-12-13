@@ -1492,7 +1492,7 @@ async function renderRules() {
   const [nodes, sharedRules, chains] = await Promise.all([api('/nodes'), api('/shared-rules'), api('/chains')]);
   if (state.view !== 'rules' || !actor || state.actor !== actor) return;
   const managed = new Map();
-  for (const chain of chains) for (const use of chain.uses) if (use.path_routing) {
+  for (const chain of chains) for (const use of chain.uses) if (use.path_routing || use.udp_aggregation) {
     managed.set(`${use.entry_node_id}/${use.entry_rule_id}`, { chain, use });
     for (const hop of use.layers.flat()) managed.set(topologyKey(hop), { chain, use });
   }
@@ -1523,7 +1523,8 @@ async function renderRules() {
       const names = new Map(nodes.map(node => [node.id, node.name]));
       const tools = el('div');
       tools.append(button(translate('路径状态'), () => showWholePaths(path.chain, path.use, names), 'table-action'), button(translate('连接…'), () => openRuleConnections(nodeId, rule), 'table-action'));
-      return [ruleNameCell(rule), namedCell(rule.listen, 'TCP'), namedCell(path.use.path_routing.target, path.chain.name), limitCell(rule, nodes.find(node => node.id === nodeId)), badge(translate('智能整路径选路'), 'blue'), tools];
+      const udp = path.use.udp_aggregation;
+      return [ruleNameCell(rule), namedCell(rule.listen, udp ? 'UDP' : 'TCP'), namedCell((udp || path.use.path_routing).target, path.chain.name), limitCell(rule, nodes.find(node => node.id === nodeId)), badge(udp ? translate('UDP 多路径聚合') : translate('智能整路径选路'), 'blue'), tools];
     }
     const actions = el('div'), membership = sharedRules.find(view => view.members.some(member => member.node_id === nodeId && member.rule_id === rule.id)); if (rule.inbound_shadowsocks) actions.append(button(translate('分享链接'), () => shareShadowsocks(rule), 'table-action')); if (rule.inbound_socks5) actions.append(button(translate('分享链接'), () => shareSocks5(rule), 'table-action')); if (rule.inbound_http_connect) actions.append(button(translate('分享链接'), () => shareHttpConnect(rule), 'table-action')); if (rule.protocol_gateway && rule.protocol_gateway.protocol.type !== 'any_tls') actions.append(button(translate('分享链接'), () => shareGateway(rule, config.node_id), 'table-action')); actions.append(button(translate('连接…'), () => openRuleConnections(config.node_id, rule), 'table-action')); if (rule.id.startsWith('fed-')) actions.append(button(translate('在共享页管理'), () => navigate('federation'), 'table-action')); else if (rule.reverse_tunnel) actions.append(button(translate('在反向隧道中管理'), () => navigate('topology'), 'table-action')); else if (canWrite()) { actions.append(button(translate('编辑'), () => editRule(rule), 'table-action'), button(rule.enabled ? translate('停用') : translate('启用'), () => saveRules(config.rules.map(r => r.id === rule.id ? { ...r, enabled: !r.enabled } : r), config), 'table-action')); if (!rule.inbound_ssh && state.actor.role !== 'viewer') actions.append(button(translate('存为模板'), () => saveTemplate(rule), 'table-action')); if (membership) actions.append(button(translate('编辑共同规则'), () => openSharedRule(membership), 'table-action')); else if (!rule.inbound_ssh && !rule.protocol_gateway && !rule.listen_end_port) actions.append(button(translate('扩展到多条线路…'), () => extendRule(config, rule), 'table-action')); if (canSpeedTestRule(rule)) actions.append(button(translate('路径测速…'), () => openPathSpeedTest(config.node_id, rule), 'table-action')); actions.append(button(translate('删除'), async () => { if (rule.advertise || rule.targets.some(t => t.via)) return deleteChainedRule(config.node_id, rule); if (await confirmAction(msg`删除「${rule.name}」会终止其会话，历史账本保留。`)) await saveRules(config.rules.filter(r => r.id !== rule.id), config); }, 'table-action danger')); } return [ruleNameCell(rule, membership), namedCell((rule.protocol_gateway?.listen || rule.listen) + (rule.listen_end_port ? ` → ${rule.listen_end_port}` : ''), protocols[rule.protocol] || rule.protocol), egressCell(rule, rule.protocol_gateway ? namedCell(rule.protocol_gateway.protocol.type.toUpperCase(), rule.protocol_gateway.security.type === 'reality' ? 'Reality' : 'TLS') : rule.inbound_shadowsocks ? namedCell(translate('Shadowsocks 代理服务'), rule.inbound_shadowsocks.method) : rule.inbound_socks5 ? namedCell(translate('SOCKS5 代理服务'), rule.inbound_socks5.username ? translate('用户名密码认证') : translate('无认证')) : rule.inbound_http_connect ? namedCell(translate('HTTP CONNECT 代理服务'), rule.inbound_http_connect.username ? translate('Basic 认证') : translate('无认证')) : rule.inbound_ssh ? sshHostCell(config, rule) : rule.inbound_http2_connect ? namedCell('HTTP/2 CONNECT', msg`并发隧道上限 ${rule.inbound_http2_connect.max_concurrent_streams || 128} · ${rule.inbound_tls ? 'TLS' : 'h2c'}`) : namedCell(rule.targets[0].address, [rule.targets.length > 1 ? msg`${rule.targets.length} 个目标 · ${balances[rule.balance] || rule.balance}` : translate('单一目标'), pausedTargets(rule)].filter(Boolean).join(' · '))), limitCell(rule, state.nodes.find(n => n.id === nodeId)), rule.enabled && rule.targets.length && rule.targets.every(t => targetPaused(t)) ? namedCell(translate('期望启用'), translate('全部目标已暂停 · 拒绝新连接')) : badge(rule.enabled ? translate('期望启用') : translate('期望停用'), rule.enabled ? '' : ''), actions]; })));
   content.replaceChildren(forwardingTabs('rules', config.rules.length), toolbar, p, sharedRulesPanel(sharedRules, state.nodes));
@@ -5532,15 +5533,16 @@ async function renderTopology() {
     if (origin) tags.append(badge(msg`转发链 · ${origin.chain.name}`, 'blue'), ...(origin.use.out_of_date ? [badge(translate('组成员已变化'), 'orange')] : []));
     title.append(el('h3', rule?.name || translate('转发路径')), tags);
     const tools = el('div', undefined, 'path-actions');
-    if (origin?.use.path_routing) {
+    if (origin?.use.path_routing || origin?.use.udp_aggregation) {
       const { chain, use } = origin;
-      tags.append(badge(translate('智能整路径选路'), 'blue'));
+      const udp = use.udp_aggregation;
+      tags.append(badge(udp ? translate('UDP 多路径聚合') : translate('智能整路径选路'), 'blue'));
       tools.append(button(translate('路径状态'), () => showWholePaths(chain, use, names), 'table-action'), button(translate('连接…'), () => openRuleConnections(root.node_id, rule), 'table-action'));
       if (state.actor.role === 'system_admin') tools.append(button(translate('停用整条链'), () => stopWholePaths(chain, use), 'table-action danger'));
       head.append(title, tools);
       const sample = byId.get(root.node_id)?.stats?.path_routing_v1?.entries?.[root.rule_id];
-      const active = use.path_routing.paths.find(path => path.id === sample?.active);
-      const route = !sample || Date.now() - sample.sampled_ms > 90000 ? translate('等待最新探测') : active ? pathLabel(active, names, use.path_routing.target) : translate('暂无健康路径，拒绝新连接');
+      const active = use.path_routing?.paths.find(path => path.id === sample?.active);
+      const route = udp ? udpSummary(udp) : !sample || Date.now() - sample.sampled_ms > 90000 ? translate('等待最新探测') : active ? pathLabel(active, names, use.path_routing.target) : translate('暂无健康路径，拒绝新连接');
       card.append(head, el('p', route, 'fine'));
       if (use.out_of_date) card.append(el('p', translate('组成员变化后须停用重建，规则编号和计量周期都会变。'), 'warning'));
       list.append(card);
@@ -5952,7 +5954,7 @@ function chainsPanel(groups, chains, nodes) {
       row.append(el('span', msg`${use.name || translate('已删除的转发')} · 入口 ${use.entry_node_name || use.entry_node_id}`));
       if (use.missing) row.append(badge(translate('转发已删除'), 'red'));
       else if (use.out_of_date) row.append(badge(translate('组成员已变化'), 'orange'));
-      if (use.path_routing) {
+      if (use.path_routing || use.udp_aggregation) {
         row.append(button(translate('路径状态'), () => showWholePaths(chain, use, names), 'table-action'));
         if (state.actor.role === 'system_admin') row.append(button(translate('停用整条链'), () => stopWholePaths(chain, use), 'table-action danger'));
       } else if (canWrite() && !use.missing) {
@@ -6175,15 +6177,41 @@ function pathLabel(path, names, target) {
   const route = [...path.nodes.map(id => names.get(id) || id), target].join(' → ');
   return path.skipped_layers.length ? msg`${route}（跳过层：${path.skipped_layers.join(', ')}）` : route;
 }
+function udpSummary(preview) {
+  return msg`重排等待 ${preview.reorder_ms} ms · 每分钟向出口探测 ${preview.probes_per_minute} 次，不探测目标。`;
+}
+function udpRate(limit) {
+  const rate = n => n ? `${n / 125000} Mbps` : translate('自动');
+  return msg`上行 ${rate(limit.up_Bps)} · 下行 ${rate(limit.down_Bps)}`;
+}
 function pathApprovals(body, preview, nodes) {
   const names = new Map(nodes.map(n => [n.id, n.name]));
   const box = el('fieldset', undefined, 'whole-paths');
+  if (preview.limits) {
+    box.append(el('legend', translate('逐条确认完整路径')), el('p', udpSummary(preview)), el('p', translate('请放行节点间 UDP 端口。所有路径失效或面板退版时停止聚合，不会直连。'), 'workflow-callout warning'));
+    body.append(box);
+    return preview.paths.map((path, i) => checkbox(box, `path-${i}`, `${pathLabel(path, names, preview.target)} · ${udpRate(preview.limits[i])}`));
+  }
   box.append(el('legend', translate('逐条确认完整路径')), el('p', msg`每条路径每秒向目标建立一次 TCP 连接，每分钟共 ${preview.connections_per_minute} 次。可能留下日志、触发限流或封禁。`, 'workflow-callout warning'));
   box.append(el('p', translate('仅新连接换路。所有路径失效时拒绝新连接，不会直连。普通目标保持暂停，仅由已认证的路径转发。'), 'fine'));
   body.append(box);
   return preview.paths.map((path, i) => checkbox(box, `path-${i}`, pathLabel(path, names, preview.target)));
 }
 async function showWholePaths(chain, use, names) {
+  if (use.udp_aggregation) {
+    const samples = await api(`${usePath(chain, use)}/udp-paths`), preview = use.udp_aggregation, box = el('div');
+    box.append(el('h3', use.name), el('p', udpSummary(preview)));
+    preview.paths.forEach((path, i) => {
+      const s = samples?.find(item => item.path === path.id), row = el('section', undefined, 'path-summary');
+      const label = !s || Date.now() - s.sampled_ms > 90000 ? translate('等待最新探测') : s.rtt_us == null ? translate('本轮探测失败') : s.excluded ? translate('时差过大，仅探测') : translate('路径可用');
+      row.append(el('strong', pathLabel(path, names, preview.target)), el('div', udpRate(preview.limits[i]), 'subline'), badge(label, 'blue'));
+      if (s?.sampled_ms) row.append(el('div', msg`${timestamp(s.sampled_ms)} · 往返 ${s.rtt_us == null ? '—' : (s.rtt_us / 1000).toFixed(1)} ms · 入口发包 ${s.sent} · 收帧 ${s.received}`, 'subline'));
+      box.append(row);
+    });
+    box.append(button(translate('刷新'), () => showWholePaths(chain, use, names)));
+    modal(translate('路径状态'), box);
+    return;
+  }
   const status = await api(`${usePath(chain, use)}/paths`), box = el('div');
   const reasons = localize({ failure: '故障切换', improvement: '持续更优', healthy: '路径可用', unavailable: '没有健康路径' });
   const ms = us => `${(us / 1000).toFixed(1)} ms`;
@@ -6222,6 +6250,12 @@ async function useChain(chainId = null) {
   form.append(grid, advanced, el('h3', translate('转发链的各层'), 'setup-step'), route, layers);
   const choices = el('fieldset', undefined, 'whole-paths'), skips = el('div');
   const smart = checkbox(choices, 'whole_paths', translate('智能整路径选路'));
+  const testUdp = typeof relayTestUdpAggregation !== 'undefined' && relayTestUdpAggregation;
+  const udp = checkbox(testUdp ? choices : el('div'), 'udp_aggregation', translate('UDP 多路径聚合'));
+  const waitBox = el('div');
+  const wait = field(waitBox, 'reorder_ms', translate('重排等待（1–50 ms）'), '8', 'number');
+  wait.min = 1; wait.max = 50;
+  if (testUdp) choices.append(waitBox);
   if (state.actor.role === 'system_admin') { choices.append(skips); form.append(choices); }
   let edges = [];
   const ordinary = el('p', translate('只创建普通 TCP / UDP 转发，节点之间不加 WS / WSS 隧道或多路径。端口按已保存的配置避让，预览不会占用端口；防火墙需允许所示端口。'), 'fine');
@@ -6232,11 +6266,13 @@ async function useChain(chainId = null) {
     entry.replaceChildren(...candidates.map(node => { const option = el('option', node.name); option.value = node.id; return option; }));
     entry.value = (candidates.find(node => node.id === previous) || candidates.find(node => node.id === state.selectedNode) || candidates[0])?.id || '';
     const latency = smart.checked || chain.layers.some(layer => layer.balance === 'lowest_latency');
-    if (latency) protocol.value = 'tcp'; protocol.disabled = latency;
+    if (udp.checked) protocol.value = 'udp'; else if (latency) protocol.value = 'tcp';
+    protocol.disabled = latency || udp.checked;
+    waitBox.hidden = wait.disabled = !udp.checked;
     edges = []; skips.replaceChildren();
-    ordinary.hidden = route.hidden = smart.checked;
-    if (smart.checked) {
-      skips.append(el('p', translate('仅 TCP，最多 8 条完整路径。按全程建连耗时选路，不使用逐层均衡。默认每层必经，只能授权跳过纯中转层。'), 'fine'), el('p', translate('组成员变化后须停用重建，规则编号和计量周期都会变。'), 'fine'));
+    ordinary.hidden = route.hidden = smart.checked || udp.checked;
+    if (smart.checked || udp.checked) {
+      skips.append(el('p', udp.checked ? translate('同一 UDP 会话逐包分流，需 2–8 条路径共用一个出口。时差超过等待值的慢路只探测。') : translate('仅 TCP，最多 8 条完整路径。按全程建连耗时选路，不使用逐层均衡。默认每层必经，只能授权跳过纯中转层。'), 'fine'), el('p', translate('组成员变化后须停用重建，规则编号和计量周期都会变。'), 'fine'));
       for (let from = 0; from < chain.layers.length; from++) for (let to = from + 2; to <= chain.layers.length; to++) {
         const via = chain.layers.slice(from, to - 1).map(l => l.group_name || l.group_id).join(' · ');
         const start = from ? msg`第 ${from} 层` : translate('入口');
@@ -6246,31 +6282,63 @@ async function useChain(chainId = null) {
     }
     route.textContent = [translate('客户端'), translate('入口'), ...chain.layers.map((layer, index) => msg`第 ${index + 1} 层（${layer.members.length} 台候选 · ${balanceNames[layer.balance] || layer.balance}）`), translate('目标')].join(' → ');
     const headings = [translate('层'), translate('端点组'), translate('候选服务器')];
-    if (!smart.checked) headings.push(translate('选择方式'));
+    if (!smart.checked && !udp.checked) headings.push(translate('选择方式'));
     layers.replaceChildren(table(headings, chain.layers.map((layer, index) => [String(index + 1), layer.group_name || layer.group_id, memberNames(layer.members), balanceNames[layer.balance] || layer.balance].slice(0, headings.length))));
     if (!candidates.length) layers.append(el('p', translate('这个租户中没有链外的服务器可以作为入口。'), 'error'));
   }
-  smart.addEventListener('change', show);
+  smart.addEventListener('change', () => { udp.checked = false; show(); });
+  udp.addEventListener('change', () => { smart.checked = false; show(); });
   chainField.addEventListener('change', show); show();
   submit(form, translate('预览发布内容'), async data => {
     const chain = usable.find(item => item.id === chainField.value), rawPort = String(data.get('entry_port') ?? '').trim();
     if (!entry.value) throw new Error(translate('这个租户中没有链外的服务器可以作为入口。'));
     const body = { entry_node_id: entry.value, name: String(data.get('name')).trim(), protocol: protocol.value, target: String(data.get('target')).trim(), entry_port: rawPort ? Number(rawPort) : null };
     if (owner.value && owner.value !== state.actor.id) body.owner_id = owner.value;
-    if (smart.checked) {
+    if (smart.checked || udp.checked) {
       const skip_edges = edges.filter(e => e.input.checked).map(({ from, to }) => ({ from, to }));
       const optional_layers = chain.layers.map((_, i) => i + 1).filter(i => skip_edges.some(e => e.from < i && i < e.to));
-      body.path_routing = { optional_layers, skip_edges };
+      if (udp.checked) body.udp_aggregation = { mode: 'stripe', reorder_ms: Number(wait.value), optional_layers, skip_edges };
+      else body.path_routing = { optional_layers, skip_edges };
     }
     const path = `/chains/${encodeURIComponent(chain.id)}`, plan = await api(`${path}/plan`, { method: 'POST', body });
+    if (body.udp_aggregation) {
+      if (!plan.udp_aggregation) throw new Error(translate('面板不支持 UDP 多路径聚合。'));
+      const rates = el('form'), names = new Map(snapshot.nodes.map(n => [n.id, n.name]));
+      rates.append(el('p', udpSummary(plan.udp_aggregation)), el('p', translate('限速留空时自动测量带宽，仍受总限速约束。'), 'fine'));
+      plan.udp_aggregation.paths.forEach((p, i) => {
+        const row = el('div', undefined, 'form-grid');
+        rates.append(el('h3', pathLabel(p, names, body.target)), row);
+        for (const [key, label] of [['up', translate('上行（Mbps）')], ['down', translate('下行（Mbps）')]]) {
+          const rate = field(row, `${key}-${i}`, label, '', 'number', false);
+          rate.min = rate.step = '0.001'; rate.max = '1000000'; rate.placeholder = translate('自动');
+        }
+      });
+      rates.append(button(translate('返回编辑'), () => modal(title, form)));
+      submit(rates, translate('预览发布内容'), async values => {
+        body.udp_aggregation.paths = plan.udp_aggregation.paths.map(({ id }, i) => {
+          const limit = { id };
+          for (const key of ['up', 'down']) if (values.get(`${key}-${i}`)) limit[`${key}_Bps`] = Math.round(Number(values.get(`${key}-${i}`)) * 125000);
+          return limit;
+        });
+        const checked = await api(`${path}/plan`, { method: 'POST', body });
+        if (!checked.udp_aggregation) throw new Error(translate('面板不支持 UDP 多路径聚合。'));
+        body.udp_aggregation.confirmed_digest = checked.udp_aggregation.digest;
+        await review(checked, () => modal(translate('UDP 多路径聚合'), rates));
+      });
+      modal(translate('UDP 多路径聚合'), rates);
+      return;
+    }
+    await review(plan, () => modal(title, form));
+    async function review(plan, back) {
     const expected_revisions = Object.fromEntries(plan.batch.updates.map(update => [update.node_id, update.expected_revision]));
     const summary = msg`「${body.name}」经过 ${chain.layers.length} 层，在 ${plan.hops.length} 台服务器上各新建一条规则；客户端连接 ${plan.hops[0].advertise}。发布时如果任何一台服务器的配置已变化，全部不修改，请重新预览。`;
-    const roots = plan.path_routing ? [] : [{ node_id: body.entry_node_id, rule_id: plan.entry_rule_id }];
-    await previewTopology(snapshot, plan.batch, summary, () => modal(title, form), roots, null,
-      { preview: plan.preview, paths: plan.path_routing, publish: () => {
+    const roots = plan.path_routing || plan.udp_aggregation ? [] : [{ node_id: body.entry_node_id, rule_id: plan.entry_rule_id }];
+    await previewTopology(snapshot, plan.batch, summary, back, roots, null,
+      { preview: plan.preview, paths: plan.path_routing || plan.udp_aggregation, publish: () => {
         if (plan.path_routing) body.path_routing.confirmed_paths = plan.path_routing.paths.map(p => p.id);
         return api(`${path}/apply`, { method: 'POST', body: { ...body, expected_revisions } });
       } });
+    }
   });
   modal(title, form);
 }

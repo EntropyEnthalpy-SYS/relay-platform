@@ -7,8 +7,8 @@ use tokio_rustls::rustls::pki_types::ServerName;
 mod pool;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod udp_aggregation;
+#[cfg(any(test, feature = "test-udp-aggregation"))]
+pub(super) mod udp_aggregation;
 use pool::Pool;
 mod tls;
 pub(crate) use tls::Identity;
@@ -31,6 +31,14 @@ pub(super) struct Routing {
 }
 
 pub(super) fn clear(rule: &RuntimeRule) {
+    #[cfg(any(test, feature = "test-udp-aggregation"))]
+    if let Some(old) = rule.udp_paths.lock().unwrap().take() {
+        old.stop.cancel();
+    }
+    clear_tcp(rule);
+}
+
+fn clear_tcp(rule: &RuntimeRule) {
     if let Some(old) = rule.paths.lock().unwrap().take() {
         old.stop.cancel();
     }
@@ -56,7 +64,7 @@ impl Engine {
         let inner = self.inner.lock().await;
         for (id, rule) in &inner.rules {
             let Some(plan) = plans.iter().find(|p| p.rule_id == *id) else {
-                clear(rule);
+                clear_tcp(rule);
                 continue;
             };
             let previous = rule.paths.lock().unwrap().clone();
@@ -66,7 +74,7 @@ impl Engine {
             {
                 continue;
             }
-            clear(rule);
+            clear_tcp(rule);
             if crate::chain::paths::rule_hash(&rule.spec)? != plan.rule_hash {
                 tracing::warn!(rule=%id,"path authorization does not match running rule");
                 continue;
