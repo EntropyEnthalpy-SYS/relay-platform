@@ -6,9 +6,9 @@ use crate::subscription::routing::{
     self, Catalog, MAX_TEMPLATES, Routing, StoredTemplate, TemplateUse, TemplateView,
 };
 use crate::subscription::{
-    self, Candidate, MAX_POOL, MAX_ROTATION_GRACE_MINUTES, MAX_SUBSCRIPTIONS, PoolNode,
-    PoolNodeView, PoolUse, Rendered, Settings, Skipped, Subscription, SubscriptionView, Template,
-    Upstream, Usage, Via,
+    self, Candidate, MAX_CATEGORIES, MAX_POOL, MAX_ROTATION_GRACE_MINUTES, MAX_SUBSCRIPTIONS,
+    PoolNode, PoolNodeView, PoolUse, Rendered, Settings, Skipped, Subscription, SubscriptionView,
+    Template, Upstream, Usage, Via,
 };
 use std::net::IpAddr;
 
@@ -23,6 +23,62 @@ fn index_key(hash: &str) -> String {
 /// match these keys, so older versions do not see them.
 fn pool_key(id: &str) -> String {
     format!("subscription_pool:{id}")
+}
+/// Categories sit beside the subscriptions and pool proxies they sort, as a
+/// JSON list, so older versions keep them when they rewrite a record and
+/// nothing that renders a link reads them. `kind` is [`SUBSCRIPTION`] or
+/// [`POOL`].
+fn category_key(kind: &str, id: &str) -> String {
+    format!("subscription_category:{kind}:{id}")
+}
+const SUBSCRIPTION: &str = "subscription";
+const POOL: &str = "pool";
+/// The most items one call to [`Store::categorize`] changes.
+const MAX_CATEGORIZED: usize = 2000;
+fn read_categories(conn: &Connection, kind: &str, id: &str) -> Result<Vec<String>> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM metadata WHERE key=?1",
+            [category_key(kind, id)],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(value
+        .map(|s| serde_json::from_str(&s))
+        .transpose()?
+        .unwrap_or_default())
+}
+/// Stores `categories`; none deletes the key.
+fn write_categories(
+    tx: &Transaction<'_>,
+    kind: &str,
+    id: &str,
+    categories: &[String],
+) -> Result<()> {
+    if categories.is_empty() {
+        tx.execute(
+            "DELETE FROM metadata WHERE key=?1",
+            [category_key(kind, id)],
+        )?;
+    } else {
+        tx.execute(
+            "INSERT INTO metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![category_key(kind, id), serde_json::to_string(categories)?],
+        )?;
+    }
+    Ok(())
+}
+/// Categories as one item may have them.
+fn checked_categories(values: &[String]) -> Result<Vec<String>> {
+    let categories =
+        subscription::categories(values).or_else(|error| reject(400, format!("{error:#}")))?;
+    if categories.len() > MAX_CATEGORIES {
+        return reject(
+            400,
+            format!("an item has at most {MAX_CATEGORIES} categories"),
+        );
+    }
+    Ok(categories)
 }
 fn read_pool_node(conn: &Connection, id: &str) -> Result<Option<PoolNode>> {
     let value: Option<String> = conn
@@ -430,6 +486,13 @@ fn pool_view(
         upstream: node.upstream.clone(),
         used_by,
         other_uses,
+        categories: read_categories(conn, POOL, &node.id)?,
+    })
+}
+fn subscription_view(conn: &Connection, record: &Subscription) -> Result<SubscriptionView> {
+    Ok(SubscriptionView {
+        categories: read_categories(conn, SUBSCRIPTION, &record.id)?,
+        ..SubscriptionView::from(record)
     })
 }
 fn owner_actor(conn: &Connection, actor: &Actor, owner: Option<&str>) -> Result<Actor> {
@@ -450,6 +513,7 @@ impl Store {
         expires_in_days: u32,
     ) -> Result<(SubscriptionView, String)> {
         validate_settings(&settings)?;
+        let categories = checked_categories(&settings.categories.take().unwrap_or_default())?;
         let expires_at_ms = expiry(expires_in_days)?;
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
@@ -487,6 +551,7 @@ impl Store {
             routing: settings.routing,
         };
         write_record(&tx, &record)?;
+        write_categories(&tx, SUBSCRIPTION, &record.id, &categories)?;
         tx.execute(
             "INSERT INTO metadata(key,value) VALUES(?1,?2)",
             params![index_key(&record.token_hash), record.id],
@@ -498,8 +563,9 @@ impl Store {
             &record.id,
             &serde_json::json!({"owner_id":record.owner_id,"format":record.format,"name":record.name}).to_string(),
         )?;
+        let view = subscription_view(&tx, &record)?;
         tx.commit()?;
-        Ok((SubscriptionView::from(&record), value))
+        Ok((view, value))
     }
 
     pub fn subscriptions(&self, actor: &Actor) -> Result<Vec<SubscriptionView>> {
@@ -507,7 +573,7 @@ impl Store {
         let mut views = vec![];
         for record in all_subscriptions(&conn)? {
             if visible(&conn, actor, &record)? {
-                views.push(SubscriptionView::from(&record));
+                views.push(subscription_view(&conn, &record)?);
             }
         }
         Ok(views)
@@ -519,7 +585,7 @@ impl Store {
         if !visible(&conn, actor, &record)? {
             return reject(403, "subscription belongs to another user or tenant");
         }
-        Ok(SubscriptionView::from(&record))
+        subscription_view(&conn, &record)
     }
 
     /// Changes a link's settings in place: the token, owner, creation time
@@ -534,6 +600,11 @@ impl Store {
         expires_in_days: Option<u32>,
     ) -> Result<SubscriptionView> {
         validate_settings(&settings)?;
+        let categories = settings
+            .categories
+            .take()
+            .map(|values| checked_categories(&values))
+            .transpose()?;
         let expires_at_ms = expires_in_days.map(expiry).transpose()?;
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
@@ -554,6 +625,9 @@ impl Store {
             record.expires_at_ms = Some(expiry);
         }
         write_record(&tx, &record)?;
+        if let Some(categories) = categories {
+            write_categories(&tx, SUBSCRIPTION, &record.id, &categories)?;
+        }
         audit(
             &tx,
             &actor.id,
@@ -561,8 +635,9 @@ impl Store {
             &record.id,
             &serde_json::json!({"owner_id":record.owner_id,"format":record.format,"name":record.name}).to_string(),
         )?;
+        let view = subscription_view(&tx, &record)?;
         tx.commit()?;
-        Ok(SubscriptionView::from(&record))
+        Ok(view)
     }
 
     /// Issues a new token. With `grace_minutes` above zero the replaced token
@@ -613,8 +688,9 @@ impl Store {
             &serde_json::json!({"owner_id":record.owner_id,"grace_minutes":grace_minutes})
                 .to_string(),
         )?;
+        let view = subscription_view(&tx, &record)?;
         tx.commit()?;
-        Ok((SubscriptionView::from(&record), value))
+        Ok((view, value))
     }
 
     /// The address links are shown with, when one is set; see
@@ -664,6 +740,7 @@ impl Store {
         let record = read_record(&tx, id)?.context("subscription not found")?;
         manager(&tx, actor, &record)?;
         tx.execute("DELETE FROM metadata WHERE key=?1", [record_key(id)])?;
+        write_categories(&tx, SUBSCRIPTION, id, &[])?;
         for hash in std::iter::once(&record.token_hash).chain(&record.previous_token_hash) {
             tx.execute("DELETE FROM metadata WHERE key=?1", [index_key(hash)])?;
         }
@@ -924,11 +1001,12 @@ impl Store {
     }
 
     /// Adds proxies to `actor`'s pool, all or none, as when pasting a list
-    /// of links.
+    /// of links; each one gets `categories`.
     pub fn add_pool_nodes(
         &self,
         actor: &Actor,
         upstreams: Vec<Upstream>,
+        categories: &[String],
     ) -> Result<Vec<PoolNodeView>> {
         if !actor.may_write() {
             return reject(403, "read-only users cannot change the pool");
@@ -939,6 +1017,7 @@ impl Store {
         for upstream in &upstreams {
             validate_pool_proxy(upstream)?;
         }
+        let categories = checked_categories(categories)?;
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         let mut nodes = pool_nodes(&tx)?;
@@ -968,6 +1047,7 @@ impl Store {
                 upstream,
             };
             write_pool_node(&tx, &node)?;
+            write_categories(&tx, POOL, &node.id, &categories)?;
             audit(
                 &tx,
                 &actor.id,
@@ -983,6 +1063,7 @@ impl Store {
                 upstream: node.upstream.clone(),
                 used_by: vec![],
                 other_uses: 0,
+                categories: categories.clone(),
             });
             nodes.push(node);
         }
@@ -991,14 +1072,17 @@ impl Store {
     }
 
     /// Changes a pool proxy in place; every subscription that picks it
-    /// serves the change on its next fetch.
+    /// serves the change on its next fetch. `categories`, when given,
+    /// replace its categories.
     pub fn update_pool_node(
         &self,
         actor: &Actor,
         id: &str,
         upstream: Upstream,
+        categories: Option<&[String]>,
     ) -> Result<PoolNodeView> {
         validate_pool_proxy(&upstream)?;
+        let categories = categories.map(checked_categories).transpose()?;
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         let mut node = pool_manager(&tx, actor, id)?;
@@ -1011,6 +1095,9 @@ impl Store {
         }
         node.upstream = upstream;
         write_pool_node(&tx, &node)?;
+        if let Some(categories) = &categories {
+            write_categories(&tx, POOL, id, categories)?;
+        }
         audit(
             &tx,
             &actor.id,
@@ -1067,12 +1154,80 @@ impl Store {
             write_record(&tx, &record)?;
         }
         tx.execute("DELETE FROM metadata WHERE key=?1", [pool_key(id)])?;
+        write_categories(&tx, POOL, id, &[])?;
         audit(
             &tx,
             &actor.id,
             "subscription.pool.delete",
             id,
             &serde_json::json!({"name": node.upstream.name, "subscriptions": users.len()})
+                .to_string(),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Takes `remove` off and puts `add` on the subscriptions and pool
+    /// proxies named, all or none, each of which `actor` must be able to
+    /// change.
+    pub fn categorize(
+        &self,
+        actor: &Actor,
+        subscriptions: &[String],
+        pool: &[String],
+        add: &[String],
+        remove: &[String],
+    ) -> Result<()> {
+        let add = checked_categories(add)?;
+        let remove =
+            subscription::categories(remove).or_else(|error| reject(400, format!("{error:#}")))?;
+        if add.is_empty() && remove.is_empty() {
+            return reject(400, "name the categories to add or remove");
+        }
+        if subscriptions.is_empty() && pool.is_empty() {
+            return reject(400, "choose subscriptions or pool proxies");
+        }
+        if subscriptions.len() + pool.len() > MAX_CATEGORIZED {
+            return reject(
+                400,
+                format!("categorize at most {MAX_CATEGORIZED} items at once"),
+            );
+        }
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        let change = |tx: &Transaction<'_>, kind: &str, id: &str, name: &str| -> Result<()> {
+            let mut categories = read_categories(tx, kind, id)?;
+            categories.retain(|category| !remove.contains(category));
+            for category in &add {
+                if !categories.contains(category) {
+                    categories.push(category.clone());
+                }
+            }
+            if categories.len() > MAX_CATEGORIES {
+                return reject(
+                    400,
+                    format!("“{name}” would have more than {MAX_CATEGORIES} categories"),
+                );
+            }
+            write_categories(tx, kind, id, &categories)
+        };
+        for id in subscriptions {
+            let Some(record) = read_record(&tx, id)? else {
+                return reject(404, "subscription not found");
+            };
+            manager(&tx, actor, &record)?;
+            change(&tx, SUBSCRIPTION, id, &record.name)?;
+        }
+        for id in pool {
+            let node = pool_manager(&tx, actor, id)?;
+            change(&tx, POOL, id, &node.upstream.name)?;
+        }
+        audit(
+            &tx,
+            &actor.id,
+            "subscription.categorize",
+            "subscription_category",
+            &serde_json::json!({"subscriptions": subscriptions, "pool": pool, "add": add, "remove": remove})
                 .to_string(),
         )?;
         tx.commit()?;

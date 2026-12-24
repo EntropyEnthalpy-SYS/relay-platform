@@ -6,10 +6,11 @@
 
 ## 数据与安全边界
 
-订阅记录保存在 `metadata` 的 `subscription:<id>`，公开令牌索引保存在 `subscription_token:<sha256>`，节点池中的节点保存在 `subscription_pool:<id>`，分流模板保存在 `subscription_routing:<id>`，每个用户的默认模板保存在 `subscription_routing_default:<用户 id>`。因此 schema v5、恢复日志格式和备份流程不变；记录随控制器数据库、备份和连续恢复日志一起保存。令牌使用 `rsub_` 加 32 字节随机十六进制，只保存 SHA-256 哈希，创建或轮换时返回一次明文。
+订阅记录保存在 `metadata` 的 `subscription:<id>`，公开令牌索引保存在 `subscription_token:<sha256>`，节点池中的节点保存在 `subscription_pool:<id>`，分流模板保存在 `subscription_routing:<id>`，每个用户的默认模板保存在 `subscription_routing_default:<用户 id>`，订阅和节点池节点的管理分类保存在 `subscription_category:subscription:<id>` 和 `subscription_category:pool:<id>`。因此 schema v5、恢复日志格式和备份流程不变；记录随控制器数据库、备份和连续恢复日志一起保存。令牌使用 `rsub_` 加 32 字节随机十六进制，只保存 SHA-256 哈希，创建或轮换时返回一次明文。
 
 - 每个用户最多 1000 个订阅，一个账号可以为它服务的每个人各建一条；名称 1..120 字节。
 - 可选备注 `note`：一行，最多 200 个字符，只在面板和管理 API 中显示，不进入生成内容；空白等于没有备注。
+- 可选管理分类 `categories`：订阅和节点池节点各最多 8 个，每个最多 32 个字符，不能含 `,`、`，`、`、` 或控制字符；首尾空白去掉，空白和重复的忽略。分类与备注一样只在面板和管理 API 中显示，不进入生成内容，与分流模板里的网站分类无关，见「[分类、搜索与批量归类](#分类搜索与批量归类)」。
 - 到期时间 1..3650 天。过期、删除、轮换后的旧令牌（宽限期外）、所属用户被停用或删除、请求来源不在 `allow_sources` 内时，公开端点返回 401，不返回节点信息。
 - 公开端点按令牌限频：60 次/分钟，进程内计数，重启清零。它不替代反向代理或出口限频。
 - 任何持有链接的人都可以读取连接参数，因此应把链接当作密码；泄露后立即在面板轮换或删除。令牌出现在 URL 路径中，反向代理访问日志可能记录它；生产部署应关闭或脱敏该路径的查询/路径日志。
@@ -100,7 +101,9 @@ Surge 订阅是一份可以直接安装、使用的完整配置，Surge 的三�
 
 用户自己的 Shadowsocks 和 SOCKS5 节点先加入节点池，各订阅再勾选。订阅只保存节点池 id 和连接方式，不复制节点：在节点池中修改服务器、端口、密码或到期日后，所有勾选它的订阅在客户端下次拉取时都使用新设置，订阅链接不变。
 
-- **面板**：左侧菜单「客户端订阅」下面的「节点池」，或订阅页的「节点池」按钮。「添加节点」逐个填写，也可以粘贴一条 `ss://` 或 `socks5://` 链接后点「填入」；「批量导入」每行粘贴一条链接，名称与已有节点重复时自动编号，有一行无法识别就全部不导入。表格的「用在这些订阅」一列列出勾选它的订阅，以及这些订阅中经它连接的节点。每行的「复制」打开填好的添加表单：类型、服务器、端口、加密方式、用户名、密码和到期日与原节点相同，名称像批量导入那样编号（`名称 2`、`名称 3`……取第一个节点池里没有的）；点「加入节点池」才保存，副本是一个新节点，不在任何订阅里，需要时再到订阅里勾选。
+- **面板**：左侧菜单「客户端订阅」下面的「节点池」，或订阅页的「节点池」按钮。「添加节点」逐个填写，也可以粘贴一条 `ss://` 或 `socks5://` 链接后点「填入」；「批量导入」每行粘贴一条链接，名称与已有节点重复时自动编号，有一行无法识别就全部不导入。表格的「用在这些订阅」一列列出勾选它的订阅，以及这些订阅中经它连接的节点。每行的「复制」打开填好的添加表单，光标在端口上：类型、服务器、端口、加密方式、用户名、密码和到期日与原节点相同，名称像批量导入那样编号（`名称 2`、`名称 3`……取第一个节点池里没有的）；点「加入节点池」才保存，副本是一个新节点，不在任何订阅里，需要时再到订阅里勾选。
+- **一个地址多个端口**：添加和复制表单的端口可以填多个，用逗号或空格分隔，连续的写成范围，例如 `8388, 8389 9000-9003`，一次最多 100 个。每个端口一个节点，名称为 `名称 (端口)`。
+- **添加前的确认列表**：一次添加多个节点、名称需要编号，或有与已有节点相同的节点时，表单先列出「确认要添加的 N 个节点」，只添加勾选的。类型、服务器（不区分大小写）、端口、加密方式、用户名和密码都与你节点池里已有的节点或同一批里前面的节点相同时，算作重复：默认不勾选，并写明与哪个节点相同；只有要经不同的前置节点连接同一出口时才需要勾选。改动表单后列表重新生成。批量导入使用同一个列表。
 - **订阅表单**的「节点（从节点池勾选）」：勾选要下发的节点，再为每个节点选择客户端怎样连到它：直连，或经本订阅勾选的另一个节点。勾选 SOCKS5 节点时，连接方式自动设为第一个勾选的 SS 节点（没有时为直连），可以改；只有包含面板中转节点时才能选「经中转节点」。
 
 模板的 `pool` 每项为 `{"id": "<节点池 id>", "via": …}`，`via` 必填：`"direct"`（直连）、`"relay"`（经中转条目）或 `{"proxy": "<节点池 id>"}`（经本订阅勾选的另一个节点）。含义与生成结果见下方「你自己的节点与代理链」，只是前置节点写节点池 id 而不是名称。
@@ -456,6 +459,34 @@ Caddy 默认传递原始 `Host` 并追加 `X-Forwarded-For`、`X-Forwarded-Proto
 - 权限与创建相同：须能管理该订阅（系统管理员、本租户普通用户订阅的租户管理员、本人），且非本人时须能为该所有者创建订阅；只读账号和 `read` 范围的 API 令牌返回 403。设置无效时返回 400 且不修改记录。
 - 面板订阅列表的「编辑」使用创建表单，预填当前设置；“有效天数”留空表示保持当前到期时间。
 
+## 复制为新订阅
+
+订阅列表每行的「复制为新订阅」打开新建表单，按原订阅预填，用来给另一个人或另一台设备发一条设置相同的链接：
+
+- 带过来的有：格式、面板中转节点、你能使用的节点池节点和它们的连接方式（代理链）、直接写在订阅里的节点、名称前缀、地址替换、节点标签、分流模板、UDP、来源限制和分类。名称为「原名称 副本」，备注为空；所有者为原订阅的所有者，它不在你可选的所有者中时为你自己；有效天数为原订阅剩下的天数，原订阅已到期时为 365。这些都可以改，表单底部写明保存后新建的订阅。
+- 你没有权限使用的节点不带过来，表单写明少了几个；经它们连接的节点连接方式留空，保存前须重新选择，不会改为直连。原订阅的分流模板你看不到时改用默认模板，并有提示。
+- 保存与「新建订阅」相同：服务器检查权限、所有者、节点和有效期，生成新的令牌、链接和二维码，审计动作 `subscription.create`。原订阅、它的链接和使用次数都不变。复制不读取、不保存原订阅的令牌，也没有专门的复制接口。
+
+## 分类、搜索与批量归类
+
+订阅和节点池节点可以有管理分类，例如「年付客户」「落地」，在新建、编辑、添加节点和批量导入表单的「分类」里填写，多个用逗号或 `、` 分隔。分类在列表中显示为标签，只用来在面板里整理和筛选，不进入任何订阅内容。
+
+- **搜索**：订阅列表按名称、备注、所有者、分类，以及它下发的节点的名称、地址和端口搜索；节点池按名称、地址、端口、用户名、所有者和分类搜索。输入多个词时每个词都要出现，不区分大小写。
+- **筛选**：订阅按分类（含「未分类」）、格式和到期状态，节点池按分类、类型和到期状态。到期状态分为未到期、7 天内到期、已到期和不过期。列表刷新后筛选条件保留。
+- **批量归类**：勾选行后，「归类」加上分类，「移出分类」去掉选中的分类；「全选显示的 N 项」勾选当前显示的全部行。只修改勾选且正在显示的行，被筛选隐藏的勾选行不变，选择栏写明有几项被隐藏。
+- **订阅表单的节点选择**：节点池超过 5 个节点时，同样可以按名称、地址、端口或分类搜索，按分类、类型、到期状态和是否勾选筛选，「勾选显示的节点」一次勾选筛选结果。筛选只隐藏行：被隐藏的已勾选节点和它们的连接方式照常保存，计数写明有几个被隐藏，不会因此去掉节点，代理链也不会改为直连。
+- **手机**：订阅列表和节点池在窄屏上显示为卡片，每项的字段分两列排列，勾选框在右上角。
+
+`POST /api/v1/subscriptions/categories` 批量修改分类：
+
+```json
+{"subscriptions": ["<订阅 id>"], "pool": ["<节点池 id>"], "add": ["年付客户"], "remove": ["待续费"]}
+```
+
+- 先去掉 `remove`，再加上 `add`；全部成功或全部不改，返回 `{"ok": true}`。`add` 和 `remove` 至少一个不为空，两个列表合计至少一项、最多 2000 项。
+- 每一项都须能修改：订阅与编辑订阅相同，不能管理时返回 403，不存在时返回 404；节点池节点与修改节点相同，只读账号返回 403，不存在或看不到时返回 404。修改后超过 8 个分类返回 400。
+- 审计动作 `subscription.categorize`，详情记下订阅和节点的 id 以及加上、去掉的分类。分类也可以在新建、编辑订阅和添加、修改节点池节点时直接填写，见「[API](#api)」。删除订阅或节点时一并删除它的分类。
+
 ## 来源限制
 
 `allow_sources` 是可选的 CIDR 列表（最多 64 个，如 `203.0.113.0/24`、`2001:db8::/32`；单个地址写 `/32` 或 `/128`，面板会自动补全）。空列表不限制来源。
@@ -500,17 +531,18 @@ Subscription-Userinfo: download=5368709120; total=107374182400; expire=179876160
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| GET | `/api/v1/subscriptions` | 列出可见订阅（不含令牌） |
-| POST | `/api/v1/subscriptions` | `{name,format,template,expires_in_days,user_id?,allow_sources?,note?,routing?}`；`routing` 为分流模板 id，省略时跟随所有者的默认模板；返回 `{subscription,token,url,shadowrocket_url,qr_svg}`，`clash` 格式另有 `shadowrocket_config_url` 和 `config_qr_svg`，见「导入客户端」 |
+| GET | `/api/v1/subscriptions` | 列出可见订阅（不含令牌），每条带 `categories` |
+| POST | `/api/v1/subscriptions` | `{name,format,template,expires_in_days,user_id?,allow_sources?,note?,routing?,categories?}`；`routing` 为分流模板 id，省略时跟随所有者的默认模板；`categories` 为管理分类，省略时没有；返回 `{subscription,token,url,shadowrocket_url,qr_svg}`，`clash` 格式另有 `shadowrocket_config_url` 和 `config_qr_svg`，见「导入客户端」 |
 | GET | `/api/v1/subscriptions/{id}` | 读取一条订阅的元数据 |
-| PUT | `/api/v1/subscriptions/{id}` | `{name,format,template?,allow_sources?,expires_in_days?,note?,routing?}`；修改设置，令牌不变；省略或空白的 `note` 清除备注，省略 `routing` 改为跟随默认模板；返回订阅元数据 |
+| PUT | `/api/v1/subscriptions/{id}` | `{name,format,template?,allow_sources?,expires_in_days?,note?,routing?,categories?}`；修改设置，令牌不变；省略或空白的 `note` 清除备注，省略 `routing` 改为跟随默认模板，省略 `categories` 保留当前分类；返回订阅元数据 |
+| POST | `/api/v1/subscriptions/categories` | `{subscriptions,pool,add,remove}`：给订阅和节点池节点批量去掉、加上管理分类，全部成功或全部不改；返回 `{"ok":true}`，见「分类、搜索与批量归类」 |
 | GET | `/api/v1/subscriptions/{id}/preview` | 返回 `{content,content_type,entries,skipped}`，用于登录预览 |
 | POST | `/api/v1/subscriptions/{id}/rotate` | 可选 `{grace_minutes}`（0..1440）；生成新令牌，旧令牌立即失效或在宽限期后失效；返回与创建相同的字段 |
 | GET | `/api/v1/subscriptions/settings` | `{link_base}`：新链接使用的地址，未设置时为 `null`，见「订阅域名」 |
 | PUT | `/api/v1/subscriptions/settings` | `{link_base}`；仅系统管理员；`null` 或空白清除 |
-| GET | `/api/v1/subscriptions/pool` | 可见的节点池节点，按名称排序；每个节点带节点字段、`id`、`owner_id`、`created_at_ms`，以及 `used_by`（`[{id,name,riders}]`：勾选它的可见订阅和其中经它连接的节点名）和 `other_uses`（看不到的订阅数），见「节点池」 |
-| POST | `/api/v1/subscriptions/pool` | `{nodes:[…]}`：加入本人的节点池，全部成功或全部不加；返回新节点 |
-| PUT | `/api/v1/subscriptions/pool/{id}` | 一个节点的完整字段；修改后所有勾选它的订阅下次拉取即生效；返回该节点 |
+| GET | `/api/v1/subscriptions/pool` | 可见的节点池节点，按名称排序；每个节点带节点字段、`id`、`owner_id`、`created_at_ms`、`categories`，以及 `used_by`（`[{id,name,riders}]`：勾选它的可见订阅和其中经它连接的节点名）和 `other_uses`（看不到的订阅数），见「节点池」 |
+| POST | `/api/v1/subscriptions/pool` | `{nodes:[…],categories?}`：加入本人的节点池，全部成功或全部不加，每个新节点都带 `categories`；返回新节点 |
+| PUT | `/api/v1/subscriptions/pool/{id}` | 一个节点的完整字段，可另带 `categories` 替换它的分类（省略时保留）；修改后所有勾选它的订阅下次拉取即生效；返回该节点 |
 | DELETE | `/api/v1/subscriptions/pool/{id}` | 没有订阅勾选时删除；否则 409，加 `?force=true` 时先从这些订阅中去掉它 |
 | GET | `/api/v1/subscriptions/routing` | `{categories,templates,default}`：分类（`[{id,name,rules,examples,china_addresses}]`），可用的模板（内置在前；每个带 `id`、`name`、`builtin`、`owner_id`、`routing`、`used_by`（`[{id,name}]`，用它的可见订阅，含跟随默认模板的）和 `other_uses`），以及调用者的默认模板 id，见「分流模板」 |
 | POST | `/api/v1/subscriptions/routing` | `{name,routing}`：加入本人的模板；`routing` 为 `{categories:{<分类 id>:<去向>},rules:[{type,value,target}]}`；返回该模板 |
@@ -531,7 +563,7 @@ API 令牌访问以上管理接口时，`GET` 需要 `read` 范围，其他方�
 - 真实客户端中验证了 mihomo 1.19.34 和 sing-box 1.14.4：经代理链连通，三个内置分流模板加载通过且测试网站按模板直连或经代理链，DNS 查询按「[DNS](#dns)」发往国内或经代理链发往国外（见「验证」）。DNS 设置尚未在 Clash Verge 应用、真实网络或中国大陆的网络中检查。Clash Verge 应用本身、Surge、v2rayN 尚未实测，Surge 配置按 [Surge 手册](https://manual.nssurge.com/) 书写。Shadowrocket 在用户的 iPhone 上确认了：首页扫码添加订阅和节点、在「配置」页手动导入 Clash 链接、出口节点的「代理通过」是前置 SS 节点；尚未确认：经代理链时网站看到的是出口 IP、用「相机」扫 `config_qr_svg` 一次导入配置、导入后各分类按模板分流。其余测试覆盖生成结构、YAML 解析、URI/Base64 解码、HTTP 端点、权限、轮换、限频和跳过原因。协议入口的 Surge 行和分享链接按客户端文档核对，但尚未在真实 Surge、Shadowrocket、v2rayN 中导入验证。
 - 只有 Shadowsocks 入站和受管协议入口进入订阅；SOCKS5、HTTP CONNECT 和 HTTP/2 CONNECT 入站在预览中跳过。
 - 模板版本化、按订阅统计流量、订阅专用限速档位、实时节点地址变更通知、公开端点持久化限频和反向代理审计尚未完成。
-- 订阅记录写入 metadata，schema 保持 v5；订阅域名、账号备注、节点池和分流模板同样写入 metadata（`subscription_link_base`、`user_note:<id>`、`subscription_pool:<id>`、`subscription_routing:<id>`、`subscription_routing_default:<用户 id>`），旧版本忽略它们。0.20.0 二进制会忽略这些键，回退后订阅端点消失但数据仍在。新版本不应在未评估该回退影响时降级。
+- 订阅记录写入 metadata，schema 保持 v5；订阅域名、账号备注、节点池、分流模板和管理分类同样写入 metadata（`subscription_link_base`、`user_note:<id>`、`subscription_pool:<id>`、`subscription_routing:<id>`、`subscription_routing_default:<用户 id>`、`subscription_category:<subscription|pool>:<id>`），旧版本忽略它们。分类放在记录之外，回退到 0.156.0 后它修改订阅或节点时分类保留，升级回来后照常显示；在 0.156.0 中删除的订阅或节点会留下一个不再被读取的分类键。0.20.0 二进制会忽略这些键，回退后订阅端点消失但数据仍在。新版本不应在未评估该回退影响时降级。
 - `allow_sources`、`previous_token_hash` 和 `previous_token_expires_at_ms` 是带默认值的可选记录字段：已有订阅照常读取，不使用这些功能的记录序列化不变。回退到不认识这些字段的版本时，它们被忽略：**来源限制不再生效**，宽限期内的旧令牌立即失效。回退前先为限制来源的订阅轮换或删除链接。
 
 ## 验证
@@ -542,6 +574,8 @@ python3 scripts/check_subscriptions.py --binary target/release/relay \
 ```
 
 脚本启动真实控制器和临时状态，发布一条 Shadowsocks 规则与一条普通 TCP 规则，创建五种格式的订阅并访问公开端点；用 Python `PyYAML` 独立解析 Clash、用标准库 Base64 解码 V2Ray，核对 Surge/Shadowrocket/sing-box 内容（Clash 订阅只有一个节点，主组里没有 `自动选择`）、预览跳过普通规则、轮换后旧链接 401、删除后 401。DNS 一步用不同的 User-Agent 拉取同一个 Clash 链接：Clash Verge 2.5.10、FlClash 和 Clash Meta for Android 收到的是原内容在 `GEOIP,CN` 前加一条 `GEOSITE,cn,国内服务`、末尾加上带 `nameserver-policy` 的 `dns`；Clash Verge 2.0.1 和 mihomo 收到的是在同一位置加上域名列表（5,000 条以上，含 `eastmoney.com`）、末尾加上不带 `nameserver-policy` 的 `dns`；其余部分与原内容相同，服务器和 `fake-ip-filter` 与「[DNS](#dns)」相同。Shadowrocket、浏览器、Clash Nyanpasu 和不带 User-Agent 的请求收到的内容逐字节相同、没有这两部分；Surge 和 sing-box 带各自的 DNS 设置，其他格式不随 User-Agent 变化；预览显示 Clash Verge 收到的内容。它还把一个 SS 和一个 SOCKS5 节点加入节点池，建一条勾选两者、SOCKS5 经 SS 连接的订阅，核对 Clash 内容中的 `dialer-proxy`，并确认修改节点池中的服务器后同一链接立即下发新地址。最后建一个自己的分流模板，让一条新订阅选择它，核对下发的规则（自定义规则在最前、YouTube 组的第一项是指定的节点、没有 `GEOIP`）、模板列表中的使用情况、默认模板和 Surge 预览。它不启动真实客户端，也不访问外网。结果记录在 `docs/VALIDATION.md`。
+
+管理分类由 `cargo test -p relay-platform --test subscriptions categories_sort_links_and_pool_proxies_but_never_reach_clients` 检查：分类的整理和保留规则；五种格式的内容和订阅记录都不含分类或备注；批量归类先去掉再加上；只读账号、越过租户边界、分类过多、名称带分隔符或 id 不存在的批量请求返回错误且什么都不改；其他人只看到自己看得到的项的分类；删除订阅或节点时分类一并删除。
 
 代理链另有一项默认忽略的端到端测试，使用真实的 mihomo 和 sing-box：
 

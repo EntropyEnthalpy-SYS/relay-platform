@@ -302,6 +302,45 @@ legend { padding: 0 6px; font-size: 11.5px; font-weight: 600; letter-spacing: .0
 .pool-pick select { width: 55%; flex: none; }
 .pool-pick input[type=checkbox] { flex: none; }
 @media (max-width: 650px) { .pool-pick { flex-wrap: wrap; } .pool-pick select { width: 100%; } }
+.form-grid .full-row { grid-column: 1 / -1; }
+.warning-text, .subline.warning { color: var(--amber); }
+/* Search and filters above the subscription and pool lists and in the node
+   picker, the bar for ticked rows, and the list shown before adding. */
+.list-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 18px 12px; }
+.list-filters input[type=search] { flex: 1 1 240px; }
+.list-filters select { flex: 0 1 auto; width: auto; max-width: 100%; }
+.pick-filters { padding: 4px 0 2px; }
+.pick-filters input[type=search] { flex-basis: 100%; }
+.pick-count { margin: 8px 0 4px; color: var(--muted); }
+.selection-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 36px; padding: 0 18px 10px; font-size: 12.5px; }
+.selection-bar .inline-check { margin: 0; font-weight: 450; }
+.selection-count { font-weight: 600; color: var(--text); }
+.row-select input { display: block; }
+.filter-empty { padding: 6px 18px 20px; }
+.category-choices { display: flex; flex-wrap: wrap; gap: 0 18px; }
+.pool-preview { margin: 14px 0; padding: 12px 14px 4px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-2); }
+.pool-preview h3 { margin: 0 0 4px; font-size: 13.5px; }
+.pool-preview .pool-preview-row { align-items: flex-start; margin: 0; padding: 9px 0; border-top: 1px solid var(--line); font-weight: 450; }
+.pool-preview .pool-preview-row input { flex: none; margin-top: 3px; }
+.copy-summary { margin: 14px 0 0; }
+/* Phones show these lists as cards: each field under its name, the tick
+   box in the top corner, and the actions wrapping instead of scrolling. */
+@media (max-width: 640px) {
+  .table-wrap.cards { overflow: visible; background: none; }
+  .table-wrap.cards :is(table, tbody, tr, td) { display: block; }
+  .table-wrap.cards table { white-space: normal; }
+  .table-wrap.cards thead { display: none; }
+  .table-wrap.cards tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; position: relative; padding: 14px 18px; border-top: 1px solid var(--line); }
+  .table-wrap.cards td { padding: 0; border: 0; overflow-wrap: anywhere; }
+  .table-wrap.cards td.wide { grid-column: 1 / -1; }
+  .table-wrap.cards td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--muted); }
+  .table-wrap.cards td.wide::before { content: none; }
+  .table-wrap.cards td:has(> .row-select) { position: absolute; top: 15px; right: 18px; }
+  .table-wrap.cards td:has(> .row-select) + td { padding-right: 32px; }
+  .table-wrap.cards td > div:has(> .table-action) { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
+  .list-filters, .selection-bar { padding-left: 16px; padding-right: 16px; }
+  .list-filters select { flex: 1 1 calc(50% - 4px); }
+}
 /* Routing templates: a category with its target per row, then custom rules. */
 .routing-category { display: flex; gap: 12px; align-items: center; border-top: 1px solid var(--line); padding: 8px 0; }
 .routing-category label { margin: 0; flex: 1; min-width: 0; }

@@ -529,6 +529,10 @@ pub fn router(state: AppState) -> Router {
             get(subscription_pool).post(add_pool_nodes),
         )
         .route(
+            "/api/v1/subscriptions/categories",
+            post(categorize_subscriptions),
+        )
+        .route(
             "/api/v1/subscriptions/routing",
             get(routing_catalog).post(create_routing_template),
         )
@@ -3046,10 +3050,12 @@ struct NewSubscription {
     /// The routing template's id; omitted follows the owner's default.
     #[serde(default)]
     routing: Option<String>,
+    #[serde(default)]
+    categories: Vec<String>,
 }
 /// The editable settings; omitted `template`, `allow_sources` and `routing`
 /// are reset to their defaults, an omitted `expires_in_days` keeps the
-/// expiry.
+/// expiry and omitted `categories` keep the categories.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubscriptionUpdate {
@@ -3066,6 +3072,8 @@ struct SubscriptionUpdate {
     note: Option<String>,
     #[serde(default)]
     routing: Option<String>,
+    #[serde(default)]
+    categories: Option<Vec<String>>,
 }
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3098,6 +3106,7 @@ async fn create_subscription(
                 allow_sources: input.allow_sources,
                 note: input.note,
                 routing: input.routing,
+                categories: Some(input.categories),
                 ..Settings::new(&input.name, input.format, input.template)
             },
             input.expires_in_days,
@@ -3191,6 +3200,23 @@ async fn set_subscription_settings(
 #[serde(deny_unknown_fields)]
 struct NewPoolNodes {
     nodes: Vec<crate::subscription::Upstream>,
+    /// Every added proxy gets these.
+    #[serde(default)]
+    categories: Vec<String>,
+}
+/// Categories to take off (`remove`) and then put on (`add`) the named
+/// subscriptions and pool proxies.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Categorize {
+    #[serde(default)]
+    subscriptions: Vec<String>,
+    #[serde(default)]
+    pool: Vec<String>,
+    #[serde(default)]
+    add: Vec<String>,
+    #[serde(default)]
+    remove: Vec<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3214,20 +3240,50 @@ async fn add_pool_nodes(
 ) -> ApiResult<Vec<crate::subscription::PoolNodeView>> {
     Ok(Json(
         database(state.store, move |db| {
-            db.add_pool_nodes(&actor, input.nodes)
+            db.add_pool_nodes(&actor, input.nodes, &input.categories)
         })
         .await?,
     ))
 }
+async fn categorize_subscriptions(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Json(input): Json<Categorize>,
+) -> ApiResult<serde_json::Value> {
+    database(state.store, move |db| {
+        db.categorize(
+            &actor,
+            &input.subscriptions,
+            &input.pool,
+            &input.add,
+            &input.remove,
+        )
+    })
+    .await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+/// The body is the proxy, which rejects unknown fields; a `categories` list
+/// beside its fields replaces the proxy's categories.
 async fn update_pool_node(
     State(state): State<AppState>,
     axum::Extension(actor): axum::Extension<Actor>,
     Path(id): Path<String>,
-    Json(input): Json<crate::subscription::Upstream>,
+    Json(mut input): Json<serde_json::Value>,
 ) -> ApiResult<crate::subscription::PoolNodeView> {
+    let invalid = |error: serde_json::Error| Rejection {
+        status: 422,
+        message: format!("invalid pool proxy: {error}"),
+    };
+    let categories: Option<Vec<String>> = input
+        .as_object_mut()
+        .and_then(|body| body.remove("categories"))
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(invalid)?;
+    let upstream: crate::subscription::Upstream = serde_json::from_value(input).map_err(invalid)?;
     Ok(Json(
         database(state.store, move |db| {
-            db.update_pool_node(&actor, &id, input)
+            db.update_pool_node(&actor, &id, upstream, categories.as_deref())
         })
         .await?,
     ))
@@ -3360,6 +3416,7 @@ async fn update_subscription(
                     allow_sources: input.allow_sources,
                     note: input.note,
                     routing: input.routing,
+                    categories: input.categories,
                     ..Settings::new(&input.name, input.format, input.template)
                 },
                 input.expires_in_days,

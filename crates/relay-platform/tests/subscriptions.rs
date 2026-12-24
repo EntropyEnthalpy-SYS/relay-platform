@@ -899,23 +899,31 @@ fn pool_proxies_are_picked_by_reference_and_deleted_only_when_confirmed() {
     .unwrap();
     // Read-only accounts keep no pool, and a pasted list goes in whole or not at all.
     assert_eq!(
-        rejection(store.add_pool_nodes(&carol, proxies.clone()).unwrap_err()),
+        rejection(
+            store
+                .add_pool_nodes(&carol, proxies.clone(), &[])
+                .unwrap_err()
+        ),
         403
     );
     let mut twice = proxies.clone();
     twice.push(proxies[0].clone());
     assert_eq!(
-        rejection(store.add_pool_nodes(&admin, twice).unwrap_err()),
+        rejection(store.add_pool_nodes(&admin, twice, &[]).unwrap_err()),
         400
     );
     assert!(store.subscription_pool(&admin).unwrap().is_empty());
-    let added = store.add_pool_nodes(&admin, proxies).unwrap();
+    let added = store.add_pool_nodes(&admin, proxies, &[]).unwrap();
     let (front, exit) = (added[0].id.clone(), added[1].id.clone());
     // How clients reach a proxy is each subscription's choice, not the pool's.
     let mut riding = added[1].upstream.clone();
     riding.via = Via::Direct;
     assert_eq!(
-        rejection(store.update_pool_node(&admin, &exit, riding).unwrap_err()),
+        rejection(
+            store
+                .update_pool_node(&admin, &exit, riding, None)
+                .unwrap_err()
+        ),
         400
     );
 
@@ -966,7 +974,7 @@ fn pool_proxies_are_picked_by_reference_and_deleted_only_when_confirmed() {
     let mut moved = added[0].upstream.clone();
     moved.name = "HK SS 2".into();
     moved.server = "hk2.example.net".into();
-    let updated = store.update_pool_node(&admin, &front, moved).unwrap();
+    let updated = store.update_pool_node(&admin, &front, moved, None).unwrap();
     assert_eq!(updated.used_by.len(), 1);
     assert_eq!(updated.used_by[0].name, "carol");
     assert_eq!(updated.used_by[0].riders, ["US home"]);
@@ -1081,7 +1089,7 @@ fn pool_proxies_are_picked_by_reference_and_deleted_only_when_confirmed() {
 
     // An account that keeps pool proxies is deleted after them.
     let mine = store
-        .add_pool_nodes(&tenant_admin, vec![added[1].upstream.clone()])
+        .add_pool_nodes(&tenant_admin, vec![added[1].upstream.clone()], &[])
         .unwrap();
     assert_eq!(
         rejection(store.delete_user(&admin, &tenant_admin.id).unwrap_err()),
@@ -1091,6 +1099,271 @@ fn pool_proxies_are_picked_by_reference_and_deleted_only_when_confirmed() {
         .delete_pool_node(&tenant_admin, &mine[0].id, false)
         .unwrap();
     store.delete_user(&admin, &tenant_admin.id).unwrap();
+}
+
+#[test]
+fn categories_sort_links_and_pool_proxies_but_never_reach_clients() {
+    use subscription::{Format, PoolPick, Settings, Template, Upstream, Via};
+    let (_temp, store, admin) = controller();
+    let carol = store
+        .create_user(&admin, "default", "carol", PASSWORD, Role::Viewer)
+        .unwrap();
+    let tenant_admin = store
+        .create_user(
+            &admin,
+            "default",
+            "tenant-admin",
+            PASSWORD,
+            Role::TenantAdmin,
+        )
+        .unwrap();
+    let other_tenant = store.create_tenant(&admin, "other").unwrap();
+    let outsider = store
+        .create_user(
+            &admin,
+            &other_tenant,
+            "outsider",
+            PASSWORD,
+            Role::TenantAdmin,
+        )
+        .unwrap();
+    let proxies: Vec<Upstream> = serde_json::from_value(json!([
+        {"name": "HK SS", "type": "shadowsocks", "server": "hk.example.net", "port": 8388,
+         "method": "aes-256-gcm", "password": "ss-pass"},
+        {"name": "US home", "type": "socks5", "server": "198.51.100.20", "port": 1080,
+         "username": "user", "password": "socks-pass"},
+    ]))
+    .unwrap();
+    let strings = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+    // Every added proxy gets the categories, trimmed and named once.
+    let added = store
+        .add_pool_nodes(
+            &admin,
+            proxies,
+            &strings(&[" 香港线路 ", "客户甲", "香港线路"]),
+        )
+        .unwrap();
+    assert_eq!(added[1].categories, ["香港线路", "客户甲"]);
+    let (front, exit) = (added[0].id.clone(), added[1].id.clone());
+    let template = Template {
+        pool: vec![
+            PoolPick {
+                id: exit.clone(),
+                via: Via::Proxy(front.clone()),
+            },
+            PoolPick {
+                id: front.clone(),
+                via: Via::Direct,
+            },
+        ],
+        relay_entries: false,
+        ..Default::default()
+    };
+    let mut links = vec![];
+    for format in [
+        Format::SingBox,
+        Format::V2ray,
+        Format::Clash,
+        Format::Surge,
+        Format::Shadowrocket,
+    ] {
+        let (view, token) = store
+            .create_subscription(
+                &admin,
+                Some(&carol.id),
+                Settings {
+                    note: Some("备注甲乙".into()),
+                    categories: Some(strings(&["年付客户"])),
+                    ..Settings::new("carol", format, template.clone())
+                },
+                30,
+            )
+            .unwrap();
+        assert_eq!(view.categories, ["年付客户"]);
+        links.push((view.id, token));
+    }
+    let ids: Vec<String> = links.iter().map(|(id, _)| id.clone()).collect();
+    // Categories and notes are for whoever manages the links: no format
+    // carries them, and records keep the shape older versions read.
+    for (id, token) in &links {
+        let rendered = store.render_public_subscription(token, anywhere()).unwrap();
+        let served = format!(
+            "{}{}",
+            rendered.content,
+            serde_json::to_string(&rendered).unwrap()
+        );
+        assert!(!rendered.entries.is_empty());
+        for private in ["年付客户", "备注甲乙", "香港线路", "客户甲"] {
+            assert!(!served.contains(private), "{private} in {served}");
+        }
+        let record: Value = serde_json::from_str(
+            &store
+                .metadata(&format!("subscription:{id}"))
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(record.get("categories").is_none(), "{record}");
+    }
+    let stored: Value = serde_json::from_str(
+        &store
+            .metadata(&format!("subscription_pool:{exit}"))
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(stored.get("categories").is_none(), "{stored}");
+
+    // An edit without categories keeps them; an empty list clears them.
+    let edit = |categories: Option<Vec<String>>| {
+        store.update_subscription(
+            &admin,
+            &ids[4],
+            Settings {
+                categories,
+                ..Settings::new("carol", Format::Shadowrocket, template.clone())
+            },
+            None,
+        )
+    };
+    assert_eq!(edit(None).unwrap().categories, ["年付客户"]);
+    assert!(edit(Some(vec![])).unwrap().categories.is_empty());
+    let key = |kind: &str, id: &str| format!("subscription_category:{kind}:{id}");
+    assert!(
+        store
+            .metadata(&key("subscription", &ids[4]))
+            .unwrap()
+            .is_none()
+    );
+
+    // A batch takes categories off, then puts the new ones on, for every
+    // item it names or for none.
+    store
+        .categorize(
+            &admin,
+            &ids[..2],
+            std::slice::from_ref(&exit),
+            &strings(&["续费"]),
+            &strings(&["年付客户", "客户甲"]),
+        )
+        .unwrap();
+    let subscription_categories = |actor: &Actor| -> Vec<(String, Vec<String>)> {
+        store
+            .subscriptions(actor)
+            .unwrap()
+            .into_iter()
+            .map(|view| (view.id, view.categories))
+            .collect()
+    };
+    let pool_categories = |actor: &Actor| -> Vec<(String, Vec<String>)> {
+        store
+            .subscription_pool(actor)
+            .unwrap()
+            .into_iter()
+            .map(|view| (view.id, view.categories))
+            .collect()
+    };
+    let after_batch = subscription_categories(&admin);
+    let of = |id: &str| {
+        after_batch
+            .iter()
+            .find(|(seen, _)| seen == id)
+            .unwrap()
+            .1
+            .clone()
+    };
+    assert_eq!(of(&ids[0]), ["续费"]);
+    assert_eq!(of(&ids[1]), ["续费"]);
+    assert_eq!(of(&ids[2]), ["年付客户"], "an item not named is left alone");
+    let pool_after = pool_categories(&admin);
+    assert_eq!(
+        pool_after,
+        [
+            (front.clone(), strings(&["香港线路", "客户甲"])),
+            (exit.clone(), strings(&["香港线路", "续费"]))
+        ]
+    );
+    // Refused batches change nothing: a read-only owner, a tenant
+    // administrator naming a system administrator's proxy beside a link
+    // they may manage, an administrator of another tenant, too many
+    // categories, a name with a separator, and an id that does not exist.
+    let refused = [
+        (
+            carol.id.as_str(),
+            ids[2].as_str(),
+            None,
+            strings(&["新"]),
+            403,
+        ),
+        (
+            tenant_admin.id.as_str(),
+            ids[2].as_str(),
+            Some(front.as_str()),
+            strings(&["新"]),
+            404,
+        ),
+        (
+            outsider.id.as_str(),
+            ids[2].as_str(),
+            None,
+            strings(&["新"]),
+            403,
+        ),
+        (
+            admin.id.as_str(),
+            ids[2].as_str(),
+            None,
+            strings(&["1", "2", "3", "4", "5", "6", "7", "8"]),
+            400,
+        ),
+        (
+            admin.id.as_str(),
+            ids[2].as_str(),
+            None,
+            strings(&["香港,日本"]),
+            400,
+        ),
+        (admin.id.as_str(), "nowhere", None, strings(&["新"]), 404),
+    ];
+    let actors = [&admin, &carol, &tenant_admin, &outsider];
+    for (actor, subscription, proxy, add, expected) in refused {
+        let actor = actors.iter().find(|a| a.id == actor).unwrap();
+        let pool: Vec<String> = proxy.into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            rejection(
+                store
+                    .categorize(actor, &[subscription.to_owned()], &pool, &add, &[])
+                    .unwrap_err()
+            ),
+            expected,
+            "{add:?}"
+        );
+        assert_eq!(subscription_categories(&admin), after_batch);
+        assert_eq!(pool_categories(&admin), pool_after);
+    }
+    // Others see the categories of what they can see and nothing else.
+    assert!(pool_categories(&tenant_admin).is_empty());
+    assert_eq!(subscription_categories(&tenant_admin), after_batch);
+    assert!(subscription_categories(&outsider).is_empty());
+    store
+        .categorize(&tenant_admin, &ids[2..3], &[], &strings(&["租户"]), &[])
+        .unwrap();
+    assert_eq!(
+        store.subscription(&admin, &ids[2]).unwrap().categories,
+        ["年付客户", "租户"]
+    );
+
+    // Deleting an item deletes its categories.
+    store.delete_subscription(&admin, &ids[0]).unwrap();
+    assert!(
+        store
+            .metadata(&key("subscription", &ids[0]))
+            .unwrap()
+            .is_none()
+    );
+    store.delete_pool_node(&admin, &exit, true).unwrap();
+    assert!(store.metadata(&key("pool", &exit)).unwrap().is_none());
+    assert!(store.metadata(&key("pool", &front)).unwrap().is_some());
 }
 
 #[test]
@@ -1821,6 +2094,73 @@ async fn edits_source_lists_and_rotation_grace_over_http() {
     assert_eq!(fetch(&token, None).await.0, 401);
     assert_eq!(fetch(&fresh, None).await.0, 401);
     assert_eq!(fetch(latest, None).await.0, 200);
+
+    // Categories come with added proxies, with a proxy's edit beside its
+    // fields, which stay strict, and in batches that need write access.
+    let reply = |request: reqwest::RequestBuilder| async move {
+        let response = request.send().await.unwrap();
+        (
+            response.status().as_u16(),
+            response.json::<Value>().await.unwrap(),
+        )
+    };
+    let (code, pooled) = reply(
+        client
+            .post(format!("{origin}/api/v1/subscriptions/pool"))
+            .bearer_auth(&session)
+            .json(&json!({"nodes": [{"name": "HK", "type": "socks5", "server": "hk.example.net", "port": 1080}], "categories": ["香港"]})),
+    )
+    .await;
+    assert_eq!(code, 200, "{pooled}");
+    assert_eq!(pooled[0]["categories"], json!(["香港"]));
+    let node = pooled[0]["id"].as_str().unwrap().to_owned();
+    let put = |body: Value| {
+        client
+            .put(format!("{origin}/api/v1/subscriptions/pool/{node}"))
+            .bearer_auth(&session)
+            .json(&body)
+    };
+    let proxy = json!({"name": "HK", "type": "socks5", "server": "hk.example.net", "port": 1081});
+    let mut strict = proxy.clone();
+    strict["colour"] = json!("red");
+    strict["categories"] = json!(["备用"]);
+    assert_eq!(status(put(strict)).await, 422);
+    let mut categorized = proxy.clone();
+    categorized["categories"] = json!(["备用"]);
+    let (code, edited) = reply(put(categorized)).await;
+    assert_eq!(
+        (code, &edited["port"], &edited["categories"]),
+        (200, &json!(1081), &json!(["备用"]))
+    );
+    let (code, kept) = reply(put(proxy)).await;
+    assert_eq!(
+        (code, &kept["categories"]),
+        (200, &json!(["备用"])),
+        "omitted categories stay"
+    );
+    let batch = json!({"subscriptions": [id], "pool": [node], "add": ["续费"], "remove": ["备用"]});
+    let categorize = |token: &str| {
+        client
+            .post(format!("{origin}/api/v1/subscriptions/categories"))
+            .bearer_auth(token)
+            .json(&batch)
+    };
+    assert_eq!(status(categorize(&read_only)).await, 403);
+    assert_eq!(status(categorize(&session)).await, 200);
+    let (_, listed) = reply(
+        client
+            .get(format!("{origin}/api/v1/subscriptions"))
+            .bearer_auth(&read_only),
+    )
+    .await;
+    assert_eq!(listed[0]["categories"], json!(["续费"]));
+    let (_, pool) = reply(
+        client
+            .get(format!("{origin}/api/v1/subscriptions/pool"))
+            .bearer_auth(&read_only),
+    )
+    .await;
+    assert_eq!(pool[0]["categories"], json!(["续费"]));
     stop.cancel();
     tokio::time::sleep(Duration::from_millis(50)).await;
 }

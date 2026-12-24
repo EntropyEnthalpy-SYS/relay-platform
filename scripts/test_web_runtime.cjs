@@ -74,13 +74,14 @@ for (const link of ['http://h:1', 'socks5://h', 'socks5://h:70000', 'ss://YWVzLT
 // The subscription form edits a link in place and rotation can keep the old link for a grace period.
 async function subscriptionDialogs() {
   class Node {
-    constructor(tag, text = '') { Object.assign(this, { tag, textContent: text, children: [], value: '', listeners: {}, classList: { toggle() {} }, firstChild: { nodeValue: text } }); }
+    constructor(tag, text = '') { Object.assign(this, { tag, textContent: text, children: [], value: '', listeners: {}, classList: { toggle() {}, add() {}, remove() {} }, firstChild: { nodeValue: text } }); }
     append(...items) { for (const item of items) if (item && typeof item === 'object') { item.parentElement = this; this.children.push(item); } }
     replaceChildren(...items) { this.children = []; this.append(...items); }
     addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
     fire(type) { for (const listener of this.listeners[type] || []) listener(); }
-    setAttribute() {} remove() {} closest() { return this.parentElement || this; }
+    setAttribute() {} remove() {} focus() {} select() {} closest() { return this.parentElement || this; }
     inputs() { return this.children.flatMap(c => [...(c.name ? [c] : []), ...c.inputs()]); }
+    find(test) { return this.children.flatMap(c => [...(test(c) ? [c] : []), ...c.find(test)]); }
   }
   // The pool lists a front, an exit and a spare exit, in the server's name order.
   const pool = [
@@ -95,21 +96,21 @@ async function subscriptionDialogs() {
     { id: 'balanced', name: '均衡规则（推荐）', builtin: true, routing: { categories: { private: 'direct', ai: 'main', china: 'direct' } }, used_by: [], other_uses: 0 },
     { id: 'all_proxy', name: '全部走代理', builtin: true, routing: { categories: { private: 'direct' } }, used_by: [], other_uses: 0 },
     { id: 'mine', name: 'Mine', builtin: false, routing: { categories: { private: 'direct', ai: { proxy: 'Gone' } }, rules: [{ type: 'domain', value: 'example.com', target: { proxy: 'HK SS' } }] }, used_by: [{ id: 's1', name: 'phone' }], other_uses: 2 }] };
-  const calls = []; let handler, form;
+  const calls = []; let handler, form, users = [];
   const context = {
     state: { actor: { id: 'admin', role: 'system_admin' } }, Date, roleNames: {}, shadowsocksMethods: [['aes-256-gcm', 'aes-256-gcm']],
-    translate: text => text, msg: (parts, ...values) => parts.reduce((out, part, i) => out + values[i - 1] + part),
-    el: (tag, text) => new Node(tag, text), button: text => new Node('button', text),
+    translate: text => text, msg: (parts, ...values) => parts.reduce((out, part, i) => out + values[i - 1] + part), localize: value => value, getLanguage: () => 'zh-CN', canWrite: () => true, TextEncoder,
+    el: (tag, text) => new Node(tag, text), button: (text, click) => Object.assign(new Node('button', text), { click }),
     field(parent, name, text, value = '', type = 'text', required = true) { const label = new Node('label', text), input = new Node('input'); Object.assign(input, { name, type, required, value: String(value ?? '') }); label.append(input); parent.append(label); return input; },
     select(parent, name, text, options, value) { return context.field(parent, name, text, value ?? options[0][0], 'select'); },
     textarea(parent, name, text, value = '') { return context.field(parent, name, text, value, 'textarea', false); },
-    submit(value, _label, callback) { form = value; handler = callback; }, modal() {}, notify() {}, $: () => ({ close() {} }),
-    api: async (path, options) => { calls.push([path, options]); return path === '/users' ? [] : path === '/subscriptions/pool' ? pool : path === '/subscriptions/routing' ? catalog : { token: 'rsub_new', subscription: { name: 'phone', previous_token_expires_at_ms: null } }; },
+    submit(value, label, callback) { form = value; handler = callback; return new Node('button', label); }, modal() {}, notify() {}, $: () => ({ close() {} }),
+    api: async (path, options) => { calls.push([path, options]); return path === '/users' ? users : path === '/subscriptions/pool' ? pool : path === '/subscriptions/routing' ? catalog : { token: 'rsub_new', subscription: { name: 'phone', previous_token_expires_at_ms: null } }; },
     renderSubscriptions: async () => {}, showSubscriptionToken() {}, timestamp: String, subscriptionFormats: { clash: 'Clash', sing_box: 'sing-box' },
     number: (data, key) => data.get(key) === '' || data.get(key) === null ? null : Number(data.get(key)),
   };
   vm.createContext(context);
-  vm.runInContext(['parseUpstreamLink', 'endOfDay', 'dayOf', 'upstreamFields', 'viaOptions', 'upstreamEditor', 'proxyAddress', 'proxyKind', 'poolPicker', 'subscriptionSources', 'routingTemplateName', 'subscriptionForm', 'rotateSubscription'].map(definition).join('\n') + '\nthis.edit = subscriptionForm; this.rotate = rotateSubscription;', context);
+  vm.runInContext(source.match(/^const expiryFilters = .*;$/m)[0] + '\n' + ['expiryMatches', 'matches', 'categoryList', 'categoryOptions', 'categoryMatches', 'listFilters', 'filteredList', 'categorizeItems', 'portList', 'parseUpstreamLink', 'endOfDay', 'dayOf', 'upstreamFields', 'viaOptions', 'upstreamEditor', 'proxyAddress', 'proxyKind', 'poolPicker', 'subscriptionSources', 'routingTemplateName', 'subscriptionForm', 'rotateSubscription'].map(definition).join('\n') + '\nthis.edit = subscriptionForm; this.rotate = rotateSubscription;', context);
   const send = async (changes = {}) => { const values = new Map(form.inputs().map(i => [i.name, i.value])); for (const [k, v] of Object.entries(changes)) values.set(k, v); await handler({ get: k => values.has(k) ? values.get(k) : null }); return calls.at(-1); };
   const item = { id: 's1', name: 'phone', format: 'clash', allow_sources: ['203.0.113.0/24'], template: { name_prefix: 'Relay ', host: 'edge.example', node_tags: ['prod', 'hk'], udp: false, upstreams: [{ name: 'Home', type: 'socks5', server: 'home.example', port: 1080, username: 'a', password: 'b' }] } };
   await context.edit(item);
@@ -199,6 +200,40 @@ async function subscriptionDialogs() {
   assert.equal(options.body.template.name_prefix, '');
   assert.equal(options.body.expires_in_days, 365); assert.deepEqual([...options.body.allow_sources], []);
   assert.equal(options.body.format, 'clash', 'new links default to the format Clash Verge and Shadowrocket both read');
+  // An edit sends categories only when they changed: a batch may have
+  // changed them since the form opened.
+  await context.edit({ ...item, categories: ['VIP'] });
+  [, options] = await send();
+  assert.ok(!('categories' in options.body));
+  inputs().get('categories').value = 'VIP，年付';
+  [, options] = await send();
+  assert.deepEqual([...options.body.categories], ['VIP', '年付']);
+  // A copy is a new link with the picks the actor may use, their ways in,
+  // the categories, template, limits and owner, without the note, for the
+  // days its source has left. A proxy that rode a pick the actor cannot use
+  // must be given a way in again, never direct; the source is not touched.
+  users = [{ id: 'admin', username: 'admin', role: 'system_admin' }, { id: 'bob', username: 'bob', role: 'viewer' }];
+  const original = { id: 's9', owner_id: 'bob', name: 'Bob', note: 'iPhone', categories: ['年付'], format: 'clash', expires_at_ms: Date.now() + 10.5 * 86400000, allow_sources: ['203.0.113.0/24'], routing: 'mine', template: { name_prefix: '', host: null, node_tags: [], udp: true, relay_entries: false, pool: [
+    { id: 'p-socks', via: { proxy: 'hidden' } }, { id: 'hidden', via: 'direct' }, { id: 'p-office', via: { proxy: 'p-ss' } }, { id: 'p-ss', via: 'direct' }] } };
+  await context.edit(original, true);
+  assert.deepEqual(['name', 'note', 'days', 'user_id', 'categories', 'routing'].map(key => inputs().get(key).value), ['Bob 副本', '', '11', 'bob', '年付', 'mine']);
+  assert.ok(!inputs().has('pick-hidden'), 'a pick the actor cannot use is left out');
+  const sentBefore = calls.length;
+  await assert.rejects(send(), /US home/);
+  assert.equal(calls.length, sentBefore, 'nothing is created while a way in is missing');
+  inputs().get('pick-via-p-socks').value = 'pick:p-ss';
+  [path, options] = await send();
+  assert.equal(path, '/subscriptions'); assert.equal(options.method, 'POST');
+  assert.deepEqual(JSON.parse(JSON.stringify(options.body)), { name: 'Bob 副本', format: 'clash', template: { name_prefix: '', host: null, node_tags: [], udp: true, relay_entries: false, pool: [
+    { id: 'p-socks', via: { proxy: 'p-ss' } }, { id: 'p-office', via: { proxy: 'p-ss' } }, { id: 'p-ss', via: 'direct' }] }, allow_sources: ['203.0.113.0/24'], routing: 'mine', expires_in_days: 11, user_id: 'bob', categories: ['年付'] });
+  assert.ok(!calls.some(([target]) => target.startsWith('/subscriptions/s9')), 'the original is not changed');
+  // A template the actor cannot see falls back to the default; an ended
+  // link's copy runs a year.
+  await context.edit({ ...original, routing: 'gone', expires_at_ms: Date.now() - 1 }, true);
+  assert.deepEqual(['routing', 'days'].map(key => inputs().get(key).value), ['', '365']);
+  inputs().get('pick-via-p-socks').value = 'direct';
+  assert.ok(!('routing' in (await send())[1].body));
+  users = [];
   await context.rotate(item);
   [path, options] = await send({ grace_minutes: '15' });
   assert.equal(path, '/subscriptions/s1/rotate'); assert.deepEqual({ ...options.body }, { grace_minutes: 15 });
@@ -209,7 +244,7 @@ async function subscriptionDialogs() {
   // in whole with names the pool has numbered, and one bad line stops it.
   let asked;
   Object.assign(context, { renderPool: async () => {}, confirmAction: async question => { asked = question; return true; } });
-  vm.runInContext(['poolNodeForm', 'freeName', 'importPoolNodes', 'deletePoolNode'].map(definition).join('\n') + '\nthis.poolForm = poolNodeForm; this.importPool = importPoolNodes; this.deletePool = deletePoolNode;', context);
+  vm.runInContext(['poolNodeForm', 'freeName', 'proxyIdentity', 'poolAdder', 'importPoolNodes', 'deletePoolNode'].map(definition).join('\n') + '\nthis.poolForm = poolNodeForm; this.importPool = importPoolNodes; this.deletePool = deletePoolNode;', context);
   context.poolForm(pool[2]);
   [path, options] = await send();
   assert.equal(path, '/subscriptions/pool/p-socks'); assert.equal(options.method, 'PUT');
@@ -217,9 +252,58 @@ async function subscriptionDialogs() {
   const pasted = links.socks5Link({ username: 'a', password: 'b' }, 'hk2.example', 1080, 'HK SS');
   context.importPool(pool);
   await assert.rejects(send({ links: `${pasted}\nhttp://h:1` }), /第 2 行/);
+  // Several links are listed before anything is added: names the pool has
+  // get a number and a repeat starts unticked. Sending again adds the ticked.
+  let before = calls.length;
+  await send({ links: `${pasted}\n\n${pasted}` });
+  assert.equal(calls.length, before, 'nothing is added before the list is shown');
+  assert.deepEqual([inputs().get('add-0').checked, inputs().get('add-1').checked], [true, false]);
+  inputs().get('add-1').checked = true;
   [path, options] = await send({ links: `${pasted}\n\n${pasted}` });
   assert.equal(path, '/subscriptions/pool'); assert.equal(options.method, 'POST');
   assert.deepEqual([...options.body.nodes.map(node => node.name)], ['HK SS 2', 'HK SS 3']);
+  // One address with several ports: a node on each, listed first. A node the
+  // actor already keeps starts unticked whatever the case of its address,
+  // and a form changed after the list is listed again instead of added.
+  const set = values => { const all = inputs(); for (const [key, value] of Object.entries(values)) all.get(key).value = value; };
+  const kept = { id: 'p-own', name: 'HK old', type: 'socks5', server: 'HK.example', port: 1081, username: 'u', password: 'p', owner_id: 'admin', used_by: [], other_uses: 0 };
+  context.poolForm(undefined, undefined, [...pool, kept]);
+  set({ name: 'HK', type: 'socks5', server: 'hk.example', port: '1080, 70000', user: 'u', password: 'p', categories: '香港、测试' });
+  await assert.rejects(send(), /70000/);
+  set({ port: '1-101' }); await assert.rejects(send(), /100/);
+  set({ port: '1080, 1081-1082' });
+  before = calls.length; await send();
+  assert.equal(calls.length, before);
+  assert.deepEqual([0, 1, 2].map(i => inputs().get(`add-${i}`).checked), [true, false, true]);
+  [path, options] = await send();
+  assert.equal(path, '/subscriptions/pool');
+  const hk = port => ({ name: `HK (${port})`, type: 'socks5', server: 'hk.example', port, username: 'u', password: 'p' });
+  assert.deepEqual(JSON.parse(JSON.stringify(options.body)), { nodes: [hk(1080), hk(1082)], categories: ['香港', '测试'] });
+  set({ port: '1083' }); before = calls.length; await send();
+  assert.equal(calls.length, before, 'a changed form is listed again, not added');
+  [, options] = await send();
+  assert.deepEqual([...options.body.nodes.map(node => node.name)], ['HK']);
+  // A single new node goes straight in; a name taken anywhere gets a number
+  // and is listed first.
+  context.poolForm(undefined, undefined, pool);
+  set({ name: 'JP', type: 'shadowsocks', server: 'jp.example', port: '8388', method: 'aes-256-gcm', password: 'pw' });
+  [path, options] = await send();
+  assert.equal(path, '/subscriptions/pool'); assert.deepEqual([...options.body.nodes.map(node => node.name)], ['JP']);
+  context.poolForm(undefined, undefined, pool);
+  set({ name: 'Office', type: 'socks5', server: 'office2.example', port: '1080' });
+  before = calls.length; await send(); assert.equal(calls.length, before);
+  assert.deepEqual([...(await send())[1].body.nodes.map(node => node.name)], ['Office 2']);
+  // A name too long once a port is added is refused before anything is sent.
+  context.poolForm(undefined, undefined, pool);
+  set({ name: '很'.repeat(20), type: 'socks5', server: 'long.example', port: '1080, 1081' });
+  await assert.rejects(send(), /64 字节/);
+  // An edit sends categories only when they changed.
+  context.poolForm({ ...pool[2], categories: ['家宽'] });
+  [, options] = await send();
+  assert.ok(!('categories' in options.body), 'unchanged categories are left out');
+  set({ categories: '家宽, 美国' });
+  [, options] = await send();
+  assert.deepEqual([...options.body.categories], ['家宽', '美国']);
   // A copy keeps every setting, its expiry included, under the next name the
   // pool lacks, and is only ever added as a node of its own.
   context.poolForm(undefined, { ...pool[2], expires_at_ms: midday }, [...pool, { name: 'US home 2' }]);
@@ -234,6 +318,51 @@ async function subscriptionDialogs() {
   assert.ok(asked.includes('使用：Bob、另外 1 个') && asked.includes('US home'), asked);
   await context.deletePool({ id: 'p-office', name: 'Office', used_by: [], other_uses: 0 });
   assert.equal(calls.at(-1)[0], '/subscriptions/pool/p-office');
+  // The node picker: filters hide rows only. A hidden pick keeps its way in,
+  // and ticking the nodes shown leaves hidden ones alone.
+  const many = [...pool, ...['JP 1', 'JP 2', 'SG'].map((name, i) => ({ id: `p-${i}`, name, type: 'socks5', server: `${i}.example`, port: 2080 + i, categories: name.startsWith('JP') ? ['日本'] : [], used_by: [], other_uses: 0 }))];
+  const picker = context.poolPicker(many, [{ id: 'p-socks', via: { proxy: 'p-ss' } }, { id: 'p-ss', via: 'direct' }], () => false);
+  const pickerInputs = () => new Map(picker.box.inputs().map(input => [input.name, input]));
+  const category = pickerInputs().get('filter-category');
+  category.value = '=日本'; category.fire('change');
+  picker.box.find(node => node.textContent === '勾选显示的节点')[0].click();
+  assert.deepEqual(JSON.parse(JSON.stringify(picker.read(false))), [
+    { id: 'p-socks', via: { proxy: 'p-ss' } }, { id: 'p-ss', via: 'direct' }, { id: 'p-0', via: { proxy: 'p-ss' } }, { id: 'p-1', via: { proxy: 'p-ss' } }]);
+  assert.ok(picker.box.find(node => node.textContent === '已勾选 4 个节点，其中 2 个被筛选隐藏，保存时照常保留').length);
+  const search = pickerInputs().get('search');
+  search.value = '2082'; search.fire('input');
+  assert.ok(picker.box.find(node => node.textContent === '已勾选 4 个节点，其中 4 个被筛选隐藏，保存时照常保留').length, 'a search by port shows SG alone');
+  // Batch actions change only the ticked rows the filters show.
+  let batch;
+  const items = [{ id: 'a', name: 'A', categories: ['x'] }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }];
+  const categorize = context.categorizeItems;
+  context.categorizeItems = (kind, ticked) => { batch = [kind, ticked.map(entry => entry.id)]; };
+  const listing = context.filteredList(items, new Set(['a', 'c']), 'pool', entry => entry.id !== 'c', () => new Node('table'), async () => {});
+  listing.draw();
+  listing.box.find(node => node.textContent === '归类')[0].click();
+  assert.deepEqual(batch, ['pool', ['a']]);
+  assert.ok(listing.box.find(node => node.textContent === '另有 1 项已选但被筛选隐藏，批量操作不会改动它们').length);
+  context.categorizeItems = categorize;
+  let reloaded = false;
+  context.categorizeItems('pool', items.slice(0, 2), items, false, async () => { reloaded = true; });
+  inputs().get('categories').value = '香港、日本';
+  [path, options] = await send();
+  assert.equal(path, '/subscriptions/categories');
+  assert.deepEqual(JSON.parse(JSON.stringify(options.body)), { pool: ['a', 'b'], add: ['香港', '日本'] });
+  assert.ok(reloaded);
+  context.categorizeItems('subscriptions', items.slice(0, 1), items, true, async () => {});
+  await assert.rejects(send(), /请勾选/);
+  inputs().get('remove-x').checked = true;
+  assert.deepEqual(JSON.parse(JSON.stringify((await send())[1].body)), { subscriptions: ['a'], remove: ['x'] });
+  // The parsers behind the forms and filters.
+  assert.deepEqual([...context.portList(' 8388，8389  9000 - 9002、8388 ')], [8388, 8389, 9000, 9001, 9002]);
+  for (const bad of ['', '0', '65536', '9003-9000', 'abc', '1-101']) assert.throws(() => context.portList(bad), undefined, bad);
+  assert.deepEqual([...context.categoryList(' 香港, 日本，香港、 ')], ['香港', '日本']);
+  assert.throws(() => context.categoryList('1,2,3,4,5,6,7,8,9'), /8/);
+  const now = Date.now(), day = 86400000;
+  assert.deepEqual(['active', 'soon', 'expired', 'never'].map(filter => [null, now - 1, now + day, now + 8 * day].map(ms => context.expiryMatches(filter, ms, now))),
+    [[true, false, true, true], [false, false, true, false], [false, true, false, false], [true, false, false, false]]);
+  assert.ok(context.matches('HK 8388', ['HK SS', 'hk.example:8388']) && !context.matches('HK 9999', ['HK SS', 'hk.example:8388']));
   // In both languages a rotated link, with or without a grace period, is not
   // titled as a new subscription, and a copy names the node it comes from.
   let title;
@@ -297,5 +426,5 @@ async function subscriptionDialogs() {
   await expiredResponse(false); await expiredResponse(true); await expiredResponse(false, '/auth/login');
   console.log(`UI runtime passed: unknown/zero telemetry, byte conservation, repeated timestamps, counter reset and ${pages.length * 3} delayed-response cases across all ${pages.length} API-backed pages`);
   console.log('Authentication runtime passed: current-session expiry, old-session expiry and failed sign-in');
-  console.log('Subscription dialogs passed: in-place edit keeps settings and expiry, source lists, create defaults, rotation grace and its title in both languages, pool copies, routing template picks and the template editor');
+  console.log('Subscription dialogs passed: in-place edit keeps settings and expiry, source lists, create defaults, rotation grace and its title in both languages, copies as new links, pool copies, several ports with a list before adding, picker filters that keep hidden picks, batch categories, routing template picks and the template editor');
 })().catch(error => { console.error(error); process.exitCode = 1; });

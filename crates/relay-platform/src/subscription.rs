@@ -213,6 +213,8 @@ pub struct PoolNodeView {
     pub used_by: Vec<PoolUse>,
     /// How many other subscriptions pick it.
     pub other_uses: usize,
+    /// Categories the panel sorts it under; links never carry them.
+    pub categories: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct PoolUse {
@@ -458,6 +460,9 @@ pub struct Settings {
     /// The routing template's id; `None` follows the owner's default. The
     /// store checks that the template exists.
     pub routing: Option<String>,
+    /// Categories the panel sorts the link under; links never carry them.
+    /// `None` keeps the current ones on an edit and means none on creation.
+    pub categories: Option<Vec<String>>,
 }
 pub const MAX_NOTE_CHARS: usize = 200;
 impl Settings {
@@ -469,6 +474,7 @@ impl Settings {
             allow_sources: vec![],
             note: None,
             routing: None,
+            categories: None,
         }
     }
     /// Checks what an owner may store. Pool picks are checked against the
@@ -503,6 +509,31 @@ impl Settings {
         );
         Ok(())
     }
+}
+
+/// The most categories one subscription or pool proxy has, and the most
+/// characters in one.
+pub const MAX_CATEGORIES: usize = 8;
+pub const MAX_CATEGORY_CHARS: usize = 32;
+/// Category names as stored: trimmed, in the given order, without blanks or
+/// repeats. The panel takes several in one line separated by commas or `、`,
+/// so a name cannot contain them.
+pub fn categories(values: &[String]) -> Result<Vec<String>> {
+    let mut kept: Vec<String> = vec![];
+    for value in values.iter().map(|value| value.trim()) {
+        if value.is_empty() || kept.iter().any(|known| known == value) {
+            continue;
+        }
+        ensure!(
+            value.chars().count() <= MAX_CATEGORY_CHARS
+                && !value
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, ',' | '，' | '、')),
+            "category “{value}”: at most {MAX_CATEGORY_CHARS} characters, without commas, 、 or control characters"
+        );
+        kept.push(value.to_owned());
+    }
+    Ok(kept)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -571,6 +602,8 @@ pub struct SubscriptionView {
     pub previous_token_expires_at_ms: Option<i64>,
     pub note: Option<String>,
     pub routing: Option<String>,
+    /// Kept beside the record; the store fills them in.
+    pub categories: Vec<String>,
 }
 impl From<&Subscription> for SubscriptionView {
     fn from(value: &Subscription) -> Self {
@@ -591,6 +624,7 @@ impl From<&Subscription> for SubscriptionView {
                 .and(value.previous_token_expires_at_ms),
             note: value.note.clone(),
             routing: value.routing.clone(),
+            categories: vec![],
         }
     }
 }

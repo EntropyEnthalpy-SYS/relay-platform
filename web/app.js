@@ -148,13 +148,23 @@ function panel(title, description, action) { const n = el('section', undefined, 
 // Two related panels side by side on wide screens, stacked on narrow ones.
 function pair(...items) { const n = el('div', undefined, 'panel-pair'); n.append(...items); return n; }
 function empty(title, description, action) { const n = el('div', undefined, 'empty'); n.append(el('div', '◇', 'empty-symbol'), el('h2', title), el('p', description)); if (action) n.append(action); return n; }
-function table(headers, rows) { const wrap = el('div', undefined, 'table-wrap'), t = el('table'), head = el('thead'), tr = el('tr'), body = el('tbody'); wrap.tabIndex = 0; wrap.setAttribute('role', 'region'); wrap.setAttribute('aria-label', msg`数据表：${headers.filter(h => typeof h === 'string' && h).slice(0, 3).join(' / ')}；可横向滚动`); headers.forEach(h => { const cell = el('th', h); cell.scope = 'col'; tr.append(cell); }); head.append(tr); rows.forEach(values => { const row = el('tr'); values.forEach(value => { const cell = el('td'); value instanceof Node ? cell.append(value) : cell.textContent = value; row.append(cell); }); body.append(row); }); t.append(head, body); wrap.append(t); return wrap; }
+// With `cards`, phones show each row as a card that names its fields
+// instead of a table that scrolls sideways.
+function table(headers, rows, { cards = false } = {}) {
+  const wrap = el('div', undefined, cards ? 'table-wrap cards' : 'table-wrap'), t = el('table'), head = el('thead'), tr = el('tr'), body = el('tbody');
+  wrap.tabIndex = 0; wrap.setAttribute('role', 'region'); wrap.setAttribute('aria-label', msg`数据表：${headers.filter(h => typeof h === 'string' && h).slice(0, 3).join(' / ')}；可横向滚动`);
+  headers.forEach(h => { const cell = el('th', h); cell.scope = 'col'; tr.append(cell); }); head.append(tr);
+  // On a card the first named field and the actions take the whole width.
+  const first = headers.findIndex(h => h);
+  rows.forEach(values => { const row = el('tr'); values.forEach((value, index) => { const cell = el('td'); if (cards && headers[index]) { cell.dataset.label = headers[index]; if (index === first || index === values.length - 1) cell.className = 'wide'; } value instanceof Node ? cell.append(value) : cell.textContent = value; row.append(cell); }); body.append(row); });
+  t.append(head, body); wrap.append(t); return wrap;
+}
 function namedCell(name, detail) { const n = el('div'); n.append(el('strong', name), el('div', detail, 'subline mono')); return n; }
 function field(form, name, text, value = '', type = 'text', required = true) { const label = el('label', text); const input = el('input'); input.name = name; input.type = type; input.value = value ?? ''; input.required = required; label.append(input); form.append(label); return input; }
 function select(form, name, text, options, value) { const label = el('label', text), input = el('select'); input.name = name; options.forEach(([id, label]) => { const option = el('option', label); option.value = id; input.append(option); }); input.value = value; label.append(input); form.append(label); return input; }
 function textarea(form, name, text, value = '', required = false) { const label = el('label', text), input = el('textarea'); input.name = name; input.value = value; input.required = required; label.append(input); form.append(label); return input; }
 function checkbox(form, name, text) { const label = el('label', text), input = el('input'); input.type = 'checkbox'; input.name = name; label.prepend(input); form.append(label); return input; }
-function submit(form, text, handler) { const actions = el('div', undefined, 'dialog-actions'); actions.append(button(translate('取消'), () => $('#dialog').close())); const save = el('button', text, 'primary'); save.type = 'submit'; actions.append(save); form.append(actions); const error = el('p', undefined, 'error'); error.setAttribute('role', 'alert'); form.append(error); form.onsubmit = async e => { e.preventDefault(); save.disabled = true; error.textContent = ''; try { await handler(new FormData(form)); } catch (err) { error.textContent = err.message; } finally { save.disabled = false; } }; }
+function submit(form, text, handler) { const actions = el('div', undefined, 'dialog-actions'); actions.append(button(translate('取消'), () => $('#dialog').close())); const save = el('button', text, 'primary'); save.type = 'submit'; actions.append(save); form.append(actions); const error = el('p', undefined, 'error'); error.setAttribute('role', 'alert'); form.append(error); form.onsubmit = async e => { e.preventDefault(); save.disabled = true; error.textContent = ''; try { await handler(new FormData(form)); } catch (err) { error.textContent = err.message; } finally { save.disabled = false; } }; return save; }
 function number(data, key) { const raw = data.get(key); if (raw === '' || raw === null) return null; const n = Number(raw); if (!Number.isSafeInteger(n) || n < 0) throw new Error(msg`${key} 必须为安全范围内的非负整数`); return n; }
 function applicationBadge(node) {
   const labels = localize({ not_enrolled: '等待安装 Agent', offline: '节点离线 · 状态未确认', paused: '节点已暂停', expired: '节点已到期', rejected: '应用失败 · 旧配置可能仍在运行', pending: '等待节点应用', applied: '配置已确认 · 业务待验证' });
@@ -3253,12 +3263,131 @@ async function ddnsRecord(record) {
   await api(`/dns/records/${record.id}/ddns`, { method: 'POST', body: { content: content.trim() } }); notify(translate('DDNS 已更新并同步；观察模式只报告差异。')); await renderDns();
 }
 
+// Search, filters, categories and ticked rows, for the subscription and
+// pool lists and the node picker. Categories only sort what the panel
+// shows; links never carry them.
+const expiryFilters = localize([['', '全部到期状态'], ['active', '未到期'], ['soon', '7 天内到期'], ['expired', '已到期'], ['never', '不过期']]);
+// Whether something that ends at `ms` (none: never) passes the expiry filter.
+function expiryMatches(filter, ms, now = Date.now()) {
+  if (filter === 'active') return !ms || ms > now;
+  if (filter === 'soon') return !!ms && ms > now && ms - now <= 7 * 86400000;
+  if (filter === 'expired') return !!ms && ms <= now;
+  if (filter === 'never') return !ms;
+  return true;
+}
+// Whether every word of `query` appears in one of `fields`, ignoring case.
+function matches(query, fields) {
+  const text = fields.filter(value => value !== undefined && value !== null && value !== '').join('\n').toLowerCase();
+  return String(query || '').toLowerCase().split(/\s+/).filter(Boolean).every(word => text.includes(word));
+}
+// Categories typed on one line, split at commas and 、, each once.
+function categoryList(text) {
+  const names = [...new Set(String(text || '').split(/[,，、]/).map(name => name.trim()).filter(Boolean))];
+  if (names.some(name => [...name].length > 32)) throw new Error(translate('每个分类最多 32 个字'));
+  if (names.length > 8) throw new Error(translate('每项最多 8 个分类'));
+  return names;
+}
+// The category filter for `items`: every category they have, by name.
+function categoryOptions(items) {
+  const names = [...new Set(items.flatMap(item => item.categories || []))].sort((a, b) => a.localeCompare(b));
+  return [['', translate('全部分类')], ['-', translate('未分类')], ...names.map(name => [`=${name}`, name])];
+}
+function categoryMatches(filter, item) { return !filter || (filter === '-' ? !item.categories?.length : !!item.categories?.includes(filter.slice(1))); }
+function categoryBadges(categories) { const row = el('div', undefined, 'badge-row'); for (const name of categories) row.append(badge(name, 'blue')); return row; }
+// A search box and filter selects that keep their choices in `filter`
+// across re-renders; `selects` are [key, label, options]. `draw` shows the
+// list again after a change.
+function listFilters(filter, placeholder, selects, draw) {
+  const bar = el('div', undefined, 'list-filters'), search = el('input');
+  search.type = 'search'; search.name = 'search'; search.value = filter.query || ''; search.placeholder = placeholder; search.setAttribute('aria-label', placeholder);
+  search.addEventListener('input', () => { filter.query = search.value; draw(); });
+  // Enter in a dialog's search box would send the form around it.
+  search.addEventListener('keydown', event => { if (event.key === 'Enter') event.preventDefault(); });
+  bar.append(search);
+  for (const [key, label, options] of selects) {
+    const input = el('select');
+    input.name = `filter-${key}`; input.setAttribute('aria-label', label);
+    for (const [value, text] of options) { const option = el('option', text); option.value = value; input.append(option); }
+    // A category no longer listed shows everything again.
+    input.value = filter[key] || ''; filter[key] = input.value;
+    input.addEventListener('change', () => { filter[key] = input.value; draw(); });
+    bar.append(input);
+  }
+  return bar;
+}
+// A list that `pass` filters, with a tick box on each row when the actor
+// may change items. Ticks are kept by id in `selected` across filters, but
+// the batch actions change only ticked rows that are shown. `rows(shown,
+// check)` builds the table; `kind` names the items for the batch API and
+// `reload` fetches and shows the page again.
+function filteredList(items, selected, kind, pass, rows, reload) {
+  const box = el('div'), bar = el('div'), list = el('div');
+  let shown = [];
+  const drawBar = () => {
+    const ticked = shown.filter(item => selected.has(item.id)), hidden = items.filter(item => selected.has(item.id) && !shown.includes(item)).length;
+    const line = el('div', undefined, 'selection-bar'), label = el('label', undefined, 'inline-check'), all = el('input');
+    all.type = 'checkbox'; all.name = 'select-shown'; all.checked = shown.length > 0 && ticked.length === shown.length;
+    all.addEventListener('change', () => { for (const item of shown) all.checked ? selected.add(item.id) : selected.delete(item.id); draw(); });
+    label.append(all, el('span', msg`全选显示的 ${shown.length} 项`));
+    if (shown.length) line.append(label);
+    const done = async () => { ticked.forEach(item => selected.delete(item.id)); await reload(); };
+    if (ticked.length) line.append(el('span', msg`已选 ${ticked.length} 项`, 'selection-count'), button(translate('归类'), () => categorizeItems(kind, ticked, items, false, done)), button(translate('移出分类'), () => categorizeItems(kind, ticked, items, true, done)), button(translate('取消选择'), () => { ticked.forEach(item => selected.delete(item.id)); draw(); }));
+    if (hidden) line.append(el('span', msg`另有 ${hidden} 项已选但被筛选隐藏，批量操作不会改动它们`, 'subline'));
+    bar.replaceChildren(line);
+  };
+  const check = item => {
+    const holder = el('div', undefined, 'row-select'), tick = el('input');
+    tick.type = 'checkbox'; tick.name = `select-${item.id}`; tick.checked = selected.has(item.id); tick.setAttribute('aria-label', msg`选择「${item.name}」`);
+    tick.addEventListener('change', () => { tick.checked ? selected.add(item.id) : selected.delete(item.id); drawBar(); });
+    holder.append(tick); return holder;
+  };
+  const draw = () => {
+    shown = items.filter(pass);
+    list.replaceChildren(shown.length ? rows(shown, canWrite() ? check : null) : el('p', translate('没有符合条件的项目。可以换个搜索词，或把筛选改回“全部”。'), 'muted filter-empty'));
+    if (canWrite()) drawBar();
+  };
+  for (const id of selected) if (!items.some(item => item.id === id)) selected.delete(id);
+  box.append(bar, list);
+  return { box, draw };
+}
+// Puts categories on the subscriptions or pool proxies `items`, or with
+// `remove` takes them off, all at once; `known` suggests those in use.
+function categorizeItems(kind, items, known, remove, done) {
+  const form = el('form'), grid = el('div', undefined, remove ? 'category-choices' : 'form-grid'), boxes = [];
+  const join = names => names.join(getLanguage() === 'en' ? ', ' : '、');
+  if (remove) {
+    const present = [...new Set(items.flatMap(item => item.categories || []))];
+    if (!present.length) grid.append(el('p', translate('选中的项目都没有分类。'), 'muted'));
+    for (const name of present) {
+      const label = el('label', undefined, 'inline-check'), box = el('input');
+      box.type = 'checkbox'; box.name = `remove-${name}`; label.append(box, el('span', name)); grid.append(label); boxes.push([box, name]);
+    }
+  } else {
+    const input = field(grid, 'categories', translate('分类（多个用逗号分隔）'), '', 'text', true); input.maxLength = 300; input.autocomplete = 'off';
+    const names = [...new Set(known.flatMap(item => item.categories || []))];
+    if (names.length) {
+      const list = el('datalist'); list.id = 'known-categories';
+      for (const name of names) { const option = el('option'); option.value = name; list.append(option); }
+      input.setAttribute('list', list.id); grid.append(list, el('p', msg`已有分类：${join(names)}`, 'fine'));
+    }
+  }
+  form.append(grid, el('p', translate('分类只用来在面板里整理和筛选，不会出现在下发的订阅内容里。'), 'fine'));
+  submit(form, remove ? translate('移出分类') : translate('归类'), async data => {
+    const names = remove ? boxes.filter(([box]) => box.checked).map(([, name]) => name) : categoryList(data.get('categories'));
+    if (!names.length) throw new Error(remove ? translate('请勾选要移出的分类') : translate('请填写分类名称'));
+    await api('/subscriptions/categories', { method: 'POST', body: { [kind]: items.map(item => item.id), [remove ? 'remove' : 'add']: names } });
+    $('#dialog').close(); notify(remove ? msg`已从 ${items.length} 项移出分类：${join(names)}。` : msg`已把 ${items.length} 项归入：${join(names)}。`);
+    await done();
+  });
+  modal(remove ? msg`移出分类 · 已选 ${items.length} 项` : msg`归类 · 已选 ${items.length} 项`, form);
+}
+
 async function renderSubscriptions() {
   const actor = state.actor;
   // Owners are named from the user list, which only account managers read.
   const [subscriptions, users, settings, pool, catalog] = await Promise.all([api('/subscriptions'), api('/users').catch(() => []), api('/subscriptions/settings').catch(() => ({})), api('/subscriptions/pool').catch(() => []), api('/subscriptions/routing').catch(() => ({ templates: [] }))]);
   if (state.view !== 'subscriptions' || !actor || state.actor !== actor) return;
-  const owners = new Map(users.map(u => [u.id, u])), pooled = new Map(pool.map(node => [node.id, node.name]));
+  const owners = new Map(users.map(u => [u.id, u])), pooled = new Map(pool.map(node => [node.id, node]));
   const routes = new Map(catalog.templates.flatMap(t => t.used_by.map(use => [use.id, routingTemplateName(t)])));
   const head = el('div', undefined, 'row-actions');
   if (actor.role === 'system_admin') head.append(button(translate('订阅域名'), () => subscriptionLinkBase(settings.link_base)));
@@ -3266,18 +3395,31 @@ async function renderSubscriptions() {
   const p = panel(translate('客户端订阅'), translate('每个订阅从「节点池」里勾选要下发的 SS 和 SOCKS5 节点，也可以选择加上面板中转节点。链接只包含客户端连接参数，不包含控制器会话或节点凭据；创建后可编辑，链接不变；轮换时可让旧链接在宽限期内继续有效。'), head);
   p.append(el('p', settings.link_base ? msg`新链接使用的地址：${settings.link_base}` : translate('还没有设置订阅域名：新链接使用面板自己的地址，拿到链接的人能看到它。系统管理员可在“订阅域名”中设置专用域名。'), 'fine'));
   if (!subscriptions.length) p.append(empty(translate('还没有订阅链接'), translate('先在「节点池」里录入节点，再新建订阅、勾选要下发的节点。')));
-  else p.append(table([translate('名称'), translate('格式'), translate('所有者'), translate('到期'), translate('最近使用'), translate('操作')], subscriptions.map(item => {
+  else {
+    const filter = state.subscriptionFilter ||= {}, ownerName = item => item.owner_id === actor.id ? translate('我') : owners.get(item.owner_id)?.username || item.owner_id;
+    // A search for a node's name, address or port finds the links that send it.
+    const sent = item => [...(item.template.pool || []).map(pick => pooled.get(pick.id)).filter(Boolean), ...(item.template.upstreams || [])].flatMap(node => [node.name, node.server, String(node.port), proxyAddress(node)]);
+    const pass = item => categoryMatches(filter.category, item) && (!filter.format || item.format === filter.format) && expiryMatches(filter.expiry, item.expires_at_ms)
+      && matches(filter.query, [item.name, item.note, ownerName(item), owners.get(item.owner_id)?.note, ...(item.categories || []), ...sent(item)]);
+    const list = filteredList(subscriptions, state.subscriptionSelected ||= new Set(), 'subscriptions', pass, (shown, check) => table([...(check ? [''] : []), translate('名称'), translate('格式'), translate('所有者'), translate('到期'), translate('最近使用'), translate('操作')], shown.map(item => [...(check ? [check(item)] : []), ...subscriptionRow(item)]), { cards: true }), renderSubscriptions);
+    p.append(listFilters(filter, translate('搜索名称、备注、用户、节点名称、地址或端口'), [['category', translate('分类'), categoryOptions(subscriptions)], ['format', translate('客户端格式'), [['', translate('全部格式')], ...Object.entries(subscriptionFormats)]], ['expiry', translate('到期状态'), expiryFilters]], list.draw), list.box);
+    list.draw();
+  }
+  if (state.view === 'subscriptions') $('#content').replaceChildren(p);
+  function subscriptionRow(item) {
     const actions = el('div');
     actions.append(button(translate('预览'), () => previewSubscription(item), 'table-action'));
     if (canWrite()) {
       actions.append(button(translate('编辑'), () => subscriptionForm(item), 'table-action'));
+      actions.append(button(translate('复制为新订阅'), () => subscriptionForm(item, true), 'table-action'));
       actions.append(button(translate('轮换链接'), () => rotateSubscription(item), 'table-action'));
       actions.append(button(translate('删除'), () => deleteSubscription(item), 'table-action danger'));
     }
     const name = namedCell(item.name, item.id);
+    if (item.categories?.length) name.append(categoryBadges(item.categories));
     if (item.note) name.append(el('div', item.note, 'subline'));
     if (item.allow_sources?.length) name.append(el('div', msg`仅限 ${item.allow_sources.length} 个来源网段拉取`, 'subline'));
-    const picks = item.template.pool || [], nodes = [...picks.map(pick => pooled.get(pick.id) || translate('看不到的节点')), ...(item.template.upstreams || []).map(upstream => upstream.name)];
+    const picks = item.template.pool || [], nodes = [...picks.map(pick => pooled.get(pick.id)?.name || translate('看不到的节点')), ...(item.template.upstreams || []).map(upstream => upstream.name)];
     if (nodes.length) name.append(el('div', nodes.length > 3 ? msg`节点：${nodes.slice(0, 3).join('、')} 等 ${nodes.length} 个` : msg`节点：${nodes.join('、')}`, 'subline'));
     // A pick whose front left the subscription is not served until it is chosen again.
     if (picks.some(pick => pick.via.proxy && !picks.some(front => front.id === pick.via.proxy))) name.append(el('div', translate('有节点的前置已删除，点「编辑」重新选择连接方式'), 'subline warning'));
@@ -3289,8 +3431,7 @@ async function renderSubscriptions() {
     if (item.last_used_ms) used.append(el('div', msg`拉取 ${item.uses} 次`, 'subline'));
     const owner = owners.get(item.owner_id), ownerCell = item.owner_id === actor.id ? translate('我') : owner ? namedCell(owner.username, owner.note || '') : item.owner_id;
     return [name, subscriptionFormats[item.format] || item.format, ownerCell, expiry, used, actions];
-  })));
-  if (state.view === 'subscriptions') $('#content').replaceChildren(p);
+  }
 }
 // The address every new link starts with, such as a domain kept for
 // subscriptions; existing links keep the address they were issued with.
@@ -3346,14 +3487,27 @@ function parseUpstreamLink(text) {
 // browser's time zone: it ends at the next local midnight.
 function endOfDay(day) { const [year, month, date] = day.split('-').map(Number); return new Date(year, month - 1, date + 1).getTime(); }
 function dayOf(ms) { const d = new Date(ms - 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+// "8388, 8389 9000-9003" as ports, each once and at most 100.
+function portList(text) {
+  const ports = new Set();
+  for (const part of String(text).trim().replace(/\s*[-~～–—]\s*/g, '-').split(/[\s,，、;；]+/).filter(Boolean)) {
+    const range = /^(\d{1,5})(?:-(\d{1,5}))?$/.exec(part), first = Number(range?.[1]), last = Number(range?.[2] ?? range?.[1]);
+    if (!range || first < 1 || last > 65535 || first > last) throw new Error(msg`无法识别端口「${part}」：端口是 1–65535 的数字，多个用逗号分隔，连续的写成 9000-9003`);
+    for (let port = first; port <= last; port++) if (ports.add(port).size > 100) throw new Error(translate('一次最多添加 100 个端口'));
+  }
+  if (!ports.size) throw new Error(translate('请填写端口'));
+  return [...ports];
+}
 // One own proxy's fields, for the pool and for proxies written into a
 // subscription; `key` names each input. `read` returns the proxy as the API
-// takes it, without `via`.
-function upstreamFields(grid, value = {}, key = name => name) {
+// takes it, without `via`. With `several` the port field takes a list, for
+// a form that adds a proxy on each port.
+function upstreamFields(grid, value = {}, key = name => name, several = false) {
   const name = field(grid, key('name'), translate('显示名称'), value.name || ''); name.maxLength = 64;
   const type = select(grid, key('type'), translate('节点类型'), [['socks5', 'SOCKS5'], ['shadowsocks', 'Shadowsocks']], value.type || 'socks5');
   const server = field(grid, key('server'), translate('服务器地址（域名或 IP）'), value.server || ''); server.maxLength = 253;
-  const port = field(grid, key('port'), translate('端口'), value.port || '', 'number'); port.min = 1; port.max = 65535;
+  const port = several ? field(grid, key('port'), translate('端口（可填多个，如 8388, 8389 或 9000-9003）'), value.port || '') : field(grid, key('port'), translate('端口'), value.port || '', 'number');
+  if (several) port.autocomplete = 'off'; else { port.min = 1; port.max = 65535; }
   const method = select(grid, key('method'), translate('加密方式'), shadowsocksMethods, value.method || '2022-blake3-aes-128-gcm');
   method.closest('label').className = 'upstream-method';
   const username = field(grid, key('user'), translate('用户名（留空不认证）'), value.username || '', 'text', false); username.maxLength = 255; username.autocomplete = 'off';
@@ -3369,10 +3523,12 @@ function upstreamFields(grid, value = {}, key = name => name) {
   type.addEventListener('change', show); show();
   const stored = value.expires_at_ms ?? null;
   return {
-    name,
+    name, port,
     fill(link) { name.value = link.name; type.value = link.type; server.value = link.server; port.value = link.port; if (link.method) method.value = link.method; username.value = link.username || ''; password.value = link.password || ''; show(); },
-    read() {
-      const upstream = { name: name.value.trim(), type: type.value, server: server.value.trim().replace(/^\[|\]$/g, ''), port: Number(port.value) };
+    ports: () => portList(port.value),
+    // `at`: the port, for a form that adds one proxy on each of several.
+    read(at = Number(port.value)) {
+      const upstream = { name: name.value.trim(), type: type.value, server: server.value.trim().replace(/^\[|\]$/g, ''), port: at };
       const day = expires.value;
       if (day) upstream.expires_at_ms = stored && dayOf(stored) === day ? stored : endOfDay(day);
       if (upstream.type === 'shadowsocks') return { ...upstream, method: method.value, password: password.value };
@@ -3435,7 +3591,7 @@ function upstreamEditor(initial, relay) {
       return upstream;
     });
   };
-  return { box, read, refresh };
+  return { box, read, refresh, count: () => rows.length };
 }
 function proxyAddress(item) { return `${item.server.includes(':') ? `[${item.server}]` : item.server}:${item.port}`; }
 function proxyKind(item) { return item.type === 'shadowsocks' ? 'Shadowsocks' : 'SOCKS5'; }
@@ -3448,7 +3604,36 @@ function poolPicker(pool, picks, relay) {
   if (!pool.length && !picks.length) box.append(el('p', translate('节点池还是空的：先在左侧菜单「节点池」里添加节点，再回来勾选。'), 'muted'));
   const known = new Map(pool.map(node => [node.id, node]));
   const order = [...picks.map(pick => known.get(pick.id) || { id: pick.id }), ...pool.filter(node => !picks.some(pick => pick.id === node.id))];
-  const rows = [];
+  const rows = [], filter = {}, count = el('p', undefined, 'fine pick-count');
+  // Search and filters only hide rows: a ticked proxy they hide is still
+  // sent, through the way in it was given.
+  const counted = () => {
+    const ticked = rows.filter(row => row.check.checked), hidden = ticked.filter(row => row.hidden).length;
+    count.textContent = hidden ? msg`已勾选 ${ticked.length} 个节点，其中 ${hidden} 个被筛选隐藏，保存时照常保留` : msg`已勾选 ${ticked.length} 个节点`;
+  };
+  const applyFilter = () => {
+    for (const row of rows) {
+      const node = row.node;
+      row.hidden = !(categoryMatches(filter.category, node) && (!filter.type || node.type === filter.type) && expiryMatches(filter.expiry, node.expires_at_ms)
+        && (!filter.picked || (filter.picked === 'yes') === row.check.checked)
+        && matches(filter.query, [row.name, node.server, node.port && String(node.port), node.server && proxyAddress(node), node.username, ...(node.categories || [])]));
+      row.element.classList.toggle('hidden', row.hidden);
+    }
+    counted();
+  };
+  // A ticked SOCKS5 proxy follows the first ticked Shadowsocks proxy until
+  // its way in is chosen; any other ticked proxy starts direct.
+  const ticked = entry => {
+    entry.auto = entry.check.checked && entry.node.type === 'socks5';
+    if (entry.check.checked && !entry.auto) entry.via.value = 'direct';
+  };
+  if (order.length > 5) {
+    const bar = listFilters(filter, translate('搜索节点名称、地址、端口或分类'), [['category', translate('分类'), categoryOptions(pool)], ['type', translate('节点类型'), [['', translate('全部类型')], ['shadowsocks', 'Shadowsocks'], ['socks5', 'SOCKS5']]], ['expiry', translate('到期状态'), expiryFilters], ['picked', translate('勾选状态'), [['', translate('全部节点')], ['yes', translate('只看已勾选')], ['no', translate('只看未勾选')]]]], applyFilter);
+    bar.className = 'list-filters pick-filters';
+    bar.append(button(translate('勾选显示的节点'), () => { for (const row of rows) if (!row.hidden && !row.check.checked) { row.check.checked = true; ticked(row); } refresh(); counted(); }));
+    box.append(bar);
+  }
+  box.append(count);
   const refresh = () => {
     const picked = rows.filter(row => row.check.checked);
     for (const row of rows) {
@@ -3470,19 +3655,16 @@ function poolPicker(pool, picks, relay) {
     label.append(check, text);
     const via = el('select'); via.name = `pick-via-${node.id}`; via.setAttribute('aria-label', msg`客户端怎样连到「${name}」`);
     row.append(label, via); box.append(row);
-    const entry = { id: node.id, node, name, check, via, auto: false, stored: !stored ? '' : stored === 'direct' || stored === 'relay' ? stored : `pick:${stored.proxy}` };
+    const entry = { id: node.id, node, name, check, via, element: row, hidden: false, auto: false, stored: !stored ? '' : stored === 'direct' || stored === 'relay' ? stored : `pick:${stored.proxy}` };
     rows.push(entry);
-    check.addEventListener('change', () => {
-      entry.auto = check.checked && node.type === 'socks5';
-      if (check.checked && !entry.auto) via.value = 'direct';
-      refresh();
-    });
+    check.addEventListener('change', () => { ticked(entry); refresh(); counted(); });
     via.addEventListener('change', () => { entry.auto = false; });
   }
   refresh();
   // Stored choices are set once every pick has its options; a front that
   // is not picked leaves the choice empty.
   for (const row of rows) if (row.check.checked) row.via.value = row.stored;
+  counted();
   box.append(el('p', translate('“经中转节点”的节点必须能从中转节点访问，中转节点默认拒绝内网和回环地址。到期的节点在客户端下次更新订阅时消失。在节点池里修改节点后，所有勾选它的订阅一起更新，订阅链接不变。'), 'fine'));
   // `relayIncluded`: whether the subscription takes the panel's relay nodes.
   const read = relayIncluded => rows.filter(row => row.check.checked).map(row => {
@@ -3493,24 +3675,40 @@ function poolPicker(pool, picks, relay) {
     if (!relayIncluded) throw new Error(msg`「${row.name}」经中转节点连接，需要把「面板中转节点」改为包含`);
     return { id: row.id, via: 'relay' };
   });
-  return { box, read, refresh };
+  return { box, read, refresh, picked: () => rows.filter(row => row.check.checked).map(row => row.node) };
 }
 // Bare addresses become single-host networks; the API takes CIDR notation.
 function subscriptionSources(text) {
   return String(text || '').split(/[\s,]+/).filter(Boolean).map(value => value.includes('/') ? value : `${value}/${value.includes(':') ? 128 : 32}`);
 }
-// Creates a link, or edits `item` in place: the edit keeps its token.
-async function subscriptionForm(item) {
-  const editing = !!item, template = item?.template;
+// Creates a link, or edits `item` in place: the edit keeps its token. With
+// `duplicate`, creates a new link from `item`'s settings instead: its own
+// token, the pool proxies the actor may use with their ways in, the
+// template and restrictions, and `item` left as it is.
+async function subscriptionForm(item, duplicate = false) {
+  const editing = !!item && !duplicate, template = item?.template;
   const users = editing || state.actor.role === 'viewer' ? [] : await api('/users').catch(() => []);
   const [pool, catalog] = await Promise.all([api('/subscriptions/pool').catch(() => []), api('/subscriptions/routing')]);
+  // A copy takes only the picks the actor may use: the server checks them
+  // like any new link's. A proxy that rode one it leaves out waits for a
+  // new choice instead of being dialed directly.
+  const usable = new Set(pool.map(node => node.id)), dropped = duplicate ? (template.pool || []).filter(pick => !usable.has(pick.id)) : [];
+  const picks = !duplicate ? template?.pool || [] : (template.pool || []).filter(pick => usable.has(pick.id)).map(pick => pick.via?.proxy && !usable.has(pick.via.proxy) ? { ...pick, via: '' } : pick);
+  // A copy takes the template only when the actor can see it.
+  const stored = item?.routing || (template?.all_proxy ? 'all_proxy' : ''), unseen = !!stored && !catalog.templates.some(t => t.id === stored), picked = duplicate && unseen ? '' : stored;
   const form = el('form'), grid = el('div', undefined, 'form-grid');
-  field(grid, 'name', translate('名称（例如使用者：张三 iPhone）'), item?.name || '').maxLength = 120;
-  field(grid, 'note', translate('备注（可选，只在面板中显示）'), item?.note || '', 'text', false).maxLength = 200;
+  const name = field(grid, 'name', translate('名称（例如使用者：张三 iPhone）'), duplicate ? msg`${item.name} 副本` : item?.name || ''); name.maxLength = 120;
+  field(grid, 'note', translate('备注（可选，只在面板中显示）'), editing ? item.note || '' : '', 'text', false).maxLength = 200;
+  const categories = field(grid, 'categories', translate('分类（可选，多个用逗号分隔，只在面板中显示）'), (item?.categories || []).join(', '), 'text', false); categories.maxLength = 300; categories.autocomplete = 'off';
   select(grid, 'format', translate('客户端格式'), Object.entries(subscriptionFormats), item?.format || 'clash');
   // A link carries only the nodes entered below unless the panel's relay
   // nodes are chosen; the fields that shape relay nodes show only then.
   const relay = select(grid, 'relay_entries', translate('面板中转节点'), [['no', translate('不包含（推荐）')], ['yes', translate('包含（会暴露中转节点地址）')]], template && template.relay_entries !== false ? 'yes' : 'no');
+  if (duplicate) {
+    form.append(el('p', msg`根据「${item.name}」新建一个独立的订阅：你能使用的节点和代理链、分流模板和来源限制都已带过来，名称、所有者和有效期可以改。保存后生成新的链接和二维码，原订阅和它的链接不变。`, 'workflow-callout'));
+    if (dropped.length) form.append(el('p', picks.some(pick => pick.via === '') ? msg`原订阅里有 ${dropped.length} 个节点你没有权限使用，没有带过来；经它们连接的节点请在下面重新选择连接方式。` : msg`原订阅里有 ${dropped.length} 个节点你没有权限使用，没有带过来。`, 'fine warning-text'));
+    if (unseen) form.append(el('p', translate('原订阅使用的分流模板你看不到，新订阅改用默认模板。'), 'fine warning-text'));
+  }
   const callout = el('p', translate('订阅按所有者和节点标签收集兼容规则，保存当前端点快照。多跳 SS 请使用「转发规则」中该路径的“客户端链接”；此处不会自动改写入口端口。'), 'workflow-callout');
   form.append(callout);
   const prefix = field(grid, 'prefix', translate('客户端显示名称前缀（可选）'), template?.name_prefix || '', 'text', false); prefix.maxLength = 64;
@@ -3520,19 +3718,24 @@ async function subscriptionForm(item) {
   // with 全部走代理; a template the actor cannot see stays picked.
   // Without a pick a link follows its owner's default, which is the actor's
   // own only on the actor's links.
-  const picked = item?.routing || (template?.all_proxy ? 'all_proxy' : ''), fallback = catalog.templates.find(t => t.id === catalog.default);
+  const fallback = catalog.templates.find(t => t.id === catalog.default);
+  // A copy keeps its owner when the actor manages that account.
+  const firstOwner = editing ? item.owner_id : duplicate && users.some(u => u.id === item.owner_id) ? item.owner_id : state.actor.id;
   const ownDefault = msg`默认模板（你的默认：${fallback ? routingTemplateName(fallback) : catalog.default}）`, ownerDefault = translate('默认模板（跟随所有者的默认模板）');
-  const routing = select(grid, 'routing', translate('分流模板（Clash、sing-box、Surge 格式）'), [['', item && item.owner_id !== state.actor.id ? ownerDefault : ownDefault], ...catalog.templates.map(t => [t.id, routingTemplateName(t)]), ...(picked && !catalog.templates.some(t => t.id === picked) ? [[picked, translate('你看不到的模板（保存时保留）')]] : [])], picked);
+  const routing = select(grid, 'routing', translate('分流模板（Clash、sing-box、Surge 格式）'), [['', firstOwner !== state.actor.id ? ownerDefault : ownDefault], ...catalog.templates.map(t => [t.id, routingTemplateName(t)]), ...(picked && unseen ? [[picked, translate('你看不到的模板（保存时保留）')]] : [])], picked);
   select(grid, 'udp', translate('在客户端启用 UDP'), [['yes', translate('启用')], ['no', translate('不启用')]], !template || template.udp ? 'yes' : 'no');
-  const days = editing ? field(grid, 'days', translate('有效天数（从现在起 1–3650，留空保持当前到期时间）'), '', 'number', false) : field(grid, 'days', translate('有效天数（1–3650）'), 365, 'number'); days.min = 1; days.max = 3650;
+  // A copy starts with the days its source has left, or a year once it ended.
+  const left = duplicate && item.expires_at_ms > Date.now() ? Math.min(3650, Math.ceil((item.expires_at_ms - Date.now()) / 86400000)) : 365;
+  const days = editing ? field(grid, 'days', translate('有效天数（从现在起 1–3650，留空保持当前到期时间）'), '', 'number', false) : field(grid, 'days', translate('有效天数（1–3650）'), left, 'number'); days.min = 1; days.max = 3650;
   textarea(grid, 'allow_sources', translate('只允许这些来源拉取（IP 或 CIDR，每行一个，留空不限）'), (item?.allow_sources || []).join('\n'));
+  let owner = null;
   if (!editing && state.actor.role !== 'viewer' && users.length > 1) {
-    const owner = select(grid, 'user_id', translate('订阅所有者'), [['', translate('当前账号')], ...users.map(u => [u.id, `${u.username} · ${roleNames[u.role]}`])], '');
+    owner = select(grid, 'user_id', translate('订阅所有者'), [['', translate('当前账号')], ...users.map(u => [u.id, `${u.username} · ${roleNames[u.role]}`])], firstOwner === state.actor.id ? '' : firstOwner);
     owner.required = false;
     owner.addEventListener('change', () => { routing.options[0].textContent = owner.value && owner.value !== state.actor.id ? ownerDefault : ownDefault; });
   }
   const relayChosen = () => relay.value === 'yes';
-  const picker = poolPicker(pool, template?.pool || [], relayChosen);
+  const picker = poolPicker(pool, picks, relayChosen);
   const written = template?.upstreams?.length ? upstreamEditor(template.upstreams, relayChosen) : null;
   const relayNote = el('p', translate('名称前缀和节点标签会作为快照保存在订阅记录中；节点后续改名不会改变已生成链接的显示名。只读账号不能创建或轮换链接。'), 'fine');
   const showRelay = () => {
@@ -3541,8 +3744,20 @@ async function subscriptionForm(item) {
   };
   relay.addEventListener('change', showRelay); showRelay();
   form.append(grid, picker.box, ...(written ? [written.box] : []), el('p', translate('分流模板决定哪些网站直连、哪些走代理，在左侧菜单「分流模板」里查看、复制和修改。小火箭和 V2Ray 格式只含节点，不带分流规则；要在小火箭里用这些规则，请选 Clash 格式，创建后按提示在小火箭的「配置」页导入。'), 'fine'), relayNote, el('p', translate('来源限制按客户端实际地址判断（经本机反向代理时取 X-Forwarded-For 的最后一项）。其他来源拉取时得到与无效链接相同的响应。'), 'fine'));
-  submit(form, editing ? translate('保存修改') : translate('创建订阅'), async data => {
-    const relayIncluded = data.get('relay_entries') === 'yes', picks = picker.read(relayIncluded), chained = written ? written.read(relayIncluded) : [], note = String(data.get('note') || '').trim();
+  // What saving a copy creates, kept up to date while the form changes.
+  if (duplicate) {
+    const summary = el('p', undefined, 'workflow-callout copy-summary');
+    const summarize = () => {
+      const who = !owner?.value || owner.value === state.actor.id ? translate('你（当前账号）') : users.find(u => u.id === owner.value)?.username || owner.value;
+      const n = Number(days.value), until = Number.isInteger(n) && n >= 1 && n <= 3650 ? timestamp(Date.now() + n * 86400000) : null;
+      const nodes = picker.picked(), ended = nodes.filter(node => node.expires_at_ms && node.expires_at_ms <= Date.now()).length;
+      summary.textContent = [msg`保存后新建「${name.value.trim()}」：所有者 ${who}，${nodes.length + (written ? written.count() : 0)} 个节点，`, until ? msg`${until} 到期。` : translate('有效天数要在 1–3650 之间。'), ended ? msg`其中 ${ended} 个节点已到期，不会下发。` : '', msg`原订阅「${item.name}」和它的链接不变。`].filter(Boolean).join(getLanguage() === 'en' ? ' ' : '');
+    };
+    form.addEventListener('input', summarize); form.addEventListener('change', summarize); summarize();
+    form.append(summary);
+  }
+  submit(form, editing ? translate('保存修改') : duplicate ? translate('创建新订阅') : translate('创建订阅'), async data => {
+    const relayIncluded = data.get('relay_entries') === 'yes', picks = picker.read(relayIncluded), chained = written ? written.read(relayIncluded) : [], note = String(data.get('note') || '').trim(), chosen = categoryList(data.get('categories'));
     if (!relayIncluded && !picks.length && !chained.length) throw new Error(translate('至少勾选一个节点，或把「面板中转节点」改为包含'));
     // Settings at their defaults are left out, as the server stores them.
     const body = {
@@ -3564,17 +3779,19 @@ async function subscriptionForm(item) {
     };
     const expiresInDays = number(data, 'days');
     if (editing) {
-      await api(`/subscriptions/${item.id}`, { method: 'PUT', body: { ...body, ...(expiresInDays === null ? {} : { expires_in_days: expiresInDays }) } });
+      // Categories are sent only when changed: a batch may have changed them meanwhile.
+      const changed = chosen.join('\n') !== (item.categories || []).join('\n');
+      await api(`/subscriptions/${item.id}`, { method: 'PUT', body: { ...body, ...(expiresInDays === null ? {} : { expires_in_days: expiresInDays }), ...(changed ? { categories: chosen } : {}) } });
       $('#dialog').close(); notify(translate('订阅已更新，链接不变。'));
       await renderSubscriptions();
       return;
     }
-    const result = await api('/subscriptions', { method: 'POST', body: { ...body, expires_in_days: expiresInDays, ...(String(data.get('user_id') || '') ? { user_id: String(data.get('user_id')) } : {}) } });
+    const result = await api('/subscriptions', { method: 'POST', body: { ...body, expires_in_days: expiresInDays, ...(String(data.get('user_id') || '') ? { user_id: String(data.get('user_id')) } : {}), ...(chosen.length ? { categories: chosen } : {}) } });
     $('#dialog').close();
     showSubscriptionToken(result.subscription.name, result);
     await renderSubscriptions();
   });
-  modal(editing ? msg`编辑订阅 · ${item.name}` : translate('新建客户端订阅'), form);
+  modal(editing ? msg`编辑订阅 · ${item.name}` : duplicate ? msg`复制为新订阅 · ${item.name}` : translate('新建客户端订阅'), form);
 }
 // `result` is the create or rotate response: the whole link on the panel's
 // link address, and Shadowrocket's form of it as a QR code.
@@ -3646,45 +3863,74 @@ async function deleteSubscription(item) {
 // subscriptions, which follow every change made here.
 async function renderPool() {
   const actor = state.actor;
-  const pool = await api('/subscriptions/pool');
+  // Owners are named from the user list, which only account managers read.
+  const [pool, users] = await Promise.all([api('/subscriptions/pool'), api('/users').catch(() => [])]);
   if (state.view !== 'pool' || !actor || state.actor !== actor) return;
+  const owners = new Map(users.map(user => [user.id, user.username])), owner = item => item.owner_id === actor.id ? '' : owners.get(item.owner_id) || '';
   const head = el('div', undefined, 'row-actions');
-  if (canWrite()) head.append(button(translate('批量导入'), () => importPoolNodes(pool)), button(translate('＋ 添加节点'), () => poolNodeForm(), 'primary'));
+  if (canWrite()) head.append(button(translate('批量导入'), () => importPoolNodes(pool)), button(translate('＋ 添加节点'), () => poolNodeForm(undefined, undefined, pool), 'primary'));
   const p = panel(translate('节点池'), translate('先把你的 SS 和 SOCKS5 节点录入这里，再到「客户端订阅」里为每个订阅勾选要下发的节点。在这里修改地址或密码后，所有勾选它的订阅在客户端下次更新时一起生效。'), head);
-  if (!pool.length) p.append(empty(translate('节点池还是空的'), translate('点「＋ 添加节点」逐个填写，或用「批量导入」一次粘贴多条 ss:// 或 socks5:// 链接。')));
-  else p.append(table([translate('名称'), translate('类型'), translate('服务器'), translate('到期'), translate('用在这些订阅'), translate('操作')], pool.map(item => {
+  if (!pool.length) p.append(empty(translate('节点池还是空的'), translate('点「＋ 添加节点」填写，同一地址的多个端口可以一次加入；也可以用「批量导入」一次粘贴多条 ss:// 或 socks5:// 链接。')));
+  else {
+    const filter = state.poolFilter ||= {};
+    const pass = item => categoryMatches(filter.category, item) && (!filter.type || item.type === filter.type) && expiryMatches(filter.expiry, item.expires_at_ms)
+      && matches(filter.query, [item.name, item.server, String(item.port), proxyAddress(item), item.username, owner(item), ...(item.categories || []), ...item.used_by.map(use => use.name)]);
+    const list = filteredList(pool, state.poolSelected ||= new Set(), 'pool', pass, (shown, check) => table([...(check ? [''] : []), translate('名称'), translate('类型'), translate('服务器'), translate('到期'), translate('用在这些订阅'), translate('操作')], shown.map(item => [...(check ? [check(item)] : []), ...poolRow(item)]), { cards: true }), renderPool);
+    p.append(listFilters(filter, translate('搜索名称、地址、端口、用户名、所有者或分类'), [['category', translate('分类'), categoryOptions(pool)], ['type', translate('节点类型'), [['', translate('全部类型')], ['shadowsocks', 'Shadowsocks'], ['socks5', 'SOCKS5']]], ['expiry', translate('到期状态'), expiryFilters]], list.draw), list.box);
+    list.draw();
+  }
+  if (state.view === 'pool') $('#content').replaceChildren(p);
+  function poolRow(item) {
     const used = el('div');
     if (!item.used_by.length && !item.other_uses) used.append(el('span', translate('未使用'), 'muted'));
     for (const use of item.used_by) used.append(el('div', use.riders.length ? msg`${use.name}（${use.riders.join('、')} 经它连接）` : use.name));
     if (item.other_uses) used.append(el('div', msg`另有 ${item.other_uses} 个你看不到的订阅`, 'subline'));
-    const expired = item.expires_at_ms && item.expires_at_ms <= Date.now();
-    const expiry = !item.expires_at_ms ? translate('不过期') : expired ? el('span', msg`已到期（${dayOf(item.expires_at_ms)}）`, 'subline warning') : dayOf(item.expires_at_ms);
+    const expiry = el('div');
+    if (!item.expires_at_ms) expiry.append(translate('不过期'));
+    else if (item.expires_at_ms <= Date.now()) expiry.append(el('span', msg`已到期（${dayOf(item.expires_at_ms)}）`, 'subline warning'));
+    else { expiry.append(dayOf(item.expires_at_ms)); if (expiryMatches('soon', item.expires_at_ms)) expiry.append(el('div', translate('7 天内到期'), 'subline warning')); }
     const actions = el('div');
-    if (canWrite()) actions.append(button(translate('编辑'), () => poolNodeForm(item), 'table-action'), button(translate('复制'), () => poolNodeForm(undefined, item, pool), 'table-action'), button(translate('删除'), () => deletePoolNode(item), 'table-action danger'));
-    return [item.name, namedCell(proxyKind(item), item.method || (item.username ? msg`用户名 ${item.username}` : translate('无认证'))), proxyAddress(item), expiry, used, actions];
-  })));
-  if (state.view === 'pool') $('#content').replaceChildren(p);
+    if (canWrite()) actions.append(button(translate('编辑'), () => poolNodeForm(item, undefined, pool), 'table-action'), button(translate('复制'), () => poolNodeForm(undefined, item, pool), 'table-action'), button(translate('删除'), () => deletePoolNode(item), 'table-action danger'));
+    const name = el('div');
+    name.append(el('strong', item.name));
+    if (owner(item)) name.append(el('div', msg`所有者：${owner(item)}`, 'subline'));
+    if (item.categories?.length) name.append(categoryBadges(item.categories));
+    return [name, namedCell(proxyKind(item), item.method || (item.username ? msg`用户名 ${item.username}` : translate('无认证'))), proxyAddress(item), expiry, used, actions];
+  }
 }
-// Adds a proxy to the pool, edits one in place, or adds a copy of one: all
+// Adds proxies to the pool, edits one in place, or adds copies of one: all
 // of `copy`'s settings under a name the `pool` lacks, numbered as an import
-// numbers names. Nothing is saved before the form is, and the copy is a new
-// node that no subscription uses until someone picks it.
+// numbers names. Adding takes several ports at once, a proxy on each, and
+// nothing is saved before the form is. A copy is a new node that no
+// subscription uses until someone picks it.
 function poolNodeForm(item, copy, pool = []) {
-  const form = el('form'), grid = el('div', undefined, 'form-grid'), paste = el('div', undefined, 'upstream-paste');
+  const form = el('form'), grid = el('div', undefined, 'form-grid'), paste = el('div', undefined, 'upstream-paste'), preview = el('div');
   const link = field(paste, 'link', translate('粘贴 socks5:// 或 ss:// 链接（自动填写下面各项）'), '', 'text', false); link.autocomplete = 'off';
-  const fields = upstreamFields(grid, copy ? { ...copy, name: freeName(copy.name, new Set(pool.map(node => node.name))) } : item);
-  paste.append(button(translate('填入'), () => { if (!link.value.trim()) return; fields.fill(parseUpstreamLink(link.value)); link.value = ''; }));
+  const fields = upstreamFields(grid, copy ? { ...copy, name: freeName(copy.name, new Set(pool.map(node => node.name))) } : item, undefined, !item);
+  const categories = field(grid, 'categories', translate('分类（可选，多个用逗号分隔，只在面板中显示）'), (item || copy)?.categories?.join(', ') || '', 'text', false);
+  categories.maxLength = 300; categories.autocomplete = 'off'; categories.closest('label').className = 'full-row';
   form.append(paste, grid);
   if (item && item.used_by.length + item.other_uses) form.append(el('p', msg`保存后，勾选它的 ${item.used_by.length + item.other_uses} 个订阅在客户端下次更新时使用新设置，订阅链接不变。`, 'fine'));
-  if (copy) form.append(el('p', translate('保存后作为新节点加入节点池，不在任何订阅里；需要时到「客户端订阅」里勾选它。'), 'fine'));
-  submit(form, item ? translate('保存修改') : translate('加入节点池'), async () => {
-    const proxy = fields.read();
-    if (item) await api(`/subscriptions/pool/${item.id}`, { method: 'PUT', body: proxy });
-    else await api('/subscriptions/pool', { method: 'POST', body: { nodes: [proxy] } });
-    $('#dialog').close(); notify(item ? translate('节点已更新。') : translate('节点已加入节点池。'));
-    await renderPool();
+  if (copy) form.append(el('p', msg`复制自「${copy.name}」：改个端口就能保存，也可以一次填多个端口。保存后作为新节点加入节点池，不在任何订阅里；需要时到「客户端订阅」里勾选它。`, 'fine'));
+  form.append(preview);
+  const label = item ? translate('保存修改') : translate('加入节点池'), save = submit(form, label, async data => {
+    const chosen = categoryList(data.get('categories'));
+    if (item) {
+      const proxy = fields.read(), changed = chosen.join('\n') !== (item.categories || []).join('\n');
+      await api(`/subscriptions/pool/${item.id}`, { method: 'PUT', body: changed ? { ...proxy, categories: chosen } : proxy });
+      $('#dialog').close(); notify(translate('节点已更新。'));
+      await renderPool();
+      return;
+    }
+    const ports = fields.ports(), proxy = fields.read(ports[0]);
+    await adder.stage(ports.map(port => ({ ...proxy, port, name: ports.length > 1 ? `${proxy.name} (${port})` : proxy.name })), chosen);
   });
+  const adder = poolAdder(pool, preview, save, label);
+  grid.addEventListener('input', adder.reset); grid.addEventListener('change', adder.reset);
+  paste.append(button(translate('填入'), () => { if (!link.value.trim()) return; fields.fill(parseUpstreamLink(link.value)); link.value = ''; adder.reset(); }));
   modal(item ? msg`编辑节点 · ${item.name}` : copy ? msg`复制节点 · ${copy.name}` : translate('添加节点到节点池'), form);
+  // A copy usually differs in its port alone.
+  if (copy) { fields.port.focus(); fields.port.select(); }
 }
 // `name`, or the first of `name 2`, `name 3` and so on that is not `taken`.
 function freeName(name, taken) {
@@ -3692,27 +3938,75 @@ function freeName(name, taken) {
   for (let n = 2; taken.has(free); n++) free = `${name} ${n}`;
   return free;
 }
-// Many share links at once. Every line must parse, and the server takes all
-// of them or none; a name the pool already has gets a number.
+// Two proxies are the same when clients would dial them the same way.
+function proxyIdentity(node) { return [node.type, String(node.server).toLowerCase(), node.port, node.method || '', node.username || '', node.password || ''].join('\n'); }
+// Adds proxies to the actor's pool from a form. One new proxy goes in at
+// once; several, or one that had to be renamed or that the pool already
+// keeps, are listed in `box` first, and sending the form again unchanged
+// adds the ticked ones. A name the pool or an earlier proxy has gets a
+// number. A proxy the actor already keeps, or one listed twice, starts
+// unticked: the same proxy is kept twice only on purpose, such as to reach
+// one exit through two fronts. `reset` drops the list once the form changes.
+function poolAdder(pool, box, save, label) {
+  let shown = null;
+  const reset = () => { if (!shown) return; shown = null; box.replaceChildren(); box.className = ''; save.textContent = label; };
+  async function add(nodes, categories) {
+    await api('/subscriptions/pool', { method: 'POST', body: { nodes, ...(categories.length ? { categories } : {}) } });
+    $('#dialog').close(); notify(nodes.length > 1 ? msg`已把 ${nodes.length} 个节点加入节点池。` : translate('节点已加入节点池。'));
+    await renderPool();
+  }
+  async function stage(nodes, categories) {
+    const taken = new Set(pool.map(node => node.name)), kept = new Map(pool.filter(node => node.owner_id === state.actor.id).map(node => [proxyIdentity(node), node.name]));
+    const rows = nodes.map(node => {
+      const name = freeName(node.name, taken), identity = proxyIdentity(node), twin = kept.get(identity);
+      taken.add(name); if (!twin) kept.set(identity, name);
+      return { node: { ...node, name }, renamed: name === node.name ? null : node.name, twin };
+    });
+    // Names are counted in bytes; a port or number added can make one too long.
+    const long = rows.find(row => new TextEncoder().encode(row.node.name).length > 64);
+    if (long) throw new Error(msg`节点名称「${long.node.name}」太长：最多 64 字节（约 21 个汉字），请缩短后再试`);
+    const key = JSON.stringify([rows.map(row => row.node), categories]);
+    if (shown?.key === key) {
+      const chosen = shown.rows.filter(row => row.check.checked).map(row => row.node);
+      if (!chosen.length) throw new Error(translate('没有勾选要添加的节点'));
+      return add(chosen, categories);
+    }
+    if (!shown && rows.length === 1 && !rows[0].renamed && !rows[0].twin) return add([rows[0].node], categories);
+    shown = { key, rows };
+    const list = el('div');
+    for (const [index, row] of rows.entries()) {
+      const line = el('label', undefined, 'inline-check pool-preview-row'), check = el('input'), text = el('div');
+      check.type = 'checkbox'; check.name = `add-${index}`; check.checked = !row.twin; row.check = check;
+      text.append(el('strong', row.node.name), el('div', `${proxyKind(row.node)} · ${proxyAddress(row.node)}`, 'subline mono'));
+      if (row.twin) text.append(el('div', msg`与「${row.twin}」完全相同，默认不添加；只在要经不同的前置连接同一出口时勾选`, 'subline warning'));
+      if (row.renamed) text.append(el('div', msg`名称「${row.renamed}」已被使用，改为「${row.node.name}」`, 'subline'));
+      line.append(check, text); list.append(line);
+    }
+    box.className = 'pool-preview';
+    box.replaceChildren(el('h3', msg`确认要添加的 ${rows.length} 个节点`), el('p', translate('只添加勾选的节点。改动上面的内容后会重新列出。'), 'fine'), list);
+    save.textContent = translate('确认添加勾选的节点');
+  }
+  return { stage, reset };
+}
+// Many share links at once, listed before they are added. Every line must
+// parse, and the server takes all ticked proxies or none.
 function importPoolNodes(pool) {
-  const form = el('form');
-  textarea(form, 'links', translate('每行一个 ss:// 或 socks5:// 链接'), '', true);
-  form.append(el('p', translate('链接里 # 后面的文字作为节点名称，没有时用“SS 地址”或“SOCKS5 地址”；与节点池里已有的名称重复时自动加编号。有一行无法识别时整批都不导入。导入后可以逐个编辑、设置到期日。'), 'fine'));
-  submit(form, translate('导入到节点池'), async data => {
-    const taken = new Set(pool.map(node => node.name)), nodes = [], errors = [];
+  const form = el('form'), preview = el('div');
+  const links = textarea(form, 'links', translate('每行一个 ss:// 或 socks5:// 链接'), '', true);
+  const categories = field(form, 'categories', translate('分类（可选，多个用逗号分隔，只在面板中显示）'), '', 'text', false); categories.maxLength = 300; categories.autocomplete = 'off';
+  form.append(el('p', translate('链接里 # 后面的文字作为节点名称，没有时用“SS 地址”或“SOCKS5 地址”；与节点池里已有的名称重复时自动加编号。添加前会列出全部节点，与你节点池里已有节点完全相同的默认不勾选。有一行无法识别时整批都不导入。导入后可以逐个编辑、设置到期日。'), 'fine'), preview);
+  const label = translate('导入到节点池'), save = submit(form, label, async data => {
+    const nodes = [], errors = [];
     String(data.get('links') || '').split('\n').forEach((line, index) => {
       if (!line.trim()) return;
-      try {
-        const proxy = parseUpstreamLink(line), name = freeName(proxy.name, taken);
-        taken.add(name); nodes.push({ ...proxy, name });
-      } catch (error) { errors.push(msg`第 ${index + 1} 行：${error.message}`); }
+      try { nodes.push(parseUpstreamLink(line)); } catch (error) { errors.push(msg`第 ${index + 1} 行：${error.message}`); }
     });
     if (errors.length) throw new Error(errors.join('；'));
     if (!nodes.length) throw new Error(translate('没有可导入的链接'));
-    await api('/subscriptions/pool', { method: 'POST', body: { nodes } });
-    $('#dialog').close(); notify(msg`已导入 ${nodes.length} 个节点。`);
-    await renderPool();
+    await adder.stage(nodes, categoryList(data.get('categories')));
   });
+  const adder = poolAdder(pool, preview, save, label);
+  for (const input of [links, categories]) input.addEventListener('input', adder.reset);
   modal(translate('批量导入节点'), form);
 }
 // A proxy still picked is taken out of those subscriptions only after a
