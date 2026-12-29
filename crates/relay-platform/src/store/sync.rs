@@ -305,7 +305,17 @@ fn apply_sync(
     let now = now_ms();
     // Report::of retained this live capability. Older panels parse stats_json strictly.
     let ssh_supported = request.stats.ssh_inbound.take().is_some();
-    let path_supported = request.stats.path_routing_v1.take().is_some();
+    let paths = request.stats.path_routing_v1.take();
+    let path_supported = paths.is_some();
+    let link_test = paths.is_some_and(|p| p.link_test);
+    // Old controllers strictly decode results inside stats_json. Keep the
+    // extended report only for the job, not the persisted node snapshot.
+    let speed_report = request.stats.speed_test.clone();
+    if let Some(report) = &mut request.stats.speed_test {
+        for result in report.tasks.iter_mut().flat_map(|t| &mut t.results) {
+            result.udp_received = None;
+        }
+    }
     let quiet = |stats: &EngineStats| stats.business_idle() && stats.active_probes == 0;
     let stored_seen = if stored_applied != request.applied_revision
         || stored_error != request.apply_error
@@ -332,7 +342,7 @@ fn apply_sync(
     )?;
     // A segment that ended moves its test on: wake the next segment's agents.
     let speed_tests_changed =
-        super::speed_tests::observe(tx, speed_tests, node, request.stats.speed_test.as_ref())?;
+        super::speed_tests::observe(tx, speed_tests, node, speed_report.as_ref())?;
     let desired: u64 = tx.query_row(
         "SELECT desired_revision FROM nodes WHERE id=?1",
         [node],
@@ -381,7 +391,7 @@ fn apply_sync(
             reverse_tunnels: Some(super::reverse_tunnels::desired(tx, node)?),
             rate_limits: true,
             speed_test: true,
-            speed_test_tasks: super::speed_tests::desired(tx, node)?,
+            speed_test_tasks: super::speed_tests::desired(tx, node, link_test)?,
             live_connections: true,
             // Filled in after the commit, from memory.
             live_connection_requests: vec![],

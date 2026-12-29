@@ -111,6 +111,8 @@ pub struct Sample {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
     #[serde(default)]
+    pub link_test: bool,
+    #[serde(default)]
     pub lock_supported: bool,
     pub public_key: Vec<u8>,
     pub entries: std::collections::BTreeMap<String, Status>,

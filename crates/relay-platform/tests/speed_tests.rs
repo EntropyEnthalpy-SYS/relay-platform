@@ -133,6 +133,19 @@ fn only_agents_that_report_support_get_tasks_and_tests_needing_others_are_refuse
     };
     assert!(support(&new.id) && !support(&old.id) && !support(&fresh.id));
 
+    let mut link = server_input(Mode::Server, &new.id, Some(&old.id));
+    link.link_test = true;
+    link.direction = relay_platform::speed_test::Directions::Upload;
+    link.streams = 1;
+    link.duration_secs = None;
+    link.bytes = Some(4_000_001);
+    assert_eq!(status(db.start_speed_test(&admin, link.clone())).0, 400);
+    link.bytes = Some(4_000_000);
+    assert_eq!(status(db.start_speed_test(&admin, link.clone())).0, 409);
+    link.mode = Mode::Cloudflare;
+    link.peer_node_id = None;
+    assert_eq!(status(db.start_speed_test(&admin, link)).0, 400);
+
     // Old agents and servers that never connected are named with the reason.
     let (code, message) =
         status(db.start_speed_test(&admin, server_input(Mode::Server, &new.id, Some(&old.id))));

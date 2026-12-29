@@ -60,7 +60,11 @@ pub(in crate::store) fn protect(
     Ok(())
 }
 
-fn report(conn: &Connection, live: &Telemetry, node: &str) -> Result<Option<Report>> {
+pub(in crate::store) fn report(
+    conn: &Connection,
+    live: &Telemetry,
+    node: &str,
+) -> Result<Option<Report>> {
     let last: Option<Option<i64>> = conn
         .query_row(
             "SELECT last_seen_ms FROM nodes WHERE id=?1 AND token_hash IS NOT NULL",
@@ -240,6 +244,26 @@ impl Store {
         tx.commit()?;
         self.2.config.notify_waiters();
         Ok(())
+    }
+
+    pub fn path_history(
+        &self,
+        actor: &Actor,
+        id: &str,
+        entry: &str,
+        path: &str,
+    ) -> Result<serde_json::Value> {
+        let record = lookup(&self.0.lock().unwrap(), actor, id, entry)?;
+        if !record
+            .path_routing
+            .unwrap()
+            .paths
+            .iter()
+            .any(|p| p.id == path)
+        {
+            return reject(404, "whole path not found");
+        }
+        self.4.route_history(&record.entry_node_id, entry, path)
     }
 
     pub fn path_status(&self, actor: &Actor, id: &str, entry: &str) -> Result<Option<Status>> {

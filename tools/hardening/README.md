@@ -22,6 +22,17 @@ unshare -Urn sh -ec 'ip link set lo up; python3 tools/hardening/inc1a-probe.py -
 
 `upgrade.py` uses the same local URL for baseline, upgrade and rollback to compare Surge headers too. It checks every byte of 15 responses after upgrading 0.154.0 and after each rollback. It reports differences on upgrade from 0.151.0, which predates routing templates and subscription DNS. `mutations.sh` uses temporary copies, requires the named Q6 tests to fail, and prints the location of the logs. The address probe runs with no external interfaces, uses a private mount namespace for DNS and removes its temporary working directory. Check `summary.json` for the split between refusals with and without a record, and `results.jsonl` for the individual observations. Do not publish process logs.
 
+## Migration and link monitoring
+
+Use a build with the current web assets, GnuPG and tar. The migration test uses disposable keyrings, databases and a local subscription hostname. The second command creates a private bridge and six Agent namespaces. The monitoring mode does not launch the old binary. Allow about 90 seconds for the first history flush and restart.
+
+```sh
+unshare -Urn sh -ec 'ip link set lo up; cargo test --locked --test subscriptions encrypted_backup'
+unshare -Urnm python3 tools/hardening/path-routing.py "$PWD/target/release/relay" "$OLD154" --monitoring
+```
+
+Check the measured upload against 8 Mbit/s, and the count of unique UDP packets received out of 100 against 25% random loss. The test stops every Agent before restarting the controller, so new reports cannot repopulate the historical readings.
+
 ## WireGuard exit prototype
 
 `scripts/verify.sh` also runs `sh tools/hardening/check-smoltcp.sh` to reconstruct the [local smoltcp source](../../third_party/smoltcp/README.md) from the pinned crate and compare every file. The `wireguard_egress` tests cover TCP reassembly across resizing and the peak allocation budget, including the temporary overlap of both buffers.

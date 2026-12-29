@@ -454,6 +454,10 @@ pub fn router(state: AppState) -> Router {
             get(path_status).put(lock_path).delete(stop_paths),
         )
         .route(
+            "/api/v1/chains/{id}/uses/{entry}/paths/{path}/history",
+            get(path_history),
+        )
+        .route(
             "/api/v1/chains/{id}/uses/{entry}/refresh/plan",
             post(plan_chain_refresh),
         )
@@ -1742,6 +1746,18 @@ async fn path_status(
 ) -> ApiResult<Option<crate::chain::paths::Status>> {
     Ok(Json(
         database(state.store, move |db| db.path_status(&actor, &id, &entry)).await?,
+    ))
+}
+async fn path_history(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Path((id, entry, path)): Path<(String, String, String)>,
+) -> ApiResult<serde_json::Value> {
+    Ok(Json(
+        database(state.store, move |db| {
+            db.path_history(&actor, &id, &entry, &path)
+        })
+        .await?,
     ))
 }
 async fn lock_path(

@@ -260,6 +260,9 @@ impl Telemetry {
             probed_targets: stats.target_health.len() as u32,
         };
         if self.1.get().is_some() {
+            if let Some(report) = &stats.path_routing_v1 {
+                pending.paths.record(node, at_ms, report);
+            }
             let at = crate::history::bucket(at_ms);
             // Counters restart from zero with the agent. Without an earlier
             // report since this controller started, the change is unknown.
@@ -409,6 +412,20 @@ impl Telemetry {
         history.write(&pending, now_ms())
     }
 
+    pub(crate) fn route_history(
+        &self,
+        node: &str,
+        entry: &str,
+        path: &str,
+    ) -> anyhow::Result<serde_json::Value> {
+        let Some(history) = self.1.get() else {
+            return Ok(serde_json::Value::Null);
+        };
+        let (windows, changes) =
+            history.route(node, entry, path, now_ms() - crate::history::RETAIN_MS)?;
+        Ok(serde_json::json!({"windows":windows,"changes":changes}))
+    }
+
     /// Stored and pending buckets of `nodes` from `since_ms` on, or `None`
     /// when history is not enabled.
     pub fn history(&self, nodes: &[String], since_ms: i64) -> anyhow::Result<Option<Buckets>> {
@@ -419,6 +436,7 @@ impl Telemetry {
         let inner = self.0.lock().unwrap();
         let wanted = |id: &String, at: i64| at >= since_ms && nodes.contains(id);
         buckets.merge(Buckets {
+            paths: Default::default(),
             nodes: inner
                 .pending
                 .nodes
@@ -661,6 +679,63 @@ mod tests {
             connections,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn distinct_path_reports_survive_flush_and_restart() {
+        use crate::chain::paths::{Change, Report, Sample, Status};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("history.sqlite");
+        let at = crate::history::bucket(now_ms()) - crate::history::BUCKET_MS;
+        let t = Telemetry::default();
+        t.enable_history(&path).unwrap();
+        for (offset, total, hop) in [(1, 30, 7), (1, 30, 7), (2, 22, 12), (3, 0, 0), (4, 90, 21)] {
+            let status = Status {
+                sampled_ms: at + offset,
+                samples: [(
+                    "route".into(),
+                    (total > 0).then_some(Sample {
+                        total_us: total,
+                        hops_us: vec![hop],
+                    }),
+                )]
+                .into(),
+                changes: [Change {
+                    at,
+                    reason: "healthy".into(),
+                    active: Some("route".into()),
+                }]
+                .into(),
+                ..Default::default()
+            };
+            let stats = EngineStats {
+                path_routing_v1: Some(Report {
+                    link_test: false,
+                    lock_supported: false,
+                    public_key: vec![],
+                    entries: [("rule".into(), status)].into(),
+                }),
+                ..Default::default()
+            };
+            t.record_at(at + offset, "node", 1, None, &stats);
+            t.flush_history().unwrap();
+        }
+        drop(t);
+        let again = Telemetry::default();
+        again.enable_history(&path).unwrap();
+        let data = again.route_history("node", "rule", "route").unwrap();
+        let w = &data["windows"][0];
+        assert_eq!(w["attempts"], 4);
+        assert_eq!(w["successes"], 3);
+        assert_eq!(w["sums"], serde_json::json!([142, 40]));
+        assert_eq!(w["differences"], serde_json::json!([8, 5]));
+        assert_eq!(w["pairs"], 1);
+        assert_eq!(w["first_failure"], at + 3);
+        assert_eq!(data["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            again.route_history("other", "rule", "route").unwrap()["windows"],
+            serde_json::json!([])
+        );
     }
 
     #[test]
