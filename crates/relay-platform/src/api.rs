@@ -451,7 +451,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/chains/{id}/apply", post(apply_chain))
         .route(
             "/api/v1/chains/{id}/uses/{entry}/paths",
-            get(path_status).delete(stop_paths),
+            get(path_status).put(lock_path).delete(stop_paths),
         )
         .route(
             "/api/v1/chains/{id}/uses/{entry}/refresh/plan",
@@ -755,6 +755,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/audit", get(audit))
         .route("/api/v1/recovery", get(recovery_status))
+        .route(
+            "/api/v1/recovery/backups",
+            get(backup_status).put(schedule_backup).post(backup_now),
+        )
         .route("/api/v1/recovery/budgets", get(budget_recovery))
         .route(
             "/api/v1/recovery/budgets/runs/{node}/write-off",
@@ -1738,6 +1742,18 @@ async fn path_status(
     Ok(Json(
         database(state.store, move |db| db.path_status(&actor, &id, &entry)).await?,
     ))
+}
+async fn lock_path(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Path((id, entry)): Path<(String, String)>,
+    Json(path): Json<String>,
+) -> ApiResult<()> {
+    database(state.store, move |db| {
+        db.lock_path(&actor, &id, &entry, path)
+    })
+    .await?;
+    Ok(Json(()))
 }
 async fn stop_paths(
     State(state): State<AppState>,
@@ -5544,6 +5560,33 @@ async fn capabilities() -> Json<serde_json::Value> {
     }))
 }
 
+async fn backup_status(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+) -> ApiResult<serde_json::Value> {
+    Ok(Json(
+        database(state.store, move |db| db.backup_settings(&actor, None)).await?,
+    ))
+}
+async fn schedule_backup(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Json(schedule): Json<crate::store::backups::Schedule>,
+) -> ApiResult<serde_json::Value> {
+    Ok(Json(
+        database(state.store, move |db| {
+            db.backup_settings(&actor, Some(schedule))
+        })
+        .await?,
+    ))
+}
+async fn backup_now(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+) -> ApiResult<()> {
+    database(state.store, move |db| db.backup_now(&actor)).await?;
+    Ok(Json(()))
+}
 async fn recovery_status(
     State(state): State<AppState>,
     axum::Extension(actor): axum::Extension<Actor>,

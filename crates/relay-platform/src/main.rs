@@ -1149,6 +1149,10 @@ async fn main() -> Result<()> {
             }
             let listener = tokio::net::TcpListener::bind(listen).await?;
             tracing::info!(address=%listener.local_addr()?,"controller listening");
+            tokio::spawn(relay_platform::store::backups::run(
+                store.clone(),
+                stop.clone(),
+            ));
             tokio::spawn(relay_platform::alerts::run(
                 store.clone(),
                 Duration::from_secs(2),

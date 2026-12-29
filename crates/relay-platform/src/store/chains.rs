@@ -440,7 +440,69 @@ fn build(conn: &Connection, actor: &Actor, chain: &Chain, input: &BuildInput) ->
             .collect(),
     };
     let mut allocation = endpoint_allocation::allocate(conn, actor, &request, MAX_SERVERS)?;
-    if let Some(port) = input.entry_port {
+    let conversion = input
+        .path_routing
+        .as_ref()
+        .and_then(|p| p.convert_rule_id.as_deref());
+    if let Some(id) = conversion {
+        let config = &allocation.configs[0];
+        let Some(old) = config.rules.iter().find(|r| r.id == id) else {
+            return reject(409, "source forwarding not found");
+        };
+        // Compare against a plain rule, so future protocol and policy fields
+        // are rejected by default. Never turn a restricted destination into a relay.
+        let plain: Rule = serde_json::from_value(serde_json::json!({
+            "id": id, "tenant_id": chain.tenant_id, "owner_id": actor.id,
+            "name": name, "listen": old.listen, "advertise": old.advertise,
+            "meter_epoch": old.meter_epoch, "enabled": false, "protocol": "tcp",
+            "targets": [{"address": input.target, "weight": 1}],
+            "connect_timeout_ms": old.connect_timeout_ms, "idle_timeout_secs": old.idle_timeout_secs,
+            "max_connections": old.max_connections, "udp_max_sessions": old.udp_max_sessions
+        }))?;
+        if old != &plain
+            || id.starts_with("fed-")
+            || input.owner_id.is_some()
+            || input.entry_port.is_some()
+            || input
+                .path_routing
+                .as_ref()
+                .is_some_and(|r| !r.skip_edges.is_empty())
+            || firewall_sets::binding(conn, &input.entry_node_id)? != Default::default()
+            || load::<ChainUse>(conn, USE)?.iter().any(|(entry, record)| {
+                entry == id || record.layers.iter().flatten().any(|h| h.rule_id == id)
+            })
+            || load::<crate::shared_rule::SharedRule>(conn, "shared_rule:")?
+                .iter()
+                .any(|(_, r)| r.members.iter().any(|m| m.rule_id == id))
+            || topology::all_configs(conn)?
+                .values()
+                .flat_map(|c| &c.rules)
+                .flat_map(|r| &r.targets)
+                .any(|t| t.via.as_ref().is_some_and(|v| v.rule_id == id))
+        {
+            return reject(
+                409,
+                "conversion requires your stopped, standalone, unrestricted TCP forwarding",
+            );
+        }
+        let endpoint = &mut allocation.endpoints[0];
+        endpoint.listen = Some(old.listen);
+        endpoint.advertise = old.advertise.clone().or_else(|| {
+            endpoint.defaults.as_ref().map(|d| {
+                d.endpoint(
+                    if (d.port_start..=d.port_end).contains(&old.listen.port()) {
+                        d.public_port(old.listen.port())
+                    } else {
+                        old.listen.port()
+                    },
+                )
+            })
+        });
+        if endpoint.advertise.is_none() {
+            return reject(409, "set the entry forwarding address first");
+        }
+        endpoint.error = None;
+    } else if let Some(port) = input.entry_port {
         // The chosen port is a manual endpoint on the entry's own address.
         let Some(defaults) = allocation.endpoints[0].defaults.clone() else {
             return reject(
@@ -488,7 +550,9 @@ fn build(conn: &Connection, actor: &Actor, chain: &Chain, input: &BuildInput) ->
     }
 
     let owner = input.owner_id.clone().unwrap_or_else(|| actor.id.clone());
-    let entry_rule_id = Uuid::new_v4().to_string();
+    let entry_rule_id = conversion
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
     let ids: Vec<Vec<String>> = layers
         .iter()
         .map(|members| members.iter().map(|_| Uuid::new_v4().to_string()).collect())
@@ -560,7 +624,16 @@ fn build(conn: &Connection, actor: &Actor, chain: &Chain, input: &BuildInput) ->
         }
         let rule: Rule = serde_json::from_value(rule)?;
         let mut rules = config.rules.clone();
-        rules.push(rule);
+        if layer == 0 && conversion.is_some() {
+            let source = rules
+                .iter_mut()
+                .find(|r| r.id == rule_id)
+                .context("missing conversion source")?;
+            source.enabled = true;
+            source.targets = rule.targets;
+        } else {
+            rules.push(rule);
+        }
         updates.push(ConfigUpdate {
             node_id: config.node_id.clone(),
             expected_revision: config.revision,

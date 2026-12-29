@@ -221,6 +221,156 @@ async fn subscription_records_and_hashed_tokens_survive_a_reopen() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn encrypted_backup_restores_original_subscription() {
+    use relay_platform::store::backups::Schedule;
+    use std::{fs, process::Command};
+    // Isolate the service environment, including the disposable keyring.
+    if std::env::var_os("RELAY_TEST_BACKUP_CHILD").is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "encrypted_backup_restores_original_subscription",
+                "--nocapture",
+            ])
+            .env("RELAY_TEST_BACKUP_CHILD", "1")
+            .env("GNUPGHOME", root.path())
+            .env("RELAY_BACKUP_DIR", root.path().join("remote"))
+            .env("RELAY_BACKUP_PUBLIC_KEY", root.path().join("recipient.gpg"))
+            .current_dir(root.path())
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    }
+    let db = Store::open(std::path::Path::new("./original.db")).unwrap();
+    db.enable_recovery_log(std::path::Path::new("./source.log"))
+        .unwrap();
+    db.set_kind("controller").unwrap();
+    let admin = db.bootstrap(PASSWORD).unwrap();
+    let (node, enrollment) = db.create_node(&admin, "default", "edge").unwrap();
+    db.enroll(&node.id, &enrollment, &relay_platform::store::secret())
+        .unwrap();
+    db.set_config(&admin, &node.id, 0, vec![ss_rule()]).unwrap();
+    let (_, token) = db
+        .create_subscription(
+            &admin,
+            None,
+            settings("persisted", subscription::Format::Shadowrocket),
+            7,
+        )
+        .unwrap();
+    let url = format!("http://subscriber.example.invalid/sub/{token}");
+    let download = async |store: Store| {
+        let (addr, stop) = serve(store).await;
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("subscriber.example.invalid", addr)
+            .build()
+            .unwrap()
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| e.without_url())
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let text = response.text().await.unwrap();
+        stop.cancel();
+        text
+    };
+    let original = download(db.clone()).await;
+    assert!(original.contains("ss://"));
+    let viewer = db
+        .create_user(&admin, "default", "reader", PASSWORD, Role::Viewer)
+        .unwrap();
+    assert!(db.backup_settings(&viewer, None).is_err());
+    assert!(db.backup_settings(&admin, None).unwrap()["minute_utc"].is_null());
+    db.backup_now(&admin).unwrap();
+    assert_eq!(
+        db.backup_settings(&admin, None).unwrap()["result"]["error"],
+        "mount"
+    );
+    fs::create_dir("remote").unwrap();
+    fs::write("remote/.relay-backup", []).unwrap();
+    let gpg = |args: &[&str]| {
+        assert!(
+            Command::new("gpg")
+                .args(["--batch", "--no-options"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    gpg(&[
+        "--pinentry-mode",
+        "loopback",
+        "--passphrase",
+        "",
+        "--quick-generate-key",
+        "restore@example.invalid",
+        "rsa2048",
+        "encr",
+        "1d",
+    ]);
+    gpg(&["-o", "recipient.gpg", "--export"]);
+    db.backup_settings(
+        &admin,
+        Some(Schedule {
+            minute_utc: Some(0),
+        }),
+    )
+    .unwrap();
+    let stop = CancellationToken::new();
+    let job = tokio::spawn(relay_platform::store::backups::run(
+        db.clone(),
+        stop.clone(),
+    ));
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let view = db.backup_settings(&admin, None).unwrap();
+            if !view["running"].as_bool().unwrap() && view["result"]["scheduled_day"].is_number() {
+                break view["result"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    stop.cancel();
+    job.await.unwrap();
+    drop(db);
+    assert!(result["error"].is_null(), "{result}");
+    let file = format!("remote/{}", result["file"].as_str().unwrap());
+    assert_eq!(fs::read_dir("remote").unwrap().count(), 2);
+    gpg(&["--output", "restore.tar", "--decrypt", &file]);
+    fs::create_dir("unpacked").unwrap();
+    assert!(
+        Command::new("tar")
+            .args(["-xf", "restore.tar", "-C", "unpacked"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    relay_platform::journal::restore_controller(
+        "unpacked/controller.sqlite".as_ref(),
+        "unpacked/recovery.log".as_ref(),
+        "restored".as_ref(),
+    )
+    .unwrap();
+    let db = Store::open("restored/controller.sqlite".as_ref()).unwrap();
+    db.enable_recovery_log("restored/recovery.log".as_ref())
+        .unwrap();
+    let (_, admin) = db.login("admin", PASSWORD).unwrap();
+    assert_eq!(db.login("reader", PASSWORD).unwrap().1.id, viewer.id);
+    assert_eq!(db.nodes(&admin).unwrap()[0].id, node.id);
+    assert!(download(db).await == original);
+}
+
 async fn serve(store: Store) -> (SocketAddr, CancellationToken) {
     serve_state(AppState::new(store).with_trusted_proxies(vec!["127.0.0.1".parse().unwrap()])).await
 }

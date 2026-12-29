@@ -77,7 +77,11 @@ impl Selector {
 
     /// Check freshness even when the probe loop has stopped making progress.
     pub fn selected(&self, now: Instant) -> Option<usize> {
-        self.active.filter(|&i| {
+        self.route(now, None)
+    }
+
+    pub fn route(&self, now: Instant, locked: Option<usize>) -> Option<usize> {
+        locked.or(self.active).filter(|&i| {
             let score = &self.scores[i];
             !score.down
                 && score

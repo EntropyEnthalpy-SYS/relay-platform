@@ -494,6 +494,16 @@ impl LoggedConnection {
         self.journal = Some(Mutex::new(Journal::open(&self.conn, path)?));
         Ok(())
     }
+    pub fn backup_source(&self) -> Result<(File, JournalHead)> {
+        let journal = self
+            .journal
+            .as_ref()
+            .context("recovery log disabled")?
+            .lock()
+            .unwrap();
+        ensure!(!journal.poisoned, "recovery log unhealthy");
+        Ok((File::open(&journal.path)?, journal.head.clone()))
+    }
     pub fn status(&self) -> Result<JournalStatus> {
         if let Some(journal) = &self.journal {
             let j = journal.lock().unwrap();

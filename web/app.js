@@ -6,7 +6,7 @@ import { wireguardExitKey } from '/assets/workflows.js';
 import { serviceKind, splitEndpoint, clientEndpoint, applicationState, buildForwardingPath, shadowsocksPath, shadowsocksClientProfile, forwardingDiagram, forwardingPathDiagram, forwardingPathRoots } from '/assets/workflows.js';
 const $ = (s, root = document) => root.querySelector(s);
 const state = { token: sessionStorage.getItem('relay-session'), actor: null, view: 'overview', overviewFilter: '', nodes: [], usage: [], nodeFilter: {}, selectedNodes: new Set(), selectedNode: null, dnsZone: null, config: null, features: {}, busy: false };
-const titles = localize({ overview: '运行总览', nodes: '节点管理', rules: '转发规则 · 按服务器', topology: '转发规则', health: '目标健康', usage: '流量账本', subscriptions: '客户端订阅', pool: '节点池', routing: '分流模板', dns: 'DNS 管理', wireguard: 'WireGuard 组网', exits: '互联网出口', federation: '跨面板共享', announcements: '公告', commerce: '钱包与订单', tickets: '工单', templates: '规则模板', firewall: '防火墙规则集', budgets: '共享额度', users: '用户与权限', account: '账户安全', logs: '实时日志', diagnostics: '诊断报告', audit: '操作审计', alerts: '告警通知', recovery: '恢复保护', features: '可选功能', capabilities: '功能进度', guide: '使用指南' });
+const titles = localize({ links: '智能链路管理中心', overview: '运行总览', nodes: '节点管理', rules: '转发规则 · 按服务器', topology: '转发规则', health: '目标健康', usage: '流量账本', subscriptions: '客户端订阅', pool: '节点池', routing: '分流模板', dns: 'DNS 管理', wireguard: 'WireGuard 组网', exits: '互联网出口', federation: '跨面板共享', announcements: '公告', commerce: '钱包与订单', tickets: '工单', templates: '规则模板', firewall: '防火墙规则集', budgets: '共享额度', users: '用户与权限', account: '账户安全', logs: '实时日志', diagnostics: '诊断报告', audit: '操作审计', alerts: '告警通知', recovery: '恢复保护', features: '可选功能', capabilities: '功能进度', guide: '使用指南' });
 const roleNames = localize({ system_admin: '系统管理员', tenant_admin: '租户管理员', viewer: '只读用户' });
 const canWrite = () => state.actor?.role !== 'viewer';
 const scopeNames = localize({ read: '读取全部可见数据', 'nodes:write': '节点与配置写入', 'budgets:write': '共享额度写入', 'users:write': '用户与租户写入' });
@@ -81,7 +81,7 @@ setupLanguageSwitcher(() => {
   refresh().catch(error => notify(error.message, true));
 });
 const consoleUI = createConsoleUI({ navigate, getActor: () => state.actor, getView: () => state.view, el, button, modal, titles });
-function loggedOut() { consoleUI.reset(); state.view = 'overview'; state.token = null; state.actor = null; applyOverviewLayout(); state.nodes = []; state.nodeFilter = {}; state.selectedNodes.clear(); sessionStorage.removeItem('relay-session'); resetSecondFactor(); $('#application').classList.add('hidden'); $('#login-screen').classList.remove('hidden'); $('#dialog').close(); state.config = null; state.selectedNode = null; $('#content').replaceChildren(); $('#identity').textContent = ''; $('#status-pill').textContent = ''; document.title = translate('Relay · 独立转发平台'); window.scrollTo({ top: 0 }); $('#login-form [name=username]').focus(); }
+function loggedOut() { state.linkId = null; state.conversionChoices = null; consoleUI.reset(); state.view = 'overview'; state.token = null; state.actor = null; applyOverviewLayout(); state.nodes = []; state.nodeFilter = {}; state.selectedNodes.clear(); sessionStorage.removeItem('relay-session'); resetSecondFactor(); $('#application').classList.add('hidden'); $('#login-screen').classList.remove('hidden'); $('#dialog').close(); state.config = null; state.selectedNode = null; $('#content').replaceChildren(); $('#identity').textContent = ''; $('#status-pill').textContent = ''; document.title = translate('Relay · 独立转发平台'); window.scrollTo({ top: 0 }); $('#login-form [name=username]').focus(); }
 // Editing and details open as a sheet on the right; short confirmations stay centered.
 function modal(title, content, variant = 'sheet') { const dialog = $('#dialog'); $('#dialog-title').textContent = title; $('#dialog-body').replaceChildren(content); dialog.className = variant; if (!dialog.open) dialog.showModal(); dialog.scrollTop = 0; }
 function showIdentity() { const { username, role } = state.actor; $('#identity-name').textContent = username; $('#identity-role').textContent = roleNames[role]; $('#identity-avatar').textContent = username.slice(0, 1).toUpperCase(); $('.identity').title = `${username} · ${roleNames[role]}`; }
@@ -521,7 +521,7 @@ new MutationObserver(toneCards).observe($('#content'), { childList: true, subtre
 async function renderGuide() { consoleUI.renderGuide($('#content')); }
 async function refresh() {
   if (!state.actor || state.busy) return; const requestedActor = state.actor, requestedView = state.view, requestedNode = state.selectedNode, requestedHash = location.hash, requestedLanguage = getLanguage(), requestedOverviewLayout = overviewLayout; state.busy = true; $('#refresh').disabled = true;
-  try { await ({ overview: renderOverview, nodes: renderNodes, rules: renderRules, usage: renderUsage, subscriptions: renderSubscriptions, pool: renderPool, routing: renderRouting, dns: renderDns, wireguard: renderWireguard, exits: renderExits, federation: renderFederation, announcements: renderAnnouncements, commerce: renderCommerce, tickets: renderTickets, templates: renderTemplates, firewall: renderFirewall, budgets: renderBudgets, users: renderUsers, account: renderAccount, audit: renderAudit, logs: renderLogs, diagnostics: renderDiagnostics, alerts: renderAlerts, recovery: renderRecovery, features: renderFeatures, topology: renderTopology, health: renderHealth, capabilities: renderCapabilities, guide: renderGuide })[state.view](); $('#refreshed').textContent = msg`更新于 ${new Date().toLocaleTimeString(getLanguage(), { hour12: false })}`; }
+  try { await ({ links: renderLinks, overview: renderOverview, nodes: renderNodes, rules: renderRules, usage: renderUsage, subscriptions: renderSubscriptions, pool: renderPool, routing: renderRouting, dns: renderDns, wireguard: renderWireguard, exits: renderExits, federation: renderFederation, announcements: renderAnnouncements, commerce: renderCommerce, tickets: renderTickets, templates: renderTemplates, firewall: renderFirewall, budgets: renderBudgets, users: renderUsers, account: renderAccount, audit: renderAudit, logs: renderLogs, diagnostics: renderDiagnostics, alerts: renderAlerts, recovery: renderRecovery, features: renderFeatures, topology: renderTopology, health: renderHealth, capabilities: renderCapabilities, guide: renderGuide })[state.view](); $('#refreshed').textContent = msg`更新于 ${new Date().toLocaleTimeString(getLanguage(), { hour12: false })}`; }
   catch (error) { if (state.actor === requestedActor && state.actor && state.view === requestedView && location.hash === requestedHash && $('#content .loading-state')) $('#content').replaceChildren(empty(translate('页面暂时无法加载'), error.message, button(translate('重新加载'), () => { $('#notification').classList.add('hidden'); return refresh(); }, 'primary'))); throw error; }
   finally { state.busy = false; $('#refresh').disabled = false; if (state.actor && (state.actor !== requestedActor || getLanguage() !== requestedLanguage || state.view !== requestedView || location.hash !== requestedHash || (state.view === 'overview' && requestedOverviewLayout !== overviewLayout) || (['rules', 'health'].includes(requestedView) && requestedNode !== state.selectedNode))) queueMicrotask(() => refresh().catch(e => notify(e.message, true))); }
 }
@@ -5685,7 +5685,7 @@ async function renderFeatures() {
 async function renderCapabilities() { const actor = state.actor; const c = await api('/capabilities'); if (state.view !== 'capabilities' || !actor || state.actor !== actor) return; const names = { 'two-factor-login': translate('两步验证登录'), 'scoped-api-tokens': translate('带权限范围的 API 令牌'), 'node-identity-revocation-replacement': translate('节点身份撤销与替换'), 'node-credential-rotation': translate('节点凭据轮换'), announcements: translate('公告'), ddns: 'DDNS', tcp: translate('TCP 转发'), udp: translate('UDP 转发'), ipv4: 'IPv4', ipv6: 'IPv6', 'dns-targets': translate('域名目标'), 'port-ranges': translate('端口段与偏移映射'), 'outbound-binding': translate('业务出口 IP / 网卡绑定'), 'dns-ttl-cache': translate('目标 DNS TTL 缓存'), 'node-local-loop-protection': translate('节点内监听环路检查'), 'proxy-protocol-tcp-v1-v2': 'TCP PROXY v1 / v2', 'proxy-protocol-udp-v2': 'UDP PROXY v2', 'udp-destination-tracking': translate('UDP 通配监听真实目标地址'), 'weighted-round-robin': translate('加权轮询'), 'source-hash': translate('来源 IP 哈希'), 'least-connections': translate('最少连接'), 'source-cidr-acl': translate('来源网段 ACL'), 'per-rule-quota': translate('规则共享配额'), 'per-rule-bandwidth': translate('规则共享速率'), 'durable-usage': translate('持久化流量账本'), 'config-revisions': translate('版本与回滚'), 'tenant-isolation': translate('租户隔离'), 'session-revocation': translate('会话撤销'), 'tls-data-transport': translate('TLS 数据传输'), 'mutual-tls': translate('TLS 双向证书认证'), 'backup-reconciliation': translate('旧备份用量对账'), websocket: translate('WebSocket 流隧道（v1）'), 'secure-websocket': translate('WSS 与双向证书验证'), 'declared-multi-node-topology': translate('跨节点多跳引用与环路检查'), 'atomic-config-batch': translate('多节点配置预览与事务发布'), 'target-health-checks': translate('目标探测与故障恢复'), 'priority-capacity-selection': translate('优先级与目标容量选路'), 'lowest-latency-selection': translate('按探测耗时自动选择最快目标'), 'node-telemetry': translate('节点资源、吞吐与事件历史'), 'connection-history': translate('逐段真实连接与 7 天历史'), 'live-logs': translate('实时日志'), 'diagnostic-report': translate('诊断报告与问题检查'), 'connection-prewarm': translate('中转间预热连接'), 'alert-notifications': translate('告警通知（Webhook / Telegram / 企业微信 / 飞书 / 钉钉）'), 'smtp-alerts': translate('Email / SMTP 告警（TLS / STARTTLS）'), 'tenant-alerts': translate('按租户隔离通知与事件'), mptcp: 'MPTCP', 'node-execution-leases': translate('节点执行租约'), 'node-inventory-lifecycle': translate('节点资料、批量编辑与暂停到期'), 'durable-budget-run-recovery': translate('原状态额度恢复与预留诊断'), 'multipath-aggregation': translate('单连接多路径聚合（自有 v1）'), 'global-user-budgets': translate('跨节点用户总额度'), 'hierarchical-budgets': translate('租户 / 节点分层额度'), 'budget-reservation-return': translate('空闲预留归还'), 'controller-recovery-log': translate('控制器恢复日志'), 'budget-disaster-recovery': translate('预算完整灾难恢复'), 'global-rate-limits': translate('跨节点总限速'), wireguard: translate('WireGuard 组网'), 'nat-traversal': translate('NAT 穿透'), commerce: translate('套餐与交易'), tickets: translate('支持工单'), 'commerce-wallet': translate('钱包与资金流水'), 'commerce-orders': translate('订单与退款'), 'commerce-payments': translate('支付网关与回调验签'), 'commerce-coupons': translate('优惠码'), 'commerce-gifts': translate('礼品码'), 'http-connect': translate('HTTP CONNECT 入站'), 'http2-connect-managed': translate('HTTP/2 CONNECT · 计量 / ACL / 限速 / Bearer'), 'protocol-gateways': translate('受管 VLESS / Reality / Hysteria2 / TUIC / AnyTLS / Trojan / VMess'), 'protocol-client-exports': translate('sing-box / mihomo 协议订阅'), 'destination-acl': translate('目的地 ACL'), 'config-templates': translate('规则模板'), 'mptcp-diagnostics': translate('MPTCP 能力观测'), 'mptcp-rule-transport': translate('MPTCP 规则传输与连接观测'), 'nat-pmp': translate('NAT-PMP 端口映射'), 'pcp': translate('PCP 端口映射'), 'upnp': translate('UPnP 端口映射'), 'commerce-entitlements': translate('套餐权益执行'), 'client-subscriptions': translate('客户端订阅'), announcements: translate('公告'), 'dns-records': translate('DNS 托管记录与 DDNS'), 'dns-health-removal': translate('DNS 健康摘除'), 'dns-authoritative-pool': translate('独立权威 DNS 池'), 'dns-management': translate('DNS 管理'), federation: translate('跨面板共享'), 'postgresql-ha': translate('PostgreSQL 与控制面高可用') }; const deliveryNotes = localize({ 'nat-pmp': 'CLI 工具 · 需要网关支持', pcp: 'CLI 工具 · 需要网关支持', upnp: 'CLI 工具 · 需要网关支持', 'protocol-gateways': '需在节点预装协议引擎', 'tls-data-transport': '需在节点配置证书', 'mutual-tls': '需在两端配置证书', 'smtp-alerts': '需配置并验证 SMTP', 'commerce-payments': '支付不在本轮交付范围', mptcp: '额外路径需服务器授权 · 公网多线路未验收', 'dns-authoritative-pool': '53 端口需服务器授权 · 需在注册商委派 · 公网委派未验收', wireguard: '需安装 wireguard-tools 并授予服务器权限 · 真实 NAT 与公网未验收', 'nat-traversal': '需先开启 WireGuard 组网 · 对称型 NAT 无法直连 · 真实 NAT 未验收', federation: '共享方面板需能被对方用 HTTPS 访问 · 两个真实面板之间未验收' }); const grid = el('div', undefined, 'capabilities'); for (const [title, list, status, color] of [[translate('已接入开发版本'), c.available, translate('已实现'), 'green'], [translate('后续完整范围'), c.pending, translate('待完成或验收'), '']]) { const p = panel(title, translate('最终验收以源码中的完整清单和测试证据为准。')), body = el('div', undefined, 'panel-body'); for (const key of list) { const row = el('div', undefined, 'capability'); row.append(el('span', names[key] || key), badge(key === 'commerce-payments' ? translate('本轮不含') : status, key === 'commerce-payments' ? '' : color)); const switchable = { 'mptcp-rule-transport': 'mptcp', 'dns-health-removal': 'dns-health', 'commerce-entitlements': 'plan-entitlements', 'budget-disaster-recovery': 'budget-recovery', mptcp: 'mptcp-paths', 'dns-authoritative-pool': 'dns-authoritative', wireguard: 'wireguard', 'nat-traversal': 'nat-traversal', federation: 'federation' }[key]; if (switchable) row.append(badge(featureOn(switchable) ? translate('已开启') : translate('未开启'), featureOn(switchable) ? 'green' : '')); if (deliveryNotes[key]) row.append(el('span', deliveryNotes[key], 'fine')); body.append(row); } p.append(body); grid.append(p); } if (state.view === 'capabilities') $('#content').replaceChildren(grid); }
 
 // Skip while typing in the page so a re-render does not take the input away.
-setInterval(() => { const typing = $('#content').contains(document.activeElement) && document.activeElement.matches('input, select, textarea'); if (state.actor && !document.hidden && !typing && !document.querySelector('dialog[open]') && !document.body.classList.contains('nav-open') && ['overview', 'nodes', 'rules', 'usage', 'budgets', 'alerts', 'recovery', 'topology', 'health', 'logs'].includes(state.view)) refresh().catch(e => notify(e.message, true)); }, 5000);
+setInterval(() => { const typing = $('#content').contains(document.activeElement) && document.activeElement.matches('input, select, textarea'); if (state.actor && !document.hidden && !typing && !document.querySelector('dialog[open], .link-test:disabled') && !document.body.classList.contains('nav-open') && ['overview', 'nodes', 'rules', 'usage', 'budgets', 'alerts', 'recovery', 'topology', 'links', 'health', 'logs'].includes(state.view)) refresh().catch(e => notify(e.message, true)); }, 5000);
 if (state.token) { api('/session').then(user => { state.actor = user; return enter(); }).catch(e => { loggedOut(); $('#login-error').textContent = e.message; }); }
 
 const budgetScopeNames = localize({ user: '用户', tenant: '租户', node: '节点' });
@@ -5805,9 +5805,37 @@ function budgetRecoveryPanel(view) {
   p.append(body);
   return p;
 }
+function backupPanel(view) {
+  const path = '/recovery/backups', enabled = view.minute_utc != null, result = view.result;
+  const time = new Date((view.minute_utc ?? 180) * 60000).toISOString().slice(11,16);
+  const actions = el('div', undefined, 'toolbar');
+  const card = panel(translate('加密异地备份'), translate('在控制器上加密数据库、恢复日志和进度清单，只将密文写入异地目录。'),actions);
+  const body = el('div', undefined, 'panel-body');
+  body.append(badge(enabled ? msg`每日 ${time} UTC` : translate('每日备份未开启'),enabled && view.configured ? 'green' : ''));
+  if (!view.configured) body.append(el('p',translate('请先由运维配置异地挂载目录和接收方公钥。私钥留在恢复设备上。'),'workflow-callout'));
+  if (view.configured || enabled) actions.append(button(translate('每日计划'),()=>{
+    const form = el('form'), daily = checkbox(form,'daily',translate('开启每日备份'));
+    daily.parentElement.classList.add('backup-toggle');
+    daily.checked = enabled; const clock = field(form,'time',translate('每日时间（UTC）'),time,'time');
+    form.append(el('p',translate('若今天的执行时间已过且尚未执行，开启后将立即补做一次。失败后可手动重试。'),'fine'));
+    submit(form,translate('保存'), async()=>{
+      await api(path,{method:'PUT',body:{minute_utc:daily.checked ? clock.valueAsNumber / 60000 : null}});
+      $('#dialog').close(); await refresh();
+    });modal(translate('每日计划'),form);
+  }));
+  if (view.configured && !view.running) actions.append(button(translate('立即备份'),async()=>{
+    if (!await confirmAction(translate('现在加密并写入已配置的异地目录？'))) return;
+    await api(path,{method:'POST'});await refresh();
+  },'primary'));
+  const issues = localize({configuration:'未配置异地目录或公钥',mount:'未找到 .relay-backup 标记，请检查异地挂载',storage:'异地写入失败，请检查空间与写入权限',public_key:'找不到接收方公钥',workspace:'检查本机空间与目录权限',snapshot:'数据库备份失败',journal:'恢复日志不可用或复制失败',archive:'打包失败，请检查 tar 和磁盘空间',encryption:'加密失败，请检查 GPG 和公钥有效期',interrupted:'上次执行中断或未记录结果'});
+  if (view.running) body.append(el('p',translate('正在备份…')));
+  else if (result) body.append(el('p',`${timestamp(result.attempted_ms)} · ${result.error ? `${translate('失败')} · ${issues[result.error] || result.error}` : `${translate('成功')} · ${result.file}`}`,result.error ? 'workflow-callout warning' : 'workflow-callout'));
+  else body.append(el('p',translate('暂无备份记录'),'fine'));
+  card.append(body);return card;
+}
 async function renderRecovery() {
   const actor = state.actor, recovering = featureOn('budget-recovery');
-  const [status, metrics, budgetView] = await Promise.all([api('/recovery'), api('/control/metrics'), recovering ? api('/recovery/budgets') : null]);
+  const [status, metrics, budgetView, backups] = await Promise.all([api('/recovery'), api('/control/metrics'), recovering ? api('/recovery/budgets') : null, api('/recovery/backups')]);
   if (state.view !== 'recovery' || !actor || state.actor !== actor) return;
   const p = panel(translate('控制器恢复保护'), translate('将数据库备份与最新恢复日志、进度清单一起保管。恢复会重放备份之后已经确认的变更。'));
   const body = el('div', undefined, 'panel-body');
@@ -5818,13 +5846,13 @@ async function renderRecovery() {
   ]));
   body.append(el('p', translate('恢复前停止原控制器，使用完整日志及其最新进度清单，将恢复结果写入一个新的状态目录。原备份和日志保持原样。只有备份而缺少后续日志时，无法推断遗漏的额度分配。'), 'fine'));
   const command = el('pre', 'relay restore --backup backups/controller.sqlite --recovery-log state/controller/recovery.log --output state/restored-controller', 'mono');
-  body.append(command, el('p', translate('恢复日志包含身份和配置数据，须按数据库的私有权限保护。当前保护覆盖控制器记录；节点异常退出后的未知消费、密钥目录迁移、自动归档和异地日志复制仍需后续完善。'), 'fine'));
+  body.append(command, el('p', translate('每日备份只包含当次已提交的日志。备份后发生的变更需另行保管最新日志和进度清单，外部证书与密钥需单独迁移。'), 'fine'));
   body.append(el('h3', translate('节点同步')), el('p', translate('本次控制器运行期间的同步统计。队列拥塞时节点会稍后重试；提交完成后才确认额度和用量。'), 'fine'), table([translate('项目'), translate('次数')], [
     [translate('已处理请求'), metrics.processed_requests], [translate('完成提交批次'), metrics.committed_batches],
     [translate('最大合并请求数'), metrics.largest_batch], [translate('拥塞退回'), metrics.queue_full_rejections], [translate('提交失败'), metrics.failed_batches]
   ]));
   body.append(table([translate('同步阶段'), translate('采样数'), translate('平均 / ms'), translate('最大 / ms')], [timingRow(translate('排队与合并'), metrics.queue_time), timingRow(translate('数据库处理批次'), metrics.storage_batch_time), timingRow(translate('请求处理总时间'), metrics.request_time)]), el('p', translate('数据库阶段包含线程池、数据库锁、SQL 和恢复日志提交；总时间到持久化结果返回，不包含响应传输与 Agent 本地写入。失败的已处理请求也计入耗时，429 拥塞退回不计入。'), 'fine'));
-  p.append(body); if (state.view === 'recovery') $('#content').replaceChildren(...(budgetView ? [budgetRecoveryPanel(budgetView), p] : [p]));
+  p.append(body); if (state.view === 'recovery') $('#content').replaceChildren(backupPanel(backups), ...(budgetView ? [budgetRecoveryPanel(budgetView), p] : [p]));
 }
 
 const topologyKey = ref => `${ref.node_id}/${ref.rule_id}`;
@@ -6128,7 +6156,17 @@ async function previewTopology(snapshot, input, summary = '', back = null, diagr
   body.append(el('p', translate('下面是服务器校验后的变更。发布会同时提交期望配置；节点应用结果请在「转发规则」页逐项确认。')), table([translate('节点'), translate('修订'), translate('新增 / 修改 / 删除规则')], preview.changes.map(change => [snapshot.nodes.find(node => node.id === change.node_id)?.name || change.node_id, `${change.from_revision} → ${change.to_revision}`, `${change.added.length} / ${change.modified.length} / ${change.removed.length}`])));
   for (const change of preview.changes) for (const diff of change.rule_changes) { const details = el('details'); details.append(el('summary', msg`${diff.after?.name || diff.before?.name} · 查看发布前后配置`), el('pre', JSON.stringify({ before: diff.before, after: diff.after }, null, 2))); body.append(details); }
   if (back) body.append(button(translate('返回编辑'), back));
-  const publish = button(translate('发布这些变更'), async () => { await (source.publish ? source.publish() : api('/configurations/publish', { method: 'POST', body: input })); $('#dialog').close(); notify(translate('期望配置已同时提交，正在等待各节点应用。')); await navigate('topology'); }, 'primary');
+  const publish = button(translate('发布这些变更'), async () => {
+    publish.disabled = true;
+    try {
+      await (source.publish ? source.publish() : api('/configurations/publish', { method: 'POST', body: input }));
+    } catch (error) {
+      if (!source.paths) { check(); throw error; }
+      body.append(el('p',`${error.message} · ${translate('请关闭窗口，刷新并检查节点状态后再预览。')}`,'workflow-callout warning'));
+      approvals.forEach(input => { input.disabled = true; }); return;
+    }
+    $('#dialog').close(); await navigate(source.paths && state.view === 'links' ? 'links' : 'topology'); notify(translate('期望配置已同时提交，正在等待各节点应用。'));
+  }, 'primary');
   const check = () => { publish.disabled = approvals.some(input => !input.checked); };
   for (const input of approvals) input.addEventListener('change', check);
   check(); body.append(publish);
@@ -6623,6 +6661,133 @@ function pathApprovals(body, preview, nodes) {
   body.append(box);
   return preview.paths.map((path, i) => checkbox(box, `path-${i}`, pathLabel(path, names, preview.target)));
 }
+async function renderLinks() {
+  const actor = state.actor, admin = actor.role === 'system_admin';
+  const [snapshot, groups, chains] = await Promise.all([api('/topology'), api('/endpoint-groups'), api('/chains')]);
+  if (state.view !== 'links' || state.actor !== actor) return;
+  const nodes = snapshot.nodes, names = new Map(nodes.map(n => [n.id, n.name]));
+  const links = chains.flatMap(chain => chain.uses.filter(use => use.path_routing).map(use => ({ chain, use })));
+  const current = links.find(item => item.use.entry_rule_id === state.linkId) || links[0];
+  const report = current && await api(`${usePath(current.chain, current.use)}/paths`);
+  const status = report && Math.abs(Date.now() - report.sampled_ms) <= 15000 ? report : null;
+  if (state.view !== 'links' || state.actor !== actor) return;
+  const cards = [], tools = el('div', undefined, 'toolbar');
+  if (admin && chains.some(c => c.enabled)) tools.append(button(translate('＋ 新建智能链路'), () => useChain(null, true), 'primary'));
+  if (!current) {
+    const ready = nodes.filter(online).length >= 3;
+    const intro = panel(translate('自动选路 · 未开启'), translate('现有转发保持原样。至少需要一个入口和两个备选出口，或增加中转节点组成不同路线。'), tools);
+    const steps = el('div', undefined, 'link-steps');
+    for (const [title, detail, done, action] of [
+      [translate('接入节点'), msg`${nodes.filter(online).length} 台在线 · 在服务器上启动 Relay Agent`, ready, () => navigate('nodes')],
+      [translate('＋ 新建端点组'), translate('把互为备选的节点放在同一组，入口留在组外。'), groups.length, () => openEndpointGroup()],
+      [translate('＋ 新建转发链'), translate('按中转、出口顺序组装，再新建智能链路并确认探测范围。'), chains.some(c => c.enabled), () => openChain()]
+    ]) {
+      const step = el('div'); step.append(badge(done ? '✓' : String(steps.children.length + 1), done ? 'green' : ''), el('p', detail));
+      const next = button(title, action, !done ? 'primary' : 'subtle');
+      next.disabled = steps.children.length > 0 && (!admin || !nodes.length || (steps.children.length === 2 && !groups.length));
+      step.append(next); steps.append(step);
+    }
+    intro.append(steps); cards.push(intro);
+  } else {
+    const { chain, use } = current, { paths, target } = use.path_routing;
+    if (links.length > 1) select(tools, 'link', translate('智能链路'), links.map(({chain, use}) => [use.entry_rule_id, `${chain.name} · ${use.name}`]), use.entry_rule_id).onchange = e => { state.linkId = e.target.value; refresh().catch(err => notify(err.message, true)); };
+    const card = panel(use.name, `${chain.name} · ${target}`, tools), body = el('div', undefined, 'panel-body');
+    const summary = el('div', undefined, 'toolbar'), ms = us => us == null ? '—' : `${(us / 1000).toFixed(1)} ms`;
+    const test = button(translate('一键实测'), async () => {
+      test.disabled = true; test.textContent = translate('等待最新探测');
+      try {
+        const start = await api(`${usePath(chain, use)}/paths`);
+        for (let i = 0; i < 12 && test.isConnected; i++) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          if (!test.isConnected || state.actor !== actor) return;
+          const fresh = await api(`${usePath(chain, use)}/paths`);
+          if (fresh && fresh.sampled_ms > (start?.sampled_ms || 0)) return await refresh();
+        }
+        if (test.isConnected) throw new Error(translate('未收到新样本，请检查入口节点。'));
+      } finally { test.disabled = false; test.textContent = translate('一键实测'); }
+    }, 'primary');
+    test.classList.add('link-test');
+    summary.append(badge(status?.active ? translate('路径可用') : status ? translate('没有健康路径') : translate('等待最新探测'), status?.active ? 'green' : 'orange'), el('span', timestamp(status?.sampled_ms), 'fine'), test);
+    const locked = use.path_routing.locked;
+    async function choose(id) {
+      if (!await confirmAction(id ? translate('关闭自动选路并锁定此路线？故障时拒绝新连接，不会改走其他路线。') : translate('恢复自动选路？新连接将按健康和全程耗时选择授权路线。'))) return;
+      await api(`${usePath(chain, use)}/paths`, {method:'PUT', body:id || ''});
+      await refresh();
+    }
+    const mode = el('div', undefined, 'toolbar');
+    mode.append(badge(locked ? translate('自动选路 · 已关闭') : translate('自动选路 · 已开启'), locked ? 'orange' : 'green'));
+    if (!status || (locked || null) !== (status.locked || null)) mode.append(el('span', translate('等待入口确认'), 'fine'));
+    if (admin) {
+      const toggle = button(locked ? translate('恢复自动选路') : translate('关闭并锁定当前路线'), () => choose(locked ? '' : status.active));
+      toggle.disabled = !locked && !status?.active; mode.append(toggle);
+    }
+    body.append(mode, summary);
+    const ranked = [...paths].sort((a,b) => (status?.samples[a.id]?.total_us ?? Infinity) - (status?.samples[b.id]?.total_us ?? Infinity));
+    for (const path of ranked) {
+      const active = status?.active === path.id, sample = status?.samples[path.id];
+      const row = el('article', undefined, `link-route${active ? ' selected' : ''}`), head = el('div', undefined, 'toolbar'), flow = el('div', undefined, 'link-flow');
+      head.append(badge(active ? translate('当前路线') : translate('候选路线'), active ? 'green' : ''));
+      if (sample && status.recommended === path.id) head.append(badge(translate('推荐'), 'green'));
+      else if (sample && path === ranked[0]) head.append(badge(translate('本轮最快'), 'green'));
+      head.append(el('strong', sample ? msg`全程 ${ms(sample.total_us)}` : status?.samples[path.id] === null ? translate('本轮探测失败') : translate('等待最新探测')));
+      [...path.nodes, target].forEach((id, i) => {
+        if (i) flow.append(el('span', `${ms(sample?.hops_us[i - 1])} →`));
+        const node = el('div'); node.append(el('small', !i ? translate('入口') : i === path.nodes.length ? translate('目标') : i === path.nodes.length - 1 ? translate('出口') : translate('中转')), el('strong', i === path.nodes.length ? target : names.get(id) || id)); flow.append(node);
+      });
+      row.append(head, flow);
+      if (locked === path.id) row.append(badge(translate('已锁定'), 'orange'));
+      else if (admin && sample && (!active || locked)) row.append(button(translate('锁定此路线'), () => choose(path.id), 'table-action'));
+      body.append(row);
+    }
+    body.append(el('p', translate('显示 TCP 建连耗时。探测失败无法定位具体故障段，也不代表实际丢包率；暂无丢包数据。'), 'fine'));
+    const reasons = localize({ failure: '故障切换', improvement: '持续更优', healthy: '路径可用', unavailable: '没有健康路径', locked: '手动锁定', automatic: '恢复自动选路' });
+    const history = el('div', undefined, 'link-history'), trend = el('div'), events = el('div');
+    trend.append(el('h3', translate('延迟与可用率')), el('p', translate('每组最多 10 轮：当前路线平均成功耗时、有可用路线的轮次占比。'), 'fine'));
+    const windows = status?.trend || [], max = Math.max(1,...windows.map(w => w.sum_us / (w.successes || 1)));
+    for (const w of windows.slice().reverse()) {
+      const line = el('div'), bar = el('meter'), avg = w.successes ? w.sum_us / w.successes : null;
+      bar.max = max; bar.value = avg || 0;
+      line.append(el('small', new Date(w.at).toLocaleTimeString(getLanguage(),{hour12:false})),bar,el('span',ms(avg)),el('strong',`${Math.round(w.available * 100 / w.rounds)}%`)); trend.append(line);
+    }
+    events.append(el('h3', translate('换路记录')));
+    for (const change of (status?.changes || []).slice().reverse()) {
+      const route = paths.find(p => p.id === change.active);
+      events.append(el('p', `${timestamp(change.at)} · ${reasons[change.reason] || '—'}`, 'fine'),el('strong',route ? route.nodes.map(n => names.get(n) || n).join(' → ') : '—'));
+    }
+    if (!windows.length) trend.append(el('p', translate('暂无数据，请检查入口 Agent 版本与连接。')));
+    if (!status?.changes?.length) events.append(el('p', translate('暂无记录')));
+    history.append(trend,events); body.append(history);
+    card.append(body); cards.push(card);
+  }
+  if (!admin) cards[0].append(el('p', translate('只有系统管理员可以授权智能链路。'), 'workflow-callout'));
+  if (admin && chains.some(c => c.enabled)) {
+    const candidates = snapshot.configs.flatMap(c => c.rules.filter(r => r.protocol === 'tcp' && r.owner_id === actor.id && r.targets.length === 1 && !r.targets[0].via && !r.targets[0].paused && !r.listen_end_port).map(r => [c.node_id,r]));
+    const convert = panel(translate('转换普通 TCP 转发'), translate('仅限自己的独立、单目标、无附加策略的规则。先到转发规则停用并等待会话归零，再预览。失败时原规则保持停用，可在转发规则重新启用。'),button(translate('转发规则'),()=>navigate('topology')));
+    if (candidates.length) convert.append(table([translate('入口'),translate('目标'),translate('操作')],candidates.map(([node,r]) => {
+      const options = chains.filter(c => c.enabled && c.tenant_id === r.tenant_id && !c.layers.some(l => l.members.some(m => m.node_id === node)));
+      const form = el('form');
+      if (!options.length || r.enabled) return [`${names.get(node)} · ${r.name}`,r.targets[0].address,r.enabled ? translate('请先停用') : translate('没有适用的转发链')];
+      const choice = select(form,'chain',translate('转发链'),options.map(c=>[c.id,c.name]),options.find(c => c.id === state.conversionChoices?.get(r.id))?.id || options[0].id);
+      choice.onchange = () => (state.conversionChoices ||= new Map()).set(r.id, choice.value);
+      const preview = button(translate('预览转换'),async () => {
+        const url = `/chains/${encodeURIComponent(choice.value)}`, body = {entry_node_id:node,name:r.name,protocol:'tcp',target:r.targets[0].address,path_routing:{convert_rule_id:r.id,optional_layers:[],skip_edges:[]}};
+        const plan = await api(`${url}/plan`,{method:'POST',body});
+        if (state.view !== 'links' || state.actor !== actor) return;
+        body.expected_revisions = Object.fromEntries(plan.batch.updates.map(u=>[u.node_id,u.expected_revision]));
+        await previewTopology(snapshot,plan.batch,msg`确认将 ${r.name} 转为智能链路并启用。保留入口 ${r.listen}、规则编号和计量周期；新增中转或出口规则，所有层必经。`,null,[],null,{preview:plan.preview,paths:plan.path_routing,publish:async()=>{
+          body.path_routing.confirmed_paths=plan.path_routing.paths.map(p=>p.id);
+          await api(`${url}/apply`,{method:'POST',body}); state.linkId=r.id;
+        }});
+      });
+      form.append(preview);
+      return [`${names.get(node)} · ${r.name}`,r.targets[0].address,form];
+    })));
+    else convert.append(el('p', translate('暂无候选规则'), 'panel-body'));
+    cards.push(convert);
+  }
+  if (groups.length || chains.length) cards.push(chainsPanel(groups, chains, nodes));
+  $('#content').replaceChildren(...cards);
+}
 async function showWholePaths(chain, use, names) {
   const status = await api(`${usePath(chain, use)}/paths`), box = el('div');
   const reasons = localize({ failure: '故障切换', improvement: '持续更优', healthy: '路径可用', unavailable: '没有健康路径' });
@@ -6643,7 +6808,7 @@ async function stopWholePaths(chain, use) {
   await api(`${usePath(chain, use)}/paths`, { method: 'DELETE' });
   await navigate('topology');
 }
-async function useChain(chainId = null) {
+async function useChain(chainId = null, intelligent = false) {
   const [snapshot, chains, users] = await Promise.all([api('/topology'), api('/chains'), api('/users')]);
   state.nodes = snapshot.nodes;
   const usable = chains.filter(chain => chain.enabled), title = translate('使用已保存的转发链');
@@ -6662,6 +6827,7 @@ async function useChain(chainId = null) {
   form.append(grid, advanced, el('h3', translate('转发链的各层'), 'setup-step'), route, layers);
   const choices = el('fieldset', undefined, 'whole-paths'), skips = el('div');
   const smart = checkbox(choices, 'whole_paths', translate('智能整路径选路'));
+  if (intelligent && state.actor.role === 'system_admin') { smart.checked = true; protocol.value = 'tcp'; }
   if (state.actor.role === 'system_admin') { choices.append(skips); form.append(choices); }
   let edges = [];
   const ordinary = el('p', translate('只创建普通 TCP / UDP 转发，节点之间不加 WS / WSS 隧道或多路径。端口按已保存的配置避让，预览不会占用端口；防火墙需允许所示端口。'), 'fine');

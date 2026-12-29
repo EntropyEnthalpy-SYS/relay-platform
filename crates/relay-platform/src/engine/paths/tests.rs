@@ -18,6 +18,7 @@ async fn old_handshakes_idle_and_busy_streams_do_not_survive_reauthorization() -
     let server = Identity::new()?;
     let mut client = Identity::new()?;
     let mut plan = Plan {
+        locked: None,
         rule_id: "exit".into(),
         rule_hash: crate::chain::paths::rule_hash(&config.rules[0])?,
         segments: vec![Segment {

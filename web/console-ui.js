@@ -1,6 +1,7 @@
 import { t as translate, msg, localize, searchAliases } from '/assets/i18n.js';
 // The console shell is dependency-free and searches only its local page/guide index.
 export const pageInfo = localize({
+  links: ['转发配置', 'SMART LINKS', '比较从入口到目标的完整路线。自动选路只在明确授权后开启。', 'rules', 'smart links routing latency 自动选路 延迟'],
   overview: ['总览', 'NETWORK OVERVIEW', '节点在哪里、是否在线、流量走向哪里，一页看清。', 'observability', 'dashboard monitor globe map 总览 监控 地球 地图'],
   nodes: ['转发配置', 'STEP 1 · SERVERS', '第一步：接入服务器。管理每台服务器的位置、身份、默认地址与运行许可。', 'quickstart', 'server agent location 服务器 注册 位置'],
   topology: ['转发配置', 'STEP 2 · FORWARDING', '第二步：建立转发。每条转发从客户端出发，经过一台或多台服务器到达目标。', 'rules', 'chain route path forward reverse tunnel nat speed test connections blocked 链路 路径 转发 多跳 反向隧道 内网穿透 路径测速 测速 连接 拦截'],

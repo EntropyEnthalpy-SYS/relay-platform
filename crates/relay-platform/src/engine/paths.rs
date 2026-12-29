@@ -19,6 +19,7 @@ enum Purpose {
 }
 
 pub(super) struct Routing {
+    locked: StdMutex<Option<usize>>,
     plan: Plan,
     identity: Identity,
     server: Option<tokio_rustls::TlsAcceptor>,
@@ -45,6 +46,7 @@ impl Engine {
             }
         }
         Report {
+            lock_supported: true,
             public_key: identity.public(),
             entries,
         }
@@ -58,10 +60,22 @@ impl Engine {
                 continue;
             };
             let previous = rule.paths.lock().unwrap().clone();
-            if previous
-                .as_ref()
-                .is_some_and(|r| r.plan == *plan && r.identity.public() == identity.public())
+            let mut plan = plan.clone();
+            let locked = plan
+                .locked
+                .take()
+                .map(|id| {
+                    plan.segments
+                        .iter()
+                        .position(|s| s.path == id && s.position == 0)
+                        .context("unauthorized route lock")
+                })
+                .transpose()?;
+            if let Some(r) = &previous
+                && r.plan == plan
+                && r.identity.public() == identity.public()
             {
+                *r.locked.lock().unwrap() = locked;
                 continue;
             }
             clear(rule);
@@ -128,6 +142,7 @@ impl Engine {
                 }
             }
             let routing = Arc::new(Routing {
+                locked: StdMutex::new(locked),
                 pools,
                 plan: plan.clone(),
                 identity: identity.clone(),
@@ -219,8 +234,10 @@ impl Routing {
                 .collect();
             let mut selector = self.selector.lock().unwrap();
             selector.observe(start, &times);
+            let lock = *self.locked.lock().unwrap();
+            let locked = lock.map(|i| self.plan.segments[i].path.clone());
             let active = selector
-                .selected(start)
+                .route(start, lock)
                 .map(|i| self.plan.segments[i].path.clone());
             let mut status = self.status.lock().unwrap();
             newly_selected = if status.active != active {
@@ -229,6 +246,9 @@ impl Routing {
                 None
             };
             status.sampled_ms = now_ms();
+            status.recommended = selector
+                .selected(start)
+                .map(|i| self.plan.segments[i].path.clone());
             status.samples = self
                 .plan
                 .segments
@@ -236,8 +256,10 @@ impl Routing {
                 .map(|s| s.path.clone())
                 .zip(results)
                 .collect();
-            if status.active != active || status.changed_ms == 0 {
+            if status.active != active || status.changed_ms == 0 || status.locked != locked {
                 status.reason = match (&status.active, &active) {
+                    _ if status.locked != locked && locked.is_some() => "locked",
+                    _ if status.locked != locked => "automatic",
                     (_, None) => "unavailable",
                     (None, Some(_)) => "healthy",
                     (Some(old), Some(_)) if status.samples[old].is_none() => "failure",
@@ -246,6 +268,43 @@ impl Routing {
                 .into();
                 status.changed_ms = status.sampled_ms;
                 status.active = active;
+                status.locked = locked;
+                let change = crate::chain::paths::Change {
+                    at: status.sampled_ms,
+                    active: status.active.clone(),
+                    reason: status.reason.clone(),
+                };
+                if status.changes.len() == 8 {
+                    status.changes.pop_front();
+                }
+                status.changes.push_back(change);
+            }
+            let at = status.sampled_ms;
+            if status
+                .trend
+                .back()
+                .is_none_or(|w| w.rounds >= 10 || at.saturating_sub(w.at) >= 12_000)
+            {
+                if status.trend.len() == 12 {
+                    status.trend.pop_front();
+                }
+                status.trend.push_back(crate::chain::paths::Window {
+                    at,
+                    ..Default::default()
+                });
+            }
+            let available = status.active.is_some();
+            let latency = status
+                .active
+                .as_ref()
+                .and_then(|id| status.samples[id].as_ref())
+                .map(|s| s.total_us);
+            let window = status.trend.back_mut().unwrap();
+            window.rounds += 1;
+            window.available += u8::from(available);
+            if let Some(us) = latency {
+                window.successes += 1;
+                window.sum_us += us;
             }
         }
     }
@@ -301,7 +360,7 @@ impl Routing {
                 .selector
                 .lock()
                 .unwrap()
-                .selected(Instant::now())
+                .route(Instant::now(), *self.locked.lock().unwrap())
                 .context("no healthy path")?;
             (client, &self.plan.segments[index], Purpose::Business)
         };

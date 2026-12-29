@@ -17,6 +17,7 @@ use uuid::Uuid;
 mod accounts;
 mod alert_config;
 mod announcements;
+pub mod backups;
 mod budgets;
 mod chains;
 mod commerce;

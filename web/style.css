@@ -1,6 +1,29 @@
 /* Relay console styles. Component rules (path picker, flow diagrams) come first; the theme tokens and shell follow. No remote fonts or UI runtime. */
 .workflow-callout { padding: 14px 18px; border: 1px solid color-mix(in srgb, var(--blue) 28%, transparent); border-radius: 10px; background: var(--blue-soft); line-height: 1.65; overflow-wrap: anywhere; }
 .path-hop { min-width: 0; margin: 18px 0; }
+.link-steps { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr)); gap:16px; padding:20px; }
+.link-steps > div,.link-route { padding:16px; border:1px solid var(--line); border-radius:12px; background:var(--surface-2); }
+.link-steps > div { display:flex; flex-direction:column; align-items:flex-start; font-size:14px; line-height:1.6; }
+.link-steps button { margin-top:auto; }
+.link-route { margin:14px 0; }
+.link-route.selected { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 7%,var(--surface)); }
+.link-route .toolbar strong,.link-test { margin-left:auto; font-variant-numeric:tabular-nums; }
+.link-flow { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:16px; }
+.link-flow > div { flex:1 1 90px; overflow-wrap:anywhere; font-size:14px; }
+.link-flow small { display:block; margin-bottom:4px; color:var(--muted); }
+.link-flow span { font-size:12px; color:var(--accent); }
+.link-history { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr)); gap:20px; font-size:13px; overflow-wrap:anywhere; }
+.link-history > div > div { display:grid; grid-template-columns:auto 1fr 72px 42px; align-items:center; gap:6px; text-align:right; margin:6px 0; }
+.link-history meter { width:100%; min-width:0; }
+.link-route .table-action,.link-route > .badge { margin-top:10px; }
+.panel-body > .toolbar + .toolbar:has(.link-test) { margin-top:12px; }
+label.backup-toggle { flex-direction:row; align-items:center; gap:8px; }
+@media(max-width:720px) {
+  .link-flow { display:grid; grid-template-columns:1fr auto; gap:6px; }
+  .link-flow > div { grid-column:1; }
+  .link-flow small { display:inline-block; min-width:42px; }
+  .link-flow span { grid-column:2; transform:translateY(10px); }
+}
 .path-hop .toolbar { justify-content: flex-end; margin-top: 12px; }
 .path-picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 12px; }
 .path-picker .path-hop { margin: 0; padding: 14px; border-radius: 10px; }

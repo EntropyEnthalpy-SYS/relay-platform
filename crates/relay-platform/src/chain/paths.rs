@@ -18,6 +18,8 @@ pub struct SkipEdge {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
+    #[serde(default)]
+    pub convert_rule_id: Option<String>,
     pub optional_layers: Vec<usize>,
     pub skip_edges: Vec<SkipEdge>,
     #[serde(default)]
@@ -33,6 +35,8 @@ pub struct Path {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Preview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<String>,
     pub paths: Vec<Path>,
     pub target: String,
     pub connections_per_minute: usize,
@@ -51,6 +55,8 @@ pub struct Segment {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Plan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<String>,
     pub rule_id: String,
     pub rule_hash: String,
     pub segments: Vec<Segment>,
@@ -65,11 +71,35 @@ pub(crate) fn rule_hash(rule: &crate::model::Rule) -> Result<String> {
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Status {
+    #[serde(default)]
+    pub recommended: Option<String>,
+    #[serde(default)]
+    pub locked: Option<String>,
+    #[serde(default)]
+    pub changes: std::collections::VecDeque<Change>,
+    #[serde(default)]
+    pub trend: std::collections::VecDeque<Window>,
     pub active: Option<String>,
     pub changed_ms: i64,
     pub reason: String,
     pub sampled_ms: i64,
     pub samples: std::collections::BTreeMap<String, Option<Sample>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Change {
+    pub at: i64,
+    pub active: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct Window {
+    pub at: i64,
+    pub rounds: u8,
+    pub available: u8,
+    pub successes: u8,
+    pub sum_us: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -80,6 +110,8 @@ pub struct Sample {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
+    #[serde(default)]
+    pub lock_supported: bool,
     pub public_key: Vec<u8>,
     pub entries: std::collections::BTreeMap<String, Status>,
 }
@@ -133,6 +165,7 @@ impl Request {
             }
         }
         let binding = serde_json::to_vec(&(
+            &self.convert_rule_id,
             &chain.id,
             &chain.layers,
             owner,
@@ -174,6 +207,7 @@ impl Request {
             }
         }
         Ok(Preview {
+            locked: None,
             connections_per_minute: paths.len() * 60,
             paths,
             target: input.target.clone(),

@@ -183,7 +183,17 @@ pub(in crate::store) fn plans(
                     .context("path does not match rule")?,
             });
         }
+        let locked = if b.entry == rule_id {
+            preview.locked
+        } else {
+            None
+        };
+        if locked.is_some() && !report(conn, live, node)?.is_some_and(|r| r.lock_supported) {
+            // A downgraded entry must not silently resume automatic routing.
+            continue;
+        }
         result.push(Plan {
+            locked,
             rule_id,
             rule_hash: b.rule_hash,
             segments,
@@ -202,6 +212,36 @@ fn lookup(conn: &Connection, actor: &Actor, id: &str, entry: &str) -> Result<Cha
 }
 
 impl Store {
+    pub fn lock_path(&self, actor: &Actor, id: &str, entry: &str, path: String) -> Result<()> {
+        if actor.role != Role::SystemAdmin {
+            return reject(403, "system administrator required");
+        }
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut record = lookup(&tx, actor, id, entry)?;
+        let preview = record.path_routing.as_mut().unwrap();
+        if !path.is_empty() {
+            if !preview.paths.iter().any(|p| p.id == path) {
+                return reject(400, "unauthorized route");
+            }
+            if !report(&tx, &self.4, &record.entry_node_id)?.is_some_and(|r| r.lock_supported) {
+                return reject(409, "upgrade or reconnect the entry Agent before locking");
+            }
+        }
+        preview.locked = (!path.is_empty()).then_some(path);
+        audit(
+            &tx,
+            &actor.id,
+            "forwarding_chain.lock",
+            entry,
+            &serde_json::to_string(&preview.locked)?,
+        )?;
+        put(&tx, &format!("{USE}{entry}"), &record)?;
+        tx.commit()?;
+        self.2.config.notify_waiters();
+        Ok(())
+    }
+
     pub fn path_status(&self, actor: &Actor, id: &str, entry: &str) -> Result<Option<Status>> {
         let conn = self.0.lock().unwrap();
         let record = lookup(&conn, actor, id, entry)?;

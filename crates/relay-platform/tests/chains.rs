@@ -688,6 +688,7 @@ fn whole_path_pins_see_the_entire_committed_sync_batch() {
             .map(|(index, key)| {
                 let mut request = f.sync_request(index, None, None, 0, true);
                 request.stats.path_routing_v1 = Some(relay_platform::chain::paths::Report {
+                    lock_supported: true,
                     public_key: vec![key; 44],
                     entries: BTreeMap::new(),
                 });
@@ -5148,6 +5149,36 @@ async fn real_agents_pin_whole_paths_and_reject_plain_transit() {
     .await
     .unwrap_or_else(|_| panic!("no healthy path: {:?}", live()));
     let sample = live().unwrap();
+    assert!(!sample.trend.is_empty());
+    assert_eq!(sample.changes.back().unwrap().active, sample.active);
+    assert_eq!(
+        status(
+            store
+                .lock_path(&admin, &chain.id, entry, "unknown".into())
+                .unwrap_err()
+        ),
+        400
+    );
+    for lock in [sample.active.clone(), None] {
+        store
+            .lock_path(&admin, &chain.id, entry, lock.clone().unwrap_or_default())
+            .unwrap();
+        timeout(wait, async {
+            while live().is_none_or(|s| s.locked != lock || s.active.is_none()) {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            live().unwrap().reason,
+            if lock.is_some() {
+                "locked"
+            } else {
+                "automatic"
+            }
+        );
+    }
     assert_eq!(
         sample.samples[sample.active.as_ref().unwrap()]
             .as_ref()
@@ -5205,6 +5236,160 @@ async fn real_agents_pin_whole_paths_and_reject_plain_transit() {
         handle.await.unwrap().unwrap();
     }
     stop.cancel();
+}
+
+#[tokio::test]
+async fn whole_path_conversion_preserves_the_listener_and_meter() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        time::{Duration, sleep, timeout},
+    };
+    let echo = tcp_echo().await;
+    let c = cluster(&["entry", "first", "second"], false).await;
+    let db = &c.store;
+    let admin = &c.admin;
+    let id = |i: usize| c.nodes[i].0.id.clone();
+    let group = db
+        .create_endpoint_group(admin, group_input("Exit", vec![id(1), id(2)]))
+        .unwrap();
+    let chain = db
+        .create_chain(
+            admin,
+            chain_input("Path", true, &[(&group, Balance::default())]),
+        )
+        .unwrap();
+    let listen = format!("127.0.0.1:{}", c.ports[0]);
+    let mut original: Rule=serde_json::from_value(json!({"name":"Web","id":"original","tenant_id":"default","owner_id":admin.id,"listen":listen,"protocol":"tcp","meter_epoch":"original-period","targets":[{"address":echo.address.to_string()}]})).unwrap();
+    let mut input:BuildInput=serde_json::from_value(json!({"entry_node_id":id(0),"name":"Web","protocol":"tcp","target":echo.address.to_string(),"path_routing":{"convert_rule_id":"original","optional_layers":[],"skip_edges":[]}})).unwrap();
+    let save = |r: Rule| {
+        let revision = db.config(admin, &id(0), None).unwrap().revision;
+        db.set_config(admin, &id(0), revision, vec![r]).unwrap();
+    };
+    save(original.clone());
+    assert_eq!(
+        status(db.plan_chain(admin, &chain.id, input.clone()).unwrap_err()),
+        409
+    );
+    original.enabled = false;
+    original.deny_destinations = vec!["192.0.2.0/24".into()];
+    save(original.clone());
+    assert_eq!(
+        status(db.plan_chain(admin, &chain.id, input.clone()).unwrap_err()),
+        409
+    );
+    original.deny_destinations.clear();
+    save(original.clone());
+    let wait = Duration::from_secs(8);
+    timeout(wait, async {
+        loop {
+            let nodes = db.nodes(admin).unwrap();
+            if nodes.iter().all(|n| {
+                n.stats.path_routing_v1.is_some() && n.applied_revision == n.desired_revision
+            }) {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let plan = db.plan_chain(admin, &chain.id, input.clone()).unwrap();
+    input.expected_revisions = Some(
+        plan.batch
+            .updates
+            .iter()
+            .map(|u| (u.node_id.clone(), u.expected_revision))
+            .collect(),
+    );
+    assert_eq!(
+        status(db.apply_chain(admin, &chain.id, input.clone()).unwrap_err()),
+        409
+    );
+    assert_eq!(
+        db.config(admin, &id(0), None).unwrap().rules,
+        vec![original.clone()]
+    );
+    let routes: Vec<_> = plan
+        .path_routing
+        .unwrap()
+        .paths
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    input.path_routing.as_mut().unwrap().confirmed_paths = routes.clone();
+    let result = db.apply_chain(admin, &chain.id, input).unwrap();
+    assert_eq!(result.entry_rule_id, original.id);
+    let entry = &db.config(admin, &id(0), None).unwrap().rules[0];
+    assert_eq!(entry.listen, original.listen);
+    assert_eq!(entry.meter_epoch, original.meter_epoch);
+    for route in routes.clone() {
+        db.lock_path(admin, &chain.id, &original.id, route.clone())
+            .unwrap();
+        timeout(wait, async {
+            while db
+                .path_status(admin, &chain.id, &original.id)
+                .unwrap()
+                .is_none_or(|s| {
+                    s.active.as_ref() != Some(&route) || s.locked.as_ref() != Some(&route)
+                })
+            {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let mut client = tokio::net::TcpStream::connect(&listen).await.unwrap();
+        client.write_all(b"test").await.unwrap();
+        let mut buf = [0; 4];
+        timeout(wait, client.read_exact(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buf, b"test");
+    }
+    c.agents[2].0.cancel();
+    let live = || db.path_status(admin, &chain.id, &original.id).unwrap();
+    timeout(wait, async {
+        while live()
+            .is_none_or(|s| s.active.is_some() || s.recommended.as_ref() != Some(&routes[0]))
+        {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut client = tokio::net::TcpStream::connect(&listen).await.unwrap();
+    let _ = client.write_all(b"test").await;
+    assert!(
+        timeout(wait, client.read_exact(&mut [0; 4]))
+            .await
+            .unwrap()
+            .is_err()
+    );
+    db.lock_path(admin, &chain.id, &original.id, String::new())
+        .unwrap();
+    timeout(wait, async {
+        while live().is_none_or(|s| s.active.as_ref() != Some(&routes[0])) {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // The locked exit is still down. Verify the data plane on a new connection.
+    let mut recovered = tokio::net::TcpStream::connect(&listen).await.unwrap();
+    recovered.write_all(b"after-unlock").await.unwrap();
+    let mut reply = [0; 12];
+    timeout(wait, recovered.read_exact(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&reply, b"after-unlock");
+    drop(recovered);
+    for (halt, handle) in c.agents {
+        halt.cancel();
+        handle.await.unwrap().unwrap();
+    }
+    c.stop.cancel();
 }
 
 /// Controller, refresh task and three real agents on loopback: entry →

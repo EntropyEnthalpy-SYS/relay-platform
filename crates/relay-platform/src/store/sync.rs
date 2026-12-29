@@ -179,6 +179,20 @@ fn apply_sync(
                 || r.entries.len() > 1024
                 || r.entries.values().any(|s| {
                     s.samples.len() > 8
+                        || s.changes.len() > 8
+                        || s.trend.len() > 12
+                        || s.recommended.as_ref().is_some_and(|id| id.len() != 64)
+                        || s.locked.as_ref().is_some_and(|id| id.len() != 64)
+                        || s.changes.iter().any(|c| {
+                            c.reason.len() > 64
+                                || c.active.as_ref().is_some_and(|id| id.len() != 64)
+                        })
+                        || s.trend.iter().any(|w| {
+                            w.rounds == 0
+                                || w.rounds > 10
+                                || w.available > w.rounds
+                                || w.successes > w.available
+                        })
                         || s.reason.len() > 64
                         || s.samples.iter().any(|(id, v)| {
                             id.len() != 64 || v.as_ref().is_some_and(|s| s.hops_us.len() > 7)
