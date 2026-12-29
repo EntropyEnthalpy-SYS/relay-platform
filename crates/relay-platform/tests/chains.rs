@@ -688,6 +688,7 @@ fn whole_path_pins_see_the_entire_committed_sync_batch() {
             .map(|(index, key)| {
                 let mut request = f.sync_request(index, None, None, 0, true);
                 request.stats.path_routing_v1 = Some(relay_platform::chain::paths::Report {
+                    link_test: false,
                     lock_supported: true,
                     public_key: vec![key; 44],
                     entries: BTreeMap::new(),

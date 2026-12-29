@@ -17,7 +17,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UdpSocket},
     sync::Notify,
     task::JoinSet,
     time::{Instant, sleep, sleep_until, timeout, timeout_at},
@@ -212,6 +212,7 @@ fn result(
 ) -> DirectionResult {
     let summary = summarize(&buckets.0, limit_ms);
     DirectionResult {
+        udp_received: None,
         direction,
         bytes: summary.bytes,
         measured_ms: summary.measured_ms,
@@ -327,6 +328,46 @@ async fn listen(task: &Task, status: &Arc<Mutex<TaskReport>>) -> Result<()> {
     Ok(())
 }
 
+// For a link test each side proves possession of the per-job secret without
+// sending it to a possibly misconfigured endpoint. Ordinary tests keep v1.
+fn dial_proof(token: &[u8; TOKEN_BYTES], link_test: bool) -> [u8; TOKEN_BYTES] {
+    if link_test {
+        *blake3::keyed_hash(token, b"relay-link-dial-v1").as_bytes()
+    } else {
+        *token
+    }
+}
+
+// The authenticated TCP stream carries readiness and the receipt. Never
+// reply on UDP. Count distinct, task-specific datagrams, including reordering.
+async fn receive_train(stream: &mut TcpStream, token: &[u8; TOKEN_BYTES]) -> Result<()> {
+    let socket = UdpSocket::bind(stream.local_addr()?).await?;
+    let peer = stream.peer_addr()?.ip();
+    let mut seen = [false; 100];
+    let mut buf = [0; 34];
+    stream
+        .write_all(blake3::keyed_hash(token, b"relay-link-listen-v1").as_bytes())
+        .await?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        tokio::select! {
+            biased;
+            _ = sleep_until(deadline) => break,
+            packet = socket.recv_from(&mut buf) => {
+                let (len,source) = packet?;
+                if len == 33 && source.ip() == peer && buf[0] < 100
+                    && blake3::keyed_hash(token,&buf[..1]).as_bytes() == &buf[1..33] {
+                    seen[buf[0] as usize] = true;
+                }
+            }
+        }
+    }
+    stream
+        .write_u8(seen.iter().filter(|x| **x).count() as u8)
+        .await?;
+    Ok(())
+}
+
 /// Serves one connection. `Err` when it is not a stream of this test.
 async fn serve(mut stream: TcpStream, state: &Listening) -> Result<(), ()> {
     let mut header = [0u8; HEADER_LEN];
@@ -334,7 +375,8 @@ async fn serve(mut stream: TcpStream, state: &Listening) -> Result<(), ()> {
         Ok(Ok(_)) => {}
         _ => return Err(()),
     }
-    let Some((direction, index)) = check_header(&state.token, &header) else {
+    let proof = dial_proof(&state.token, state.params.link_test);
+    let Some((direction, index)) = check_header(&proof, &header) else {
         return Err(());
     };
     if !state.directions.contains(&direction)
@@ -342,6 +384,11 @@ async fn serve(mut stream: TcpStream, state: &Listening) -> Result<(), ()> {
         || !state.seen.lock().unwrap().insert((direction, index))
     {
         return Err(());
+    }
+    if state.params.link_test {
+        receive_train(&mut stream, &state.token)
+            .await
+            .map_err(|_| ())?;
     }
     let start = *state
         .starts
@@ -462,6 +509,7 @@ async fn dial(task: &Task, status: &Arc<Mutex<TaskReport>>) -> Result<()> {
                 begun.clone(),
             );
             let bytes = params.stream_bytes();
+            let link_test = params.link_test;
             // The first direction waits for the other agent's listener.
             let patience = if round == 0 {
                 CONNECT_PATIENCE
@@ -470,7 +518,31 @@ async fn dial(task: &Task, status: &Arc<Mutex<TaskReport>>) -> Result<()> {
             };
             streams.spawn(async move {
                 let mut stream = connect_patiently(&address, patience).await?;
-                stream.write_all(&header(&token, direction, index)).await?;
+                let proof = dial_proof(&token, link_test);
+                stream.write_all(&header(&proof, direction, index)).await?;
+                let mut received = None;
+                if link_test {
+                    let mut reply = [0; TOKEN_BYTES];
+                    timeout(Duration::from_secs(5), stream.read_exact(&mut reply)).await??;
+                    anyhow::ensure!(
+                        blake3::keyed_hash(&token, b"relay-link-listen-v1")
+                            == blake3::Hash::from(reply),
+                        "unverified link test listener"
+                    );
+                    let socket =
+                        UdpSocket::bind(SocketAddr::new(stream.local_addr()?.ip(), 0)).await?;
+                    let peer = stream.peer_addr()?;
+                    let mut packet = [0; 33];
+                    for i in 0..100 {
+                        packet[0] = i;
+                        packet[1..].copy_from_slice(blake3::keyed_hash(&token, &[i]).as_bytes());
+                        socket.send_to(&packet, peer).await?;
+                        sleep(Duration::from_millis(10)).await;
+                    }
+                    let count = stream.read_u8().await?;
+                    anyhow::ensure!(count <= 100, "invalid packet count");
+                    received = Some(count);
+                }
                 let start = *begun.lock().unwrap().get_or_insert_with(Instant::now);
                 match direction {
                     Direction::Upload => {
@@ -512,15 +584,16 @@ async fn dial(task: &Task, status: &Arc<Mutex<TaskReport>>) -> Result<()> {
                         }
                     }
                 }
-                Ok::<_, anyhow::Error>(())
+                Ok::<_, anyhow::Error>(received)
             });
         }
         let mut failures = Failures::default();
+        let mut udp_received = None;
         let watch = progress(status, direction, opened, &moved, &stop);
         let collect = async {
             while let Some(joined) = streams.join_next().await {
                 match joined {
-                    Ok(Ok(())) => {}
+                    Ok(Ok(count)) => udp_received = count,
                     Ok(Err(error)) => failures.add(&error),
                     Err(error) => failures.add(&anyhow::Error::from(error)),
                 }
@@ -536,6 +609,7 @@ async fn dial(task: &Task, status: &Arc<Mutex<TaskReport>>) -> Result<()> {
             params.streams,
             failures,
         ));
+        results.last_mut().unwrap().udp_received = udp_received;
         status.lock().unwrap().results = results.clone();
     }
     if results.iter().all(|r| r.failed_streams == params.streams) {
@@ -769,6 +843,7 @@ mod tests {
             id: "late-listener".into(),
             role,
             params: Params {
+                link_test: false,
                 direction: Directions::Upload,
                 duration_secs: Some(5),
                 bytes: None,
@@ -778,6 +853,31 @@ mod tests {
             address: Some(format!("127.0.0.1:{port}")),
             token: Some("ab".repeat(TOKEN_BYTES)),
         }
+    }
+
+    #[tokio::test]
+    async fn a_wrong_listener_gets_neither_test_payload_nor_datagrams() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let udp = UdpSocket::bind(address).await.unwrap();
+        let mut request = task(TaskRole::Dial, address.port());
+        request.params.link_test = true;
+        request.params.bytes = Some(4_000_000);
+        request.params.duration_secs = None;
+        let status = Arc::new(Mutex::new(TaskReport::new(&request.id)));
+        let receiver = async {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut header = [0; HEADER_LEN];
+            tcp.read_exact(&mut header).await.unwrap();
+            tcp.write_all(&[1; TOKEN_BYTES]).await.unwrap();
+            assert_eq!(tcp.read(&mut header).await.unwrap(), 0);
+            assert_eq!(
+                udp.try_recv(&mut header).unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        };
+        let (outcome, ()) = tokio::join!(dial(&request, &status), receiver);
+        assert!(outcome.unwrap_err().to_string().contains("unverified"));
     }
 
     // The listening agent may get its task a little after the dialing one;
@@ -839,6 +939,7 @@ mod tests {
             id: "limited".into(),
             role: TaskRole::Cloudflare,
             params: Params {
+                link_test: false,
                 direction: Directions::Download,
                 duration_secs: Some(5),
                 bytes: None,

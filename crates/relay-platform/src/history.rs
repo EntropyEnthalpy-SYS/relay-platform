@@ -9,6 +9,8 @@ use serde::Serialize;
 use std::{collections::HashMap, fs, path::Path, sync::Mutex, time::Duration};
 use tokio_util::sync::CancellationToken;
 
+pub mod paths;
+
 pub const BUCKET_MS: i64 = 5 * 60_000;
 pub const RETAIN_MS: i64 = 7 * 24 * 60 * 60_000;
 
@@ -59,6 +61,7 @@ pub struct HopKey {
 /// Buckets keyed by their start time.
 #[derive(Default)]
 pub struct Buckets {
+    pub paths: paths::Pending,
     pub nodes: HashMap<(String, i64), NodeBucket>,
     pub hops: HashMap<(HopKey, i64), ConnectionCounts>,
 }
@@ -114,6 +117,9 @@ impl History {
               PRIMARY KEY(node_id, rule_id, target_index, target_address, at_ms)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS node_buckets_at ON node_buckets(at_ms);
             CREATE INDEX IF NOT EXISTS hop_buckets_at ON hop_buckets(at_ms);
+            CREATE TABLE IF NOT EXISTS link_history(node TEXT,entry TEXT,path TEXT,at_ms INTEGER,data TEXT NOT NULL,
+              PRIMARY KEY(node,entry,path,at_ms)) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS link_history_at ON link_history(at_ms);
             PRAGMA user_version=1;",
         )?;
         Ok(Self(Mutex::new(conn)))
@@ -178,6 +184,7 @@ impl History {
                 ])?;
             }
             let cutoff = now_ms - RETAIN_MS;
+            paths::write(&tx, &buckets.paths, cutoff)?;
             tx.execute("DELETE FROM node_buckets WHERE at_ms<?1", [cutoff])?;
             tx.execute("DELETE FROM hop_buckets WHERE at_ms<?1", [cutoff])?;
         }

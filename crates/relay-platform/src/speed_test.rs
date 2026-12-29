@@ -88,6 +88,8 @@ impl Directions {
 /// Parameters of a test, the same for every segment and direction.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Params {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub link_test: bool,
     pub direction: Directions,
     /// Seconds measured per direction, after the warm-up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,6 +103,13 @@ pub struct Params {
 impl Params {
     /// Checks the bounds (400). Agents check them again.
     pub fn validate(&self) -> Result<()> {
+        if self.link_test
+            && (self.direction != Directions::Upload
+                || self.streams != 1
+                || self.bytes != Some(4_000_000))
+        {
+            return reject(400, "link tests require a single 4 MB upload");
+        }
         if self.duration_secs.is_some() && self.bytes.is_some() {
             return reject(400, "choose a duration or a byte amount, not both");
         }
@@ -231,6 +240,8 @@ pub enum TaskState {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectionResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_received: Option<u8>,
     pub direction: Direction,
     /// Bytes received in the measured window (after the warm-up).
     pub bytes: u64,
@@ -318,7 +329,8 @@ impl Report {
                         .is_none_or(|e| e.len() <= 4 * MAX_ERROR_LEN)
                     && t.results.len() <= 2
                     && t.results.iter().all(|r| {
-                        r.errors.len() <= MAX_ERRORS
+                        r.udp_received.is_none_or(|n| n <= 100)
+                            && r.errors.len() <= MAX_ERRORS
                             && r.errors.iter().all(|e| e.len() <= 4 * MAX_ERROR_LEN)
                     })
             })
@@ -524,6 +536,8 @@ fn four() -> u8 {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerTestInput {
+    #[serde(default)]
+    pub link_test: bool,
     pub mode: Mode,
     /// The testing server: it dials, or downloads from Cloudflare.
     pub node_id: String,
@@ -562,6 +576,8 @@ pub struct PathTestInput {
 /// receiving one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_received: Option<u8>,
     pub from_node_id: String,
     pub from_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -747,6 +763,7 @@ mod tests {
 
     fn params(duration: Option<u32>, bytes: Option<u64>, streams: u8) -> Params {
         Params {
+            link_test: false,
             direction: Directions::Both,
             duration_secs: duration,
             bytes,

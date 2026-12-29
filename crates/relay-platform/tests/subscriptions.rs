@@ -238,7 +238,8 @@ async fn encrypted_backup_restores_original_subscription() {
                 "--nocapture",
             ])
             .env("RELAY_TEST_BACKUP_CHILD", "1")
-            .env("GNUPGHOME", root.path())
+            .env("GNUPGHOME", root.path().join("keyring"))
+            .env("RELAY_MIGRATION_DIR", root.path())
             .env("RELAY_BACKUP_DIR", root.path().join("remote"))
             .env("RELAY_BACKUP_PUBLIC_KEY", root.path().join("recipient.gpg"))
             .current_dir(root.path())
@@ -256,6 +257,77 @@ async fn encrypted_backup_restores_original_subscription() {
     db.enroll(&node.id, &enrollment, &relay_platform::store::secret())
         .unwrap();
     db.set_config(&admin, &node.id, 0, vec![ss_rule()]).unwrap();
+    let config = db.config(&admin, &node.id, None).unwrap();
+    let ledger = db
+        .reconcile(
+            &node.id,
+            ReconcileRequest {
+                lease: None,
+                ledger_id: None,
+                after: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+    db.sync(
+        &node.id,
+        SyncRequest {
+            logs: None,
+            lease: None,
+            budget: None,
+            ledger_id: ledger.ledger_id,
+            need_config: false,
+            applied_revision: config.revision,
+            apply_error: None,
+            stats: EngineStats::default(),
+            usage: vec![Usage {
+                rule_id: "ss".into(),
+                meter_epoch: config.rules[0].meter_epoch.clone(),
+                sequence: 1,
+                upload_bytes: 137,
+                download_bytes: 8675,
+            }],
+        },
+    )
+    .unwrap();
+    let pool = db
+        .add_pool_nodes(
+            &admin,
+            serde_json::from_value(json!([
+                {"name":"Front","type":"socks5","server":"192.0.2.1","port":1080},
+                {"name":"Exit","type":"socks5","server":"192.0.2.2","port":1080}
+            ]))
+            .unwrap(),
+            &[],
+        )
+        .unwrap();
+    let template = subscription::Template {
+        relay_entries: false,
+        pool: vec![
+            subscription::PoolPick {
+                id: pool[0].id.clone(),
+                via: subscription::Via::Direct,
+            },
+            subscription::PoolPick {
+                id: pool[1].id.clone(),
+                via: subscription::Via::Proxy(pool[0].id.clone()),
+            },
+        ],
+        ..Default::default()
+    };
+    let (_, chained) = db
+        .create_subscription(
+            &admin,
+            None,
+            subscription::Settings::new("chain", subscription::Format::Clash, template),
+            7,
+        )
+        .unwrap();
+    let chain_before = db
+        .render_public_subscription(&chained, anywhere())
+        .unwrap()
+        .content;
+    assert!(chain_before.contains("dialer-proxy"));
     let (_, token) = db
         .create_subscription(
             &admin,
@@ -295,6 +367,7 @@ async fn encrypted_backup_restores_original_subscription() {
         "mount"
     );
     fs::create_dir("remote").unwrap();
+    relay_platform::store::private_directory("keyring".as_ref()).unwrap();
     fs::write("remote/.relay-backup", []).unwrap();
     let gpg = |args: &[&str]| {
         assert!(
@@ -347,27 +420,72 @@ async fn encrypted_backup_restores_original_subscription() {
     assert!(result["error"].is_null(), "{result}");
     let file = format!("remote/{}", result["file"].as_str().unwrap());
     assert_eq!(fs::read_dir("remote").unwrap().count(), 2);
-    gpg(&["--output", "restore.tar", "--decrypt", &file]);
-    fs::create_dir("unpacked").unwrap();
-    assert!(
-        Command::new("tar")
-            .args(["-xf", "restore.tar", "-C", "unpacked"])
-            .status()
+    use sha2::{Digest, Sha256};
+    let wizard = Store::open("./wizard.db".as_ref()).unwrap();
+    let operator = wizard.bootstrap(PASSWORD).unwrap();
+    let fingerprint = format!("{:x}", Sha256::digest(fs::read(&file).unwrap()));
+    let migrate = |actor, isolated, offline| {
+        wizard.migrate_backup(
+            actor,
+            relay_platform::store::backups::Migration {
+                isolated,
+                offline,
+                fingerprint: fingerprint.clone(),
+            },
+        )
+    };
+    assert!(migrate(&operator, true, true).is_err());
+    fs::write("isolated.sha256", &fingerprint).unwrap();
+    fs::write("backup.tar.gpg", b"corrupt").unwrap();
+    assert!(migrate(&operator, true, true).is_err());
+    assert!(!std::path::Path::new("restored").exists());
+    fs::copy(&file, "backup.tar.gpg").unwrap();
+    assert!(migrate(&viewer, true, true).is_err());
+    assert!(migrate(&operator, false, true).is_err());
+    assert!(migrate(&operator, true, false).is_err());
+    let receipt = migrate(&operator, true, true).unwrap();
+    assert_eq!(receipt["counts"], json!([2, 1, 2, 0, 1, 1, 2]));
+    assert!(migrate(&operator, true, true).is_err());
+    fs::rename("restored", "offline").unwrap();
+    let offline = Store::open("offline/controller.sqlite".as_ref()).unwrap();
+    offline
+        .enable_recovery_log("offline/recovery.log".as_ref())
+        .unwrap();
+    assert_eq!(
+        offline
+            .metadata("budget_allocation_paused")
             .unwrap()
-            .success()
+            .as_deref(),
+        Some("true")
     );
-    relay_platform::journal::restore_controller(
-        "unpacked/controller.sqlite".as_ref(),
-        "unpacked/recovery.log".as_ref(),
-        "restored".as_ref(),
-    )
-    .unwrap();
+    assert!(download(offline).await == original);
+    fs::write("isolated.sha256", format!("final:{fingerprint}")).unwrap();
+    assert_eq!(
+        migrate(&operator, true, false).unwrap()["report"]["budget_allocation_paused"],
+        false
+    );
     let db = Store::open("restored/controller.sqlite".as_ref()).unwrap();
     db.enable_recovery_log("restored/recovery.log".as_ref())
         .unwrap();
     let (_, admin) = db.login("admin", PASSWORD).unwrap();
     assert_eq!(db.login("reader", PASSWORD).unwrap().1.id, viewer.id);
     assert_eq!(db.nodes(&admin).unwrap()[0].id, node.id);
+    assert_eq!(db.subscription_pool(&admin).unwrap().len(), 2);
+    assert!(
+        db.render_public_subscription(&chained, anywhere())
+            .unwrap()
+            .content
+            == chain_before
+    );
+    assert!(
+        serde_json::to_value(db.config(&admin, &node.id, None).unwrap()).unwrap()
+            == serde_json::to_value(config).unwrap()
+    );
+    let usage = db.rule_usage(&admin).unwrap();
+    assert_eq!(
+        (usage[0].upload_bytes, usage[0].download_bytes),
+        (137, 8675)
+    );
     assert!(download(db).await == original);
 }
 

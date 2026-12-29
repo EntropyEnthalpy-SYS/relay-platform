@@ -5805,10 +5805,49 @@ function budgetRecoveryPanel(view) {
   p.append(body);
   return p;
 }
+function migrationWizard(m) {
+  const form = el('form');
+  form.append(el('h3',translate('1 · 选择迁移方式')));
+  const offline = checkbox(form,'offline',translate('旧机已到期或无法登录'));
+  offline.parentElement.classList.add('backup-toggle');
+  if (m?.fingerprint && !m.final_copy) { offline.checked=true; offline.disabled=true; }
+  const hint = el('p',undefined,'workflow-callout');
+  offline.onchange = () => { hint.textContent = offline.checked ? translate('先由服务商隔离旧机，无法登录不代表已停机。备份后的改动和用量可能缺失，恢复后暂停新额度分配。') : translate('先暂停写入并完成最后一次备份，再停用旧机并禁用自动重启。'); };
+  offline.onchange();
+  form.append(hint,el('h3',translate('2 · 新机准备')));
+  for (const [ok,label] of [[m?.package,'备份包 · backup.tar.gpg'],[m?.keyring,'本机密钥目录 · keyring'],[m?.fingerprint,'隔离确认与文件指纹 · isolated.sha256'],[m && !m.occupied,'空闲目标 · restored']]) {
+    form.append(el('p',`${ok ? '✓' : '○'}  ${translate(label)}`,ok ? 'fine' : 'workflow-callout warning'));
+  }
+  form.append(el('p',translate('由运维设置 RELAY_MIGRATION_DIR。解密私钥只留在新机，域名、证书和节点私有状态需单独处理。'),'fine'));
+  if (m?.occupied) form.append(el('p',translate('目标已存在，不会覆盖。检查验收单或换用新目录。'),'workflow-callout warning'));
+  if (m?.package && m.keyring && m.fingerprint && !m.occupied) {
+    form.append(el('h3',translate('3 · 恢复到新目录')),el('p',`SHA-256 · ${m.fingerprint}`,'mono workflow-callout'));
+    const isolated = checkbox(form,'isolated',translate('旧机已隔离。仅恢复和验收，不自动切流。'));
+    isolated.parentElement.classList.add('backup-toggle'); isolated.required = true;
+    const save = submit(form,translate('一键预检、恢复并验收'),async()=>{
+      save.textContent = translate('正在验收…'); isolated.disabled = true;
+      let result;
+      try {
+        result = await api('/recovery/migrate',{method:'POST',body:{isolated:isolated.checked,offline:offline.checked,fingerprint:m.fingerprint}});
+      } catch (err) {
+        const errors = localize({'backup fingerprint mismatch':'备份指纹不符，请核对来源或重新复制。','backup decryption failed':'无法解密，请检查备份和本机私钥是否可用。','invalid backup archive':'备份包不完整。','migration not approved or destination occupied':'隔离确认已变化或目标已存在，请刷新。','restore failed: check journal, disk and destination':'恢复失败，请检查日志、磁盘和目标目录。'});
+        throw new Error(errors[err.message] || err.message);
+      } finally { save.textContent = translate('一键预检、恢复并验收'); isolated.disabled = false; }
+      if (!form.isConnected || !$('#dialog').open) return;
+      const body = el('div');
+      body.append(table([translate('项目'),translate('记录数')],['用户','节点','订阅节点池','转发链','规则绑定','计量','订阅'].map((name,i)=>[translate(name),result.counts[i]])),el('p',translate('已通过数据库与日志校验。核对 restored/accepted.json，确认旧机仍隔离后再启动新服务并切换域名。'),'workflow-callout'));
+      if (result.report.budget_allocation_paused) body.append(el('p',translate('新额度分配已暂停。完成对账前不要解除隔离。'),'workflow-callout warning'));
+      modal(translate('验收通过 · 尚未切流'),body); await refresh();
+    });
+    save.disabled = true; isolated.onchange = () => { save.disabled = !isolated.checked; };
+  }
+  modal(translate('一键迁移'),form);
+}
 function backupPanel(view) {
   const path = '/recovery/backups', enabled = view.minute_utc != null, result = view.result;
   const time = new Date((view.minute_utc ?? 180) * 60000).toISOString().slice(11,16);
   const actions = el('div', undefined, 'toolbar');
+  actions.append(button(translate('一键迁移'),()=>migrationWizard(view.migration)));
   const card = panel(translate('加密异地备份'), translate('在控制器上加密数据库、恢复日志和进度清单，只将密文写入异地目录。'),actions);
   const body = el('div', undefined, 'panel-body');
   body.append(badge(enabled ? msg`每日 ${time} UTC` : translate('每日备份未开启'),enabled && view.configured ? 'green' : ''));
@@ -6661,6 +6700,83 @@ function pathApprovals(body, preview, nodes) {
   body.append(box);
   return preview.paths.map((path, i) => checkbox(box, `path-${i}`, pathLabel(path, names, preview.target)));
 }
+async function linkMonitor(chain, use, path, names, reasons) {
+  const actor = state.actor, admin = actor.role === 'system_admin', preview = use.path_routing;
+  const [history, telemetry, jobs] = await Promise.all([
+    api(`${usePath(chain,use)}/paths/${encodeURIComponent(path.id)}/history`), api('/telemetry'), admin ? api('/speed-tests') : []
+  ]);
+  if (actor !== state.actor || state.view !== 'links') return;
+  const body = el('div',undefined,'route-monitor'), filters = el('div',undefined,'toolbar'), chart = el('div');
+  const unknown = translate('未测'), labels = [...path.nodes.map(id=>names.get(id)||id),preview.target];
+  const segments = path.nodes.map((_,i)=>`${labels[i]} → ${labels[i+1]}`);
+  body.append(el('strong',labels.join(' → ')),el('p',translate('每 5 分钟汇总一次，约每分钟保存。抖动为相邻成功样本的耗时差绝对值均值。可用率只统计全程已上报的探测。'),'fine'));
+  const part = select(filters,'segment',translate('观察范围'),[translate('全程'),...segments].map((v,i)=>[String(i),v]),'0');
+  const order = select(filters,'order',translate('排序'),[['time',translate('最新优先')],['slow',translate('最慢优先')],['failed',translate('仅看失败')]],'time');
+  body.append(filters,chart);
+  function draw() {
+    const i = Number(part.value), ms = us => us == null ? unknown : `${(us/1000).toFixed(1)} ms`;
+    const windows = (history?.windows || []).filter(w=>order.value!=='failed'||w.first_failure);
+    const avg = w => w.successes && w.sums[i]!=null ? w.sums[i]/w.successes : null;
+    if (order.value==='slow') windows.sort((a,b)=>(avg(b)??-1)-(avg(a)??-1));
+    const peak = Math.max(1,...windows.map(avg)), list = el('div',undefined,'route-windows');
+    chart.replaceChildren(list);
+    if (!windows.length) list.append(el('p',translate('暂无记录'),'fine'));
+    let offset = 0;
+    function more() {
+      const page = windows.slice(offset,offset ? offset+24 : 2); offset += page.length;
+      for (const w of page) {
+        const row=el('div'), bar=el('meter'), jitter = w.pairs && w.differences[i]!=null ? w.differences[i]/w.pairs : null;
+        bar.max=peak; bar.value=avg(w) || 0;
+        row.append(el('strong',timestamp(w.at)),bar,el('span',`${translate('延迟')} ${ms(avg(w))} · ${translate('抖动')} ${ms(jitter)}`),el('small',`${translate('全程可用率')} ${(100*w.successes/w.attempts).toFixed(1)}% (${w.successes}/${w.attempts})`));
+        if (w.first_failure) row.append(el('small',`${translate('首次探测失败')} ${timestamp(w.first_failure)} · ${translate('末次')} ${timestamp(w.last_failure)}`,'error-text'));
+        list.append(row);
+      }
+      if (offset < windows.length) { const next=button(translate('查看更多'),()=>{next.remove(); more();});list.append(next); }
+    }
+    more();
+  }
+  part.onchange = order.onchange = draw; draw();
+  const samples=telemetry.nodes?.find(n=>n.id===path.nodes[0])?.samples || [];
+  const rate = Date.now()-samples.at(-1)?.at_ms < 30000 ? currentRate(samples) : null;
+  body.append(el('h3',translate('分段实测')),el('p',`${translate('入口整机业务吞吐')} · ${rate==null ? unknown : bitRate(rate*8)}`),el('p',translate('主动测试默认关闭。只测受管节点间的单向 UDP 丢包和 TCP 上传带宽，不代表业务速度。目标段未测。'),'fine'));
+  const running = [];
+  if (admin) for (const [i,from] of path.nodes.slice(0,-1).entries()) {
+    const to=path.nodes[i+1], box=el('div',undefined,'link-route'), results=el('div');
+    const tests=jobs.filter(j=>j.params.link_test && j.segments[0].from_node_id===from && j.segments[0].to_node_id===to);
+    const run=button(translate('授权单次测试'),()=>{
+      const prompt=el('div'); run.hidden=true;
+      const close=()=>{prompt.remove();run.hidden=false;};
+      const start=button(translate('确认测试'),async()=>{
+        close(); run.disabled=true;
+        try {
+          const job=await api('/speed-tests',{method:'POST',body:{node_id:from,peer_node_id:to,mode:'server',link_test:true,direction:'upload',streams:1,bytes:4000000}});
+          tests.unshift(job); await followSpeedTest(job,box,update);
+        } finally { run.disabled=false; }
+      },'primary');
+      prompt.append(el('p',translate('发送 100 个 UDP 数据包并上传最多 4 MB。两端需升级并开放对应测试端口，不计入业务配额。'),'workflow-callout warning'),button(translate('取消'),close),start);
+      box.append(prompt); start.scrollIntoView({block:'nearest'});
+    },'table-action');
+    function update(job) {
+      if (job) tests[0]=job;
+      run.disabled=job?.state==='running'; results.replaceChildren();
+      if (!tests.length) results.append(el('p',unknown,'fine'));
+      for (const test of tests) {
+        const r=test.state==='finished' && test.segments[0].results?.[0];
+        results.append(el('p',timestamp(test.created_at_ms),'fine'),el('span',r ? `UDP ${translate('丢包')} ${r.udp_received==null ? unknown : `${100-r.udp_received}%`} · TCP ${r.measured_ms ? bitRate(r.average_bps) : unknown}` : speedStates[test.state]?.[0] || unknown));
+      }
+    }
+    box.append(el('strong',segments[i]),results,run);body.append(box);update(tests[0]);
+    if (run.disabled) running.push(()=>followSpeedTest(tests[0],box,update));
+  }
+  body.append(el('h3',translate('换路记录')));
+  for (const change of history?.changes || []) {
+    const selected=preview.paths.find(p=>p.id===change.active);
+    body.append(el('p',`${timestamp(change.at)} · ${reasons[change.reason] || '—'} · ${selected?.nodes.map(n=>names.get(n)||n).join(' → ') || '—'}`,'fine'));
+  }
+  if (!history?.changes?.length) body.append(el('p',translate('暂无记录'),'fine'));
+  modal(translate('七天监控'),body);
+  await Promise.all(running.map(poll=>poll()));
+}
 async function renderLinks() {
   const actor = state.actor, admin = actor.role === 'system_admin';
   const [snapshot, groups, chains] = await Promise.all([api('/topology'), api('/endpoint-groups'), api('/chains')]);
@@ -6735,11 +6851,12 @@ async function renderLinks() {
         const node = el('div'); node.append(el('small', !i ? translate('入口') : i === path.nodes.length ? translate('目标') : i === path.nodes.length - 1 ? translate('出口') : translate('中转')), el('strong', i === path.nodes.length ? target : names.get(id) || id)); flow.append(node);
       });
       row.append(head, flow);
+      row.append(button(translate('七天监控'),()=>linkMonitor(chain,use,path,names,reasons),'table-action'));
       if (locked === path.id) row.append(badge(translate('已锁定'), 'orange'));
       else if (admin && sample && (!active || locked)) row.append(button(translate('锁定此路线'), () => choose(path.id), 'table-action'));
       body.append(row);
     }
-    body.append(el('p', translate('显示 TCP 建连耗时。探测失败无法定位具体故障段，也不代表实际丢包率；暂无丢包数据。'), 'fine'));
+    body.append(el('p', translate('显示 TCP 建连耗时。探测失败无法定位故障段，也不代表丢包。选择七天监控查看分段趋势。'), 'fine'));
     const reasons = localize({ failure: '故障切换', improvement: '持续更优', healthy: '路径可用', unavailable: '没有健康路径', locked: '手动锁定', automatic: '恢复自动选路' });
     const history = el('div', undefined, 'link-history'), trend = el('div'), events = el('div');
     trend.append(el('h3', translate('延迟与可用率')), el('p', translate('每组最多 10 轮：当前路线平均成功耗时、有可用路线的轮次占比。'), 'fine'));

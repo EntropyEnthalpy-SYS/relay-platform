@@ -248,6 +248,39 @@ def check(root, stack, binary, old, performance=False):
         return {row['node_id'] for row in api('usage') if row['upload_bytes']}
     wait(lambda: used()=={ids[n] for n in 'EBY'})
     print('metered only E,B,Y')
+    if sys.argv[3:] == ['--monitoring']:
+        route = next(k for k,v in routes.items() if v == 'EBY')
+        history = f'{path}/{route}/history'
+        assert not api('speed-tests')
+        # Limit TCP independently of UDP loss so TCP retransmissions do not
+        # hide the rate being checked. Match only the selected managed pair.
+        run(f'ip netns exec E tc filter add dev eth0 parent 1: protocol ip pref 1 u32 match ip dst {nodes["B"]}/32 match ip protocol 17 0xff flowid 1:8')
+        run('ip netns exec E tc qdisc add dev eth0 parent 1:8 handle 80: netem loss 25%')
+        condition('E','B','delay 18ms 3ms rate 8mbit')
+        job = api('speed-tests',dict(mode='server',node_id=ids['E'],peer_node_id=ids['B'],link_test=True,direction='upload',streams=1,bytes=4000000))
+        def result():
+            test = api('speed-tests/'+job['id'])
+            assert test['state'] in ['running','finished'], test.get('error')
+            return test['state']=='finished' and test['segments'][0]['results'][0]
+        measured = wait(result,50)
+        print('8 Mbit/s and 25% UDP loss:',measured)
+        assert 5_000_000 < measured['average_bps'] < 10_000_000
+        assert 55 <= measured['udp_received'] <= 95
+        condition('Y','T','loss 100%')
+        wait(lambda:current()=='EBX')
+        wait(lambda:any(w['first_failure'] for w in api(history)['windows']),75)
+        before = api(history)
+        assert any(c['reason']=='failure' for c in before['changes'])
+        assert any(w['pairs'] and w['differences'][1] and w['sums'][0]>w['sums'][1]>0 for w in before['windows'])
+        for agent in agents.values(): c.stop(agent)
+        c.stop(controller)
+        controller,origin=panel(binary)
+        after=api(history)
+        assert all(c in after['changes'] for c in before['changes'])
+        assert sum(w['attempts'] for w in after['windows']) >= sum(w['attempts'] for w in before['windows'])
+        assert result()==measured
+        print('after restart',after)
+        return
     def checked(address, payload):
         reply = exchange(address, payload)
         if reply:

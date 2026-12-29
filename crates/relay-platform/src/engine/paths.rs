@@ -46,6 +46,7 @@ impl Engine {
             }
         }
         Report {
+            link_test: true,
             lock_supported: true,
             public_key: identity.public(),
             entries,

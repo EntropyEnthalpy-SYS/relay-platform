@@ -454,6 +454,10 @@ pub fn router(state: AppState) -> Router {
             get(path_status).put(lock_path).delete(stop_paths),
         )
         .route(
+            "/api/v1/chains/{id}/uses/{entry}/paths/{path}/history",
+            get(path_history),
+        )
+        .route(
             "/api/v1/chains/{id}/uses/{entry}/refresh/plan",
             post(plan_chain_refresh),
         )
@@ -759,6 +763,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/recovery/backups",
             get(backup_status).put(schedule_backup).post(backup_now),
         )
+        .route("/api/v1/recovery/migrate", post(migrate_backup))
         .route("/api/v1/recovery/budgets", get(budget_recovery))
         .route(
             "/api/v1/recovery/budgets/runs/{node}/write-off",
@@ -1741,6 +1746,18 @@ async fn path_status(
 ) -> ApiResult<Option<crate::chain::paths::Status>> {
     Ok(Json(
         database(state.store, move |db| db.path_status(&actor, &id, &entry)).await?,
+    ))
+}
+async fn path_history(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Path((id, entry, path)): Path<(String, String, String)>,
+) -> ApiResult<serde_json::Value> {
+    Ok(Json(
+        database(state.store, move |db| {
+            db.path_history(&actor, &id, &entry, &path)
+        })
+        .await?,
     ))
 }
 async fn lock_path(
@@ -5560,6 +5577,15 @@ async fn capabilities() -> Json<serde_json::Value> {
     }))
 }
 
+async fn migrate_backup(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Json(request): Json<crate::store::backups::Migration>,
+) -> ApiResult<serde_json::Value> {
+    Ok(Json(
+        database(state.store, move |db| db.migrate_backup(&actor, request)).await?,
+    ))
+}
 async fn backup_status(
     State(state): State<AppState>,
     axum::Extension(actor): axum::Extension<Actor>,

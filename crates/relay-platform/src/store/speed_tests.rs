@@ -287,7 +287,12 @@ fn visible(conn: &Connection, actor: &Actor, id: &str) -> Result<Job> {
     }
 }
 
-fn view(job: Job, live: &Live) -> JobView {
+fn view(mut job: Job, live: &Live) -> JobView {
+    for segment in &mut job.segments {
+        if let Some(result) = segment.results.first_mut() {
+            result.udp_received = segment.udp_received.take();
+        }
+    }
     let progress = if job.state == JobState::Running && job.step < job.segments.len() {
         let role = match job.mode {
             Mode::Cloudflare => TaskRole::Cloudflare,
@@ -418,6 +423,15 @@ fn apply_report(job: &mut Job, node: &str, report: &Report, live: &mut Live, now
                 TaskState::Finished | TaskState::Failed => {
                     live.progress.remove(&id);
                     job.segments[step].results = task.results;
+                    // Older readers allow new segment fields but not new result fields.
+                    let segment = &mut job.segments[step];
+                    for result in &mut segment.results {
+                        if let Some(count) = result.udp_received.take()
+                            && job.params.link_test
+                        {
+                            segment.udp_received = Some(count);
+                        }
+                    }
                     let (state, error) = if task.state == TaskState::Finished {
                         (StepState::Finished, None)
                     } else {
@@ -619,12 +633,15 @@ fn tick(
 }
 
 /// The tasks `node` runs now; none for an agent that never reported support.
-pub(super) fn desired(conn: &Connection, node: &str) -> Result<Vec<Task>> {
+pub(super) fn desired(conn: &Connection, node: &str, link_test: bool) -> Result<Vec<Task>> {
     if !supported(conn, node)? {
         return Ok(vec![]);
     }
     let mut tasks = vec![];
     for job in running(conn)? {
+        if job.params.link_test && !link_test {
+            continue;
+        }
         let step = job.step;
         if step >= steps(&job) || step_state(&job, step) != StepState::Running {
             continue;
@@ -900,6 +917,7 @@ fn params_of(
     streams: u8,
 ) -> Result<Params> {
     let params = Params {
+        link_test: false,
         direction,
         duration_secs,
         bytes,
@@ -1028,12 +1046,22 @@ impl Store {
         if actor.role != Role::SystemAdmin {
             return reject(403, "server speed tests need system administrator access");
         }
-        let params = params_of(
+        let mut params = params_of(
             input.direction,
             input.duration_secs,
             input.bytes,
             input.streams,
         )?;
+        if input.link_test {
+            if input.mode != Mode::Server || input.port.is_some() {
+                return reject(
+                    400,
+                    "link tests require managed servers and automatic ports",
+                );
+            }
+            params.link_test = true;
+            params.validate()?;
+        }
         self.tick_speed_tests()?;
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
@@ -1047,6 +1075,7 @@ impl Store {
                     return reject(400, "a Cloudflare test has no second server or port");
                 }
                 Segment {
+                    udp_received: None,
                     from_node_id: input.node_id.clone(),
                     from_name,
                     to_node_id: None,
@@ -1071,6 +1100,12 @@ impl Store {
                 }
                 require_node(&tx, actor, &peer, true)?;
                 for node in [&input.node_id, &peer] {
+                    if input.link_test
+                        && !super::chains::paths::report(&tx, &self.4, node)?
+                            .is_some_and(|r| r.link_test)
+                    {
+                        return reject(409, "upgrade both agents for link tests");
+                    }
                     if let Some(why) = not_ready(&tx, &self.4, node)? {
                         return reject(409, why);
                     }
@@ -1084,6 +1119,7 @@ impl Store {
                 let port = choose_port(&tx, &peer, &defaults, input.port)?;
                 tokens.push(secret());
                 Segment {
+                    udp_received: None,
                     from_node_id: input.node_id.clone(),
                     from_name,
                     to_node_id: Some(peer.clone()),
@@ -1194,6 +1230,7 @@ impl Store {
             };
             tokens.push(secret());
             segments.push(Segment {
+                udp_received: None,
                 from_node_id: planned.from_node_id.clone(),
                 from_name: planned.from_name.clone(),
                 to_node_id: Some(planned.to_node_id.clone()),
