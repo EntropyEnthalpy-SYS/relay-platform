@@ -5805,10 +5805,49 @@ function budgetRecoveryPanel(view) {
   p.append(body);
   return p;
 }
+function migrationWizard(m) {
+  const form = el('form');
+  form.append(el('h3',translate('1 · 选择迁移方式')));
+  const offline = checkbox(form,'offline',translate('旧机已到期或无法登录'));
+  offline.parentElement.classList.add('backup-toggle');
+  if (m?.fingerprint && !m.final_copy) { offline.checked=true; offline.disabled=true; }
+  const hint = el('p',undefined,'workflow-callout');
+  offline.onchange = () => { hint.textContent = offline.checked ? translate('先由服务商隔离旧机，无法登录不代表已停机。备份后的改动和用量可能缺失，恢复后暂停新额度分配。') : translate('先暂停写入并完成最后一次备份，再停用旧机并禁用自动重启。'); };
+  offline.onchange();
+  form.append(hint,el('h3',translate('2 · 新机准备')));
+  for (const [ok,label] of [[m?.package,'备份包 · backup.tar.gpg'],[m?.keyring,'本机密钥目录 · keyring'],[m?.fingerprint,'隔离确认与文件指纹 · isolated.sha256'],[m && !m.occupied,'空闲目标 · restored']]) {
+    form.append(el('p',`${ok ? '✓' : '○'}  ${translate(label)}`,ok ? 'fine' : 'workflow-callout warning'));
+  }
+  form.append(el('p',translate('由运维设置 RELAY_MIGRATION_DIR。解密私钥只留在新机，域名、证书和节点私有状态需单独处理。'),'fine'));
+  if (m?.occupied) form.append(el('p',translate('目标已存在，不会覆盖。检查验收单或换用新目录。'),'workflow-callout warning'));
+  if (m?.package && m.keyring && m.fingerprint && !m.occupied) {
+    form.append(el('h3',translate('3 · 恢复到新目录')),el('p',`SHA-256 · ${m.fingerprint}`,'mono workflow-callout'));
+    const isolated = checkbox(form,'isolated',translate('旧机已隔离。仅恢复和验收，不自动切流。'));
+    isolated.parentElement.classList.add('backup-toggle'); isolated.required = true;
+    const save = submit(form,translate('一键预检、恢复并验收'),async()=>{
+      save.textContent = translate('正在验收…'); isolated.disabled = true;
+      let result;
+      try {
+        result = await api('/recovery/migrate',{method:'POST',body:{isolated:isolated.checked,offline:offline.checked,fingerprint:m.fingerprint}});
+      } catch (err) {
+        const errors = localize({'backup fingerprint mismatch':'备份指纹不符，请核对来源或重新复制。','backup decryption failed':'无法解密，请检查备份和本机私钥是否可用。','invalid backup archive':'备份包不完整。','migration not approved or destination occupied':'隔离确认已变化或目标已存在，请刷新。','restore failed: check journal, disk and destination':'恢复失败，请检查日志、磁盘和目标目录。'});
+        throw new Error(errors[err.message] || err.message);
+      } finally { save.textContent = translate('一键预检、恢复并验收'); isolated.disabled = false; }
+      if (!form.isConnected || !$('#dialog').open) return;
+      const body = el('div');
+      body.append(table([translate('项目'),translate('记录数')],['用户','节点','订阅节点池','转发链','规则绑定','计量','订阅'].map((name,i)=>[translate(name),result.counts[i]])),el('p',translate('已通过数据库与日志校验。核对 restored/accepted.json，确认旧机仍隔离后再启动新服务并切换域名。'),'workflow-callout'));
+      if (result.report.budget_allocation_paused) body.append(el('p',translate('新额度分配已暂停。完成对账前不要解除隔离。'),'workflow-callout warning'));
+      modal(translate('验收通过 · 尚未切流'),body); await refresh();
+    });
+    save.disabled = true; isolated.onchange = () => { save.disabled = !isolated.checked; };
+  }
+  modal(translate('一键迁移'),form);
+}
 function backupPanel(view) {
   const path = '/recovery/backups', enabled = view.minute_utc != null, result = view.result;
   const time = new Date((view.minute_utc ?? 180) * 60000).toISOString().slice(11,16);
   const actions = el('div', undefined, 'toolbar');
+  actions.append(button(translate('一键迁移'),()=>migrationWizard(view.migration)));
   const card = panel(translate('加密异地备份'), translate('在控制器上加密数据库、恢复日志和进度清单，只将密文写入异地目录。'),actions);
   const body = el('div', undefined, 'panel-body');
   body.append(badge(enabled ? msg`每日 ${time} UTC` : translate('每日备份未开启'),enabled && view.configured ? 'green' : ''));

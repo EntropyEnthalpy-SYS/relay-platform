@@ -759,6 +759,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/recovery/backups",
             get(backup_status).put(schedule_backup).post(backup_now),
         )
+        .route("/api/v1/recovery/migrate", post(migrate_backup))
         .route("/api/v1/recovery/budgets", get(budget_recovery))
         .route(
             "/api/v1/recovery/budgets/runs/{node}/write-off",
@@ -5560,6 +5561,15 @@ async fn capabilities() -> Json<serde_json::Value> {
     }))
 }
 
+async fn migrate_backup(
+    State(state): State<AppState>,
+    axum::Extension(actor): axum::Extension<Actor>,
+    Json(request): Json<crate::store::backups::Migration>,
+) -> ApiResult<serde_json::Value> {
+    Ok(Json(
+        database(state.store, move |db| db.migrate_backup(&actor, request)).await?,
+    ))
+}
 async fn backup_status(
     State(state): State<AppState>,
     axum::Extension(actor): axum::Extension<Actor>,
